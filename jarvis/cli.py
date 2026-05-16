@@ -1,0 +1,598 @@
+"""Punto de entrada CLI de Jarvis.
+
+Flujo:
+  1. Parsear args (todos opcionales).
+  2. (Si interactivo) preguntar idioma con default `es`.
+  3. Configurar libs CUDA (no-op en macOS/Windows o sin GPU).
+  4. Detectar dispositivos de audio + ventana activa + app de origen.
+  5. Arrancar Transcriber (carga el modelo) + DualCapture (dos ffmpeg).
+  6. Esperar Ctrl+C, cerrar limpio, drenar cola, escribir salidas.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import platform
+import signal
+import sys
+import time
+from pathlib import Path
+from threading import Thread
+
+from .config import Config, resolve_device, setup_cuda_libs
+from .configfile import (
+    apply_config_data,
+    default_config_path,
+    load_config_file,
+    write_template,
+)
+from .detect import (
+    AudioSources,
+    detect_audio_sources,
+    detect_source_app,
+    get_active_window_title,
+    list_audio_devices,
+    list_pactl_devices,
+    shorten_pactl_name,
+)
+from .bookmarks import BookmarkListener
+from .capture import DualCapture
+from .diarize import make_diarizer
+from .display import StatusDisplay
+from .transcribe import Transcriber
+from .storage import SessionWriter
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(
+        prog="jarvis",
+        description=(
+            "Transcripción local de reuniones con Whisper. "
+            "Captura mic + audio del sistema en paralelo y etiqueta cada turno."
+        ),
+    )
+    p.add_argument(
+        "--lang", choices=["es", "en", "auto"],
+        help="Idioma forzado o auto-detect restringido a es/en. Default: pregunta (es).",
+    )
+    p.add_argument(
+        "--mode", choices=["batch", "single"], default="batch",
+        help="batch: chunks por silencio en vivo (default). single: transcribir al final.",
+    )
+    p.add_argument("--title", help="Título de la reunión (metadata).")
+    p.add_argument(
+        "--mic-source",
+        help="Override del source de mic (Linux: nombre pactl. macOS: ':0'. Windows: 'audio=...').",
+    )
+    p.add_argument(
+        "--monitor-source",
+        help=(
+            "Override del monitor del sistema. Linux: nombre de sink (le añadimos '.monitor') "
+            "o ya un '<sink>.monitor'. macOS/Windows: nombre de device virtual de loopback."
+        ),
+    )
+    p.add_argument(
+        "--list-sources", action="store_true",
+        help="Lista los dispositivos de audio disponibles y sale.",
+    )
+    p.add_argument(
+        "--device", choices=["auto", "cuda", "cpu"],
+        help="Override del compute device. Default: auto (cuda si hay GPU, si no cpu).",
+    )
+    p.add_argument(
+        "--compute-type",
+        help="Override compute_type de faster-whisper (float16, int8_float16, int8, float32...).",
+    )
+    p.add_argument("--model", help="Override del modelo (large-v3, medium, small, base, tiny).")
+    p.add_argument(
+        "--names",
+        help=(
+            "Nombres propios o términos clave separados por coma (ej. 'Jacobo, María, BIZSYS'). "
+            "Se inyectan en el initial_prompt de Whisper para mejorar reconocimiento "
+            "de nombres en otro idioma sin contaminar el dominio."
+        ),
+    )
+    p.add_argument(
+        "--names-file",
+        help="Archivo con un nombre/término por línea. Se acumula con --names.",
+    )
+    p.add_argument(
+        "--diarize", choices=["noop", "pyannote"], default="noop",
+        help="Backend de diarización al cerrar sesión. 'noop' (default) no hace nada; "
+        "'pyannote' requiere instalar pyannote.audio (hook preparado, implementación pendiente).",
+    )
+    p.add_argument(
+        "--config",
+        help=(
+            "Ruta a un TOML de configuración. Default: ~/.config/jarvis/config.toml "
+            "si existe (no obligatorio)."
+        ),
+    )
+    p.add_argument(
+        "--init-config", action="store_true",
+        help="Crea un template comentado en la ruta del config y sale.",
+    )
+    p.add_argument(
+        "--force", action="store_true",
+        help="Permite a --init-config sobrescribir un config existente.",
+    )
+    p.add_argument(
+        "--no-confirm", action="store_true",
+        help="No preguntar interactivamente (usa defaults o flags).",
+    )
+    return p.parse_args()
+
+
+def _ask_language(default: str) -> str:
+    try:
+        raw = input(f"Idioma (es/en/auto) [{default}]: ").strip().lower()
+    except EOFError:
+        return default
+    return raw if raw in ("es", "en", "auto") else default
+
+
+def _ask_proper_nouns(cfg: Config) -> None:
+    """Pregunta opcionalmente por nombres propios / términos para mejorar ASR."""
+    try:
+        raw = input(
+            "Nombres / términos propios (separados por coma, opcional): "
+        ).strip()
+    except EOFError:
+        return
+    if not raw:
+        return
+    names = _split_names(raw)
+    if names:
+        cfg.whisper.proper_nouns = names
+
+
+def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
+    if args.lang:
+        cfg.whisper.language = args.lang
+    if args.device:
+        cfg.whisper.device = args.device
+    if args.compute_type:
+        cfg.whisper.compute_type = args.compute_type
+    if args.model:
+        cfg.whisper.model_size = args.model
+
+    names: list[str] = list(cfg.whisper.proper_nouns)
+    if args.names:
+        names.extend(_split_names(args.names))
+    if args.names_file:
+        try:
+            with open(args.names_file, encoding="utf-8") as f:
+                for line in f:
+                    cleaned = line.strip()
+                    if cleaned and not cleaned.startswith("#"):
+                        names.append(cleaned)
+        except OSError as e:
+            print(f"⚠️  No se pudo leer {args.names_file}: {e}")
+    # Deduplicar preservando orden.
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for n in names:
+        if n not in seen:
+            seen.add(n)
+            deduped.append(n)
+    cfg.whisper.proper_nouns = deduped
+
+
+def _split_names(raw: str) -> list[str]:
+    """Acepta separadores ',' o ';' y limpia espacios."""
+    parts: list[str] = []
+    for chunk in raw.replace(";", ",").split(","):
+        cleaned = chunk.strip()
+        if cleaned:
+            parts.append(cleaned)
+    return parts
+
+
+def _print_sources(sources: AudioSources) -> None:
+    print(f"🎤 Mic:     {sources.mic_device_name}  [{sources.mic_format}]")
+    print(f"🔊 System:  {sources.monitor_device_name}  [{sources.monitor_format}]")
+
+
+def _pick_from(label: str, options: list[str], default: str) -> str | None:
+    """Picker numerado para un dispositivo. Retorna el nombre seleccionado o None
+    si el usuario eligió el default."""
+    if not options:
+        print(f"⚠️  No hay {label}s disponibles.")
+        return None
+    print(f"\n{label}:")
+    for i, opt in enumerate(options, 1):
+        mark = "  ← default" if opt == default else ""
+        print(f"  [{i}] {shorten_pactl_name(opt)}{mark}")
+    while True:
+        try:
+            raw = input(
+                f"{label} [Enter=default, número, o substring]: "
+            ).strip()
+        except EOFError:
+            return None
+        if not raw:
+            return None
+        if raw.isdigit():
+            idx = int(raw) - 1
+            if 0 <= idx < len(options):
+                return options[idx]
+            print(f"  número fuera de rango (1..{len(options)}).")
+            continue
+        # substring
+        needle = raw.lower()
+        matches = [o for o in options if needle in o.lower()]
+        if len(matches) == 1:
+            return matches[0]
+        if not matches:
+            print("  sin matches, intenta otra cosa.")
+            continue
+        print("  ambiguo, varios matches:")
+        for m in matches:
+            print(f"    {shorten_pactl_name(m)}")
+        print("  sé más específico o usa el número.")
+
+
+def _interactive_pick_devices(args: argparse.Namespace) -> None:
+    """Si la plataforma lo permite y faltan flags, muestra defaults y pregunta
+    si cambiarlos. Modifica args.mic_source / args.monitor_source si el usuario
+    elige algo distinto al default."""
+    if platform.system() != "Linux":
+        return
+    try:
+        mics, sinks, default_mic, default_sink = list_pactl_devices()
+    except Exception:
+        return
+
+    mic_set = bool(args.mic_source)
+    mon_set = bool(args.monitor_source)
+    if mic_set and mon_set:
+        return
+
+    print()
+    if not mic_set:
+        print(f"🎤 Mic default:   {shorten_pactl_name(default_mic) or '(ninguno)'}")
+    if not mon_set:
+        print(f"🔊 Sink default:  {shorten_pactl_name(default_sink) or '(ninguno)'}")
+
+    try:
+        raw = input("¿Cambiar dispositivos? [s/N]: ").strip().lower()
+    except EOFError:
+        return
+    if raw not in ("s", "si", "sí", "y", "yes"):
+        return
+
+    if not mic_set:
+        choice = _pick_from("Mic", mics, default_mic)
+        if choice and choice != default_mic:
+            args.mic_source = choice
+    if not mon_set:
+        choice = _pick_from("Sink (para monitor)", sinks, default_sink)
+        if choice and choice != default_sink:
+            args.monitor_source = choice
+
+
+def main() -> None:
+    args = parse_args()
+
+    # --list-sources se sirve antes de cualquier inicialización.
+    if args.list_sources:
+        print(list_audio_devices())
+        sys.exit(0)
+
+    # --init-config también termina sin tocar audio ni modelo.
+    if args.init_config:
+        target = Path(args.config).expanduser() if args.config else default_config_path()
+        try:
+            written = write_template(target, overwrite=args.force)
+        except FileExistsError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        print(f"✅ Config template creado en {written}")
+        sys.exit(0)
+
+    cfg = Config()
+
+    # Prioridad: defaults < archivo TOML < flags CLI.
+    config_path = Path(args.config).expanduser() if args.config else None
+    try:
+        config_data, resolved = load_config_file(config_path)
+    except FileNotFoundError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+    file_warnings = apply_config_data(cfg, config_data)
+    if resolved is not None:
+        print(f"📄 Config: {resolved}")
+    for w in file_warnings:
+        print(f"⚠️  Config: {w}")
+
+    _apply_args(cfg, args)
+
+    if not args.no_confirm and not args.lang:
+        cfg.whisper.language = _ask_language(cfg.whisper.language)
+
+    # Sólo preguntar nombres si NADA los definió: ni archivo, ni CLI, ni args.
+    if (
+        not args.no_confirm
+        and not args.names
+        and not args.names_file
+        and not cfg.whisper.proper_nouns
+    ):
+        _ask_proper_nouns(cfg)
+
+    if not args.no_confirm:
+        _interactive_pick_devices(args)
+
+    cuda_paths = setup_cuda_libs()
+    if cuda_paths:
+        print(f"🔧 CUDA libs añadidos a LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
+
+    try:
+        sources = detect_audio_sources(
+            mic_override=args.mic_source,
+            monitor_override=args.monitor_source,
+        )
+    except RuntimeError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+    _print_sources(sources)
+
+    cfg.paths.ensure()
+    session_id = datetime.datetime.now().strftime("session_%Y%m%d_%H%M%S")
+
+    # StatusDisplay se inicializa con un getter que mira writer/transcriber
+    # vivos a través de un closure.
+    state_stats = {
+        "started_monotonic": time.monotonic(),
+        "writer": None,
+        "transcriber": None,
+        "capture": None,
+        "mode": args.mode,
+    }
+
+    def _status_line() -> str:
+        elapsed = time.monotonic() - state_stats["started_monotonic"]
+        writer = state_stats["writer"]
+        transcriber = state_stats["transcriber"]
+        cap = state_stats["capture"]
+        s = writer.stats() if writer else {"total": 0, "you": 0, "others": 0, "low_conf": 0}
+        q = transcriber.queue.qsize() if transcriber else 0
+        h = int(elapsed // 3600)
+        m = int((elapsed % 3600) // 60)
+        sec = int(elapsed % 60)
+        levels = ""
+        if cap is not None:
+            try:
+                health = cap.audio_health()
+                mic_r = int(health["mic"]["recent_rms"])
+                mon_r = int(health["monitor"]["recent_rms"])
+                levels = f" │ lvl mic={mic_r:>4d} mon={mon_r:>4d}"
+            except Exception:
+                pass
+        return (
+            f"\033[2m🔴 {h:02d}:{m:02d}:{sec:02d}\033[0m │ "
+            f"q={q} │ segs={s['total']} (you={s['you']}, others={s['others']}) │ "
+            f"low-conf={s['low_conf']}{levels}"
+        )
+
+    display = StatusDisplay(get_status=_status_line, interval_s=1.0)
+    printer = display.println
+
+    writer = SessionWriter(
+        cfg.paths.sessions_dir, session_id, cfg.paths.log_dir, printer=printer
+    )
+    transcriber = Transcriber(cfg.whisper, writer.add_segment, printer=printer)
+    state_stats["writer"] = writer
+    state_stats["transcriber"] = transcriber
+
+    window_title = get_active_window_title()
+    device_preview, ctype_preview = resolve_device(cfg.whisper)
+    writer.set_metadata(
+        started_at=datetime.datetime.now().isoformat(timespec="seconds"),
+        language=cfg.whisper.language,
+        model=cfg.whisper.model_size,
+        platform=f"{platform.system()} {platform.release()}",
+        source_app=detect_source_app(window_title),
+        window_title=window_title,
+        meeting_title=args.title or "",
+        mic_device=sources.mic_device_name,
+        monitor_device=sources.monitor_device_name,
+        device=device_preview,
+        compute_type=ctype_preview,
+        mode=args.mode,
+        proper_nouns=list(cfg.whisper.proper_nouns),
+    )
+
+    capture = DualCapture(
+        sources=sources,
+        audio_cfg=cfg.audio,
+        session_dir=cfg.paths.sessions_dir,
+        session_id=session_id,
+        temp_dir=cfg.paths.temp_dir,
+        on_chunk=transcriber.submit,
+        chunking=(args.mode == "batch"),
+    )
+
+    state = {"running": True}
+
+    def handler(signum, frame):
+        if not state["running"]:
+            print("\n⚠️  Salida forzada.")
+            sys.exit(1)
+        print("\n⏹️  Deteniendo grabación...")
+        state["running"] = False
+
+    signal.signal(signal.SIGINT, handler)
+
+    transcriber.start()
+    state_stats["started_monotonic"] = time.monotonic()
+    try:
+        capture.start()
+    except FileNotFoundError:
+        print("❌ ffmpeg no encontrado en PATH. Instálalo y reintenta.")
+        transcriber.shutdown(timeout=5)
+        sys.exit(1)
+    except RuntimeError as e:
+        print(f"❌ {e}")
+        transcriber.shutdown(timeout=5)
+        sys.exit(1)
+
+    state_stats["capture"] = capture
+    print(f"🎚️  Modo:   {args.mode.upper()}")
+    print(f"🌐 Idioma: {cfg.whisper.language}")
+    if cfg.whisper.proper_nouns:
+        preview = ", ".join(cfg.whisper.proper_nouns[:8])
+        more = "" if len(cfg.whisper.proper_nouns) <= 8 else f" (+{len(cfg.whisper.proper_nouns) - 8})"
+        print(f"🏷️  Nombres: {preview}{more}")
+    print("🔴 Grabando... (Ctrl+C para detener)")
+    display.start()
+
+    def _on_bookmark(label: str) -> None:
+        offset = time.monotonic() - state_stats["started_monotonic"]
+        writer.add_bookmark(label=label, offset_s=offset)
+
+    bookmarks_listener = BookmarkListener(
+        on_bookmark=_on_bookmark, printer=printer
+    )
+    bookmarks_listener.start()
+
+    # Health-check de streams: a los 3 s sólo INFO (los streams pueden estar
+    # legítimamente en silencio si la llamada no empezó). A los 60 s, lazy
+    # check: si mic ha capturado señal real pero el monitor sigue silente,
+    # eso sí es señal de "sink equivocado".
+    def _audio_health_threads() -> None:
+        time.sleep(3.0)
+        if not state["running"]:
+            return
+        h = capture.audio_health()
+        printer(
+            f"🎚️  Streams conectados a los 3s: mic peak={int(h['mic']['peak_rms'])} "
+            f"monitor peak={int(h['monitor']['peak_rms'])} (los niveles cambian; "
+            f"mira la status bar para el valor en vivo)."
+        )
+
+        # Lazy warning: esperamos 60 s totales y verificamos discrepancia real.
+        warned = False
+        deadline = time.monotonic() + 57.0  # 3 + 57 = 60 desde inicio
+        while time.monotonic() < deadline and state["running"]:
+            time.sleep(2.0)
+            h = capture.audio_health()
+            mic_active = h["mic"]["active_s"]
+            mon_active = h["monitor"]["active_s"]
+            # Sólo avisamos si mic muestra señal real (≥ 5 s acumulados) y
+            # monitor sigue casi muerto (< 0.5 s acumulados).
+            if not warned and mic_active >= 5.0 and mon_active < 0.5:
+                warned = True
+                printer(
+                    f"⚠️  Mic con actividad ({mic_active:.1f}s) pero monitor sigue "
+                    f"silente ({mon_active:.1f}s). Si esperabas oír al otro lado "
+                    f"de la llamada por este PC, probablemente el monitor apunta "
+                    f"al sink equivocado. Usa --list-sources / --monitor-source."
+                )
+                # No retornamos: seguimos vigilando por si arranca después.
+
+    Thread(target=_audio_health_threads, daemon=True, name="audio-health").start()
+
+    try:
+        while state["running"] and capture.is_alive():
+            time.sleep(0.5)
+    finally:
+        bookmarks_listener.stop()
+        display.stop()
+        capture.stop()
+        duration = time.monotonic() - state_stats["started_monotonic"]
+
+        # Modo single: transcribimos los masters ahora.
+        if args.mode == "single":
+            ts = datetime.datetime.now().strftime("%H:%M:%S")
+            for speaker, path in capture.masters.items():
+                if path.exists() and path.stat().st_size > 44:
+                    printer(f"💾 Transcribiendo master ({speaker}): {path.name}")
+                    transcriber.submit(_make_master_chunk(path, speaker, ts))
+
+        if not transcriber.queue.empty():
+            printer(f"⏳ Procesando {transcriber.queue.qsize()} fragmento(s) restante(s)...")
+        transcriber.wait_drain()
+        transcriber.shutdown()
+
+        writer.set_metadata(
+            ended_at=datetime.datetime.now().isoformat(timespec="seconds"),
+            duration_s=duration,
+            device=transcriber.device,
+            compute_type=transcriber.compute_type,
+            diarize_backend=args.diarize,
+        )
+
+        # Hook de diarización: muta `writer.segments` añadiendo speaker_id y
+        # rellena writer.speakers. Hoy NoopDiarizer no hace nada.
+        try:
+            diarizer = make_diarizer(args.diarize)
+            if diarizer.enabled and capture.masters["others"].exists():
+                printer(f"🗣️  Diarizando con backend '{args.diarize}'...")
+                speakers = diarizer.diarize(
+                    audio_path=capture.masters["others"],
+                    segments=writer.segments,
+                    speaker_role="others",
+                )
+                writer.set_speakers(speakers)
+                printer(f"✓ Diarización completa: {len(speakers)} hablante(s) detectado(s).")
+        except Exception as e:
+            printer(f"⚠️  Diarización falló (continuando sin ella): {e}")
+
+        outputs = writer.finalize()
+        if outputs:
+            print("📦 Sesión guardada:")
+            for kind, path in outputs.items():
+                print(f"   • {kind}: {path}")
+        # Masters
+        for speaker, path in capture.masters.items():
+            if path.exists():
+                print(f"   • wav.{speaker}: {path}")
+
+        _maybe_notify(outputs.get("md"))
+        print("✅ Jarvis offline.")
+
+
+def _make_master_chunk(path, speaker: str, timestamp: str):
+    from .capture import CaptureChunk
+    return CaptureChunk(path=path, speaker=speaker, offset_s=0.0, timestamp=timestamp)
+
+
+def _maybe_notify(md_path) -> None:
+    """Envía una notificación de escritorio si está disponible una herramienta."""
+    import shutil
+    import subprocess
+
+    if not md_path:
+        return
+    msg = f"Transcripción lista: {md_path}"
+    title = "Jarvis"
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(
+                ["notify-send", "-a", "Jarvis", title, msg], check=False, timeout=2
+            )
+            return
+        except Exception:
+            pass
+    if shutil.which("terminal-notifier"):  # macOS típico
+        try:
+            subprocess.run(
+                ["terminal-notifier", "-title", title, "-message", msg],
+                check=False, timeout=2,
+            )
+            return
+        except Exception:
+            pass
+    if platform.system() == "Darwin":
+        try:
+            subprocess.run(
+                ["osascript", "-e", f'display notification "{msg}" with title "{title}"'],
+                check=False, timeout=2,
+            )
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    main()

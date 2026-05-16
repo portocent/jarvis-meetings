@@ -1,0 +1,111 @@
+"""Diarización de hablantes (separar voces dentro del lado `others`).
+
+Hoy esto es un **stub**: define el contrato y un `NoopDiarizer` que no hace nada.
+Mañana se enchufa una implementación real (recomendado: `pyannote.audio`) sin
+tocar `capture.py`, `transcribe.py` ni `storage.py`.
+
+Diseño:
+    - El audio del usuario (`speaker == "you"`) NO se diariza: ya sabemos quién es.
+    - Se diariza solamente el WAV maestro de `others` (los demás participantes).
+    - Cada segmento transcrito recibe `speaker_id` (ej. "SPEAKER_00" o "Carlos")
+      tras la diarización. `speaker` se mantiene como rol ("you"/"others").
+    - Se devuelve una lista de `SpeakerProfile` con métricas y opcionalmente
+      embeddings para permitir asignar nombres entre sesiones.
+
+Contrato para implementaciones futuras:
+    class PyannoteDiarizer(Diarizer):
+        def diarize(self, audio_path, segments, speaker_role="others"):
+            # 1. Cargar pipeline pyannote/speaker-diarization-3.1
+            # 2. Ejecutar sobre audio_path → lista de (start, end, label)
+            # 3. Para cada segmento con speaker == speaker_role:
+            #      - buscar el label con mayor solapamiento en [start, end]
+            #      - asignarlo a seg.speaker_id (mutación in-place)
+            # 4. Construir SpeakerProfile por cada label único, con conteos y
+            #    embedding centroide.
+            # 5. (Opcional) llamar a voice_profile_store para sustituir
+            #    SPEAKER_XX por nombre conocido.
+            # 6. Retornar la lista de SpeakerProfile.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .transcribe import TranscribedSegment
+
+
+@dataclass
+class SpeakerProfile:
+    """Perfil de un hablante detectado en una sesión.
+
+    `id` es la etiqueta canónica que aparece en `TranscribedSegment.speaker_id`.
+    Si la diarización conoce el nombre humano lo refleja en `name`.
+    """
+    id: str                          # "SPEAKER_00" o nombre asignado
+    role: str = "others"             # "you" | "others"
+    name: str | None = None          # nombre humano si está identificado
+    n_segments: int = 0
+    talk_time_s: float = 0.0
+    word_count: int = 0
+    # Embedding centroide para matching cross-session (futuro).
+    # No se persiste por defecto en el JSON; los stores de voz lo manejan aparte.
+    embedding: list[float] | None = field(default=None, repr=False)
+
+
+class Diarizer:
+    """Interfaz base. Implementaciones reales viven en submódulos opcionales."""
+
+    enabled: bool = False
+
+    def diarize(
+        self,
+        audio_path: Path,
+        segments: "list[TranscribedSegment]",
+        speaker_role: str = "others",
+    ) -> list[SpeakerProfile]:
+        """Anota `segments` (mutación in-place) con `speaker_id` y retorna perfiles.
+
+        Args:
+            audio_path: WAV maestro del rol a diarizar (mono 16 kHz).
+            segments: todos los segmentos de la sesión. Sólo se mutan los que
+                tengan `speaker == speaker_role`.
+            speaker_role: rol a diarizar (típicamente "others").
+        """
+        raise NotImplementedError
+
+
+class NoopDiarizer(Diarizer):
+    """No hace nada. Default mientras la implementación real no esté lista."""
+
+    enabled = False
+
+    def diarize(
+        self,
+        audio_path: Path,
+        segments: "list[TranscribedSegment]",
+        speaker_role: str = "others",
+    ) -> list[SpeakerProfile]:
+        return []
+
+
+def make_diarizer(backend: str = "noop") -> Diarizer:
+    """Factory que selecciona el backend.
+
+    Backends futuros: "pyannote", "whisperx", "nemo".
+    Por ahora sólo "noop".
+    """
+    if backend in ("noop", "off", "none", "false"):
+        return NoopDiarizer()
+    if backend == "pyannote":
+        try:
+            from .diarize_pyannote import PyannoteDiarizer  # type: ignore
+            return PyannoteDiarizer()
+        except ImportError as e:
+            raise RuntimeError(
+                "Backend 'pyannote' no disponible. Instala pyannote.audio y crea "
+                "jarvis/diarize_pyannote.py con la implementación."
+            ) from e
+    raise ValueError(f"Backend de diarización desconocido: {backend}")

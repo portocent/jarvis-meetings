@@ -1,0 +1,71 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.pyre/
+.pytype/
+
+# --- Entornos virtuales ---
+.venv/
+venv/
+env/
+ENV/
+.python-version
+
+# --- Editores / IDE ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# --- Jarvis: salidas locales ---
+# Si en algún momento alguien usa default paths dentro del repo, no commiteamos
+# audio ni transcripciones. Los defaults reales viven en ~/Jarvis_Logs, pero
+# blindamos.
+Jarvis_Logs/
+sessions/
+temp_chunks/
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.opus
+*.ogg
+*.srt
+session_*.json
+session_*.txt
+session_*.md
+
+# --- Configuración local del usuario ---
+# El config "vivo" del usuario va en ~/.config/jarvis/config.toml, no acá.
+# Si querés versionar un ejemplo, mantenelo como config.example.toml.
+config.toml
+.env
+.env.*
+!.env.example
+
+# --- Modelos / caches pesadas ---
+models/
+*.bin
+*.pt
+*.onnx
+*.ggml
+.cache/
+
+# --- Misc ---
+*.log
+*.pid
+.coverage
+htmlcov/

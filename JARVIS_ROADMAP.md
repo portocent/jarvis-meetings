@@ -47,7 +47,14 @@ original.
       `compression_ratio_threshold=2.6`, `no_speech_threshold=0.6`
 - [x] Filtrado por `no_speech_prob` / `avg_logprob`, no por longitud de string
 - [x] Rolling context (últimas frases como `initial_prompt`)
-- [x] Glosario eliminado
+- [x] Glosario abierto eliminado (sustituido por `proper_nouns` quirúrgicos)
+- [x] Lista de nombres propios / términos configurables vía CLI (`--names`,
+      `--names-file`), prompt interactivo o TOML — inyectados en
+      `initial_prompt` para reconocer nombres en otro idioma sin contaminar el
+      dominio (ej. "Jacobo" en una conversación en inglés)
+- [x] Filtro post-Whisper anti-alucinación con blacklist de firmas de
+      subtítulos ("Subtitles by …", "Thanks for watching", "Gracias por ver",
+      "♪", "[Music]", …) — overridable desde TOML
 - [x] Timestamps reales por segmento (offset del chunk + `seg.start/end`)
 
 ### Salidas
@@ -106,8 +113,11 @@ original.
 - [x] `meeting_title` (ventana activa al iniciar)
 - [x] `device_mic`, `device_monitor` (nombres pactl reales)
 - [x] Versión del modelo + parámetros de Whisper usados
+- [x] `proper_nouns` activos en la sesión (auditoría / contexto para el LLM)
 - [x] Estadísticas: `n_segments`, `n_low_confidence`, `bookmarks`
 - [ ] `silence_ratio` (pendiente; requiere tracking adicional en capture.py)
+- [ ] `hallucinations_dropped` exportado al `.md` / `.metrics.json`
+      (el contador ya vive en `Transcriber`)
 
 ---
 
@@ -135,10 +145,15 @@ original.
 
 ### 2.7 Configuración externa
 
-- [ ] `~/.config/jarvis/config.toml` con todos los parámetros
-- [ ] Modelo, idioma default, ganancias, umbrales VAD, filtros ffmpeg
-- [ ] Ruta de logs configurable
-- [ ] Bloque preparado para credenciales/endpoints de Claude
+- [x] `~/.config/jarvis/config.toml` con XDG / APPDATA discovery
+- [x] Loader TOML con merge tipo-checkeado sobre defaults y warnings legibles
+- [x] Modelo, idioma default, beam, thresholds, ganancias, VAD, paths
+- [x] `proper_nouns` y `hallucination_blacklist` en TOML
+- [x] Ruta de logs configurable (`[paths]`)
+- [x] `--init-config` para crear template comentado con `--force` para overwrite
+- [x] `--config PATH` para usar archivo alternativo
+- [x] Prioridad explícita: defaults < TOML < flags CLI
+- [ ] Bloque `[claude]` preparado para credenciales/endpoints (siguiente fase)
 
 ---
 
@@ -147,13 +162,17 @@ original.
 ### 3.8 Separar en módulos
 
 - [x] `capture.py` — ffmpeg + VAD + chunking
-- [x] `transcribe.py` — `WhisperModel` + worker
+- [x] `transcribe.py` — `WhisperModel` + worker + filtros (alucinaciones)
 - [x] `storage.py` — WAV master, JSON, TXT, SRT, MD
 - [x] `detect.py` — source app, window title, devices (cross-platform)
 - [x] `cli.py` — entrada interactiva + args
+- [x] `configfile.py` — loader TOML con merge sobre defaults
+- [x] `diarize.py` — interfaz + `NoopDiarizer` (scaffolding pyannote)
+- [x] `display.py` — status line ANSI con degrade off-TTY
+- [x] `bookmarks.py` — `SIGUSR1` + FIFO labeled
 - [ ] `pipelines/claude.py` — preparado para el siguiente paso
-- [x] `config.py` — dataclasses para todos los parámetros (sin TOML aún)
-- [ ] Cargar config desde `~/.config/jarvis/config.toml` (override de defaults)
+- [x] `config.py` — dataclasses para todos los parámetros
+- [x] Cargar config desde `~/.config/jarvis/config.toml` (override de defaults)
 
 ### 3.9 Diarización con `pyannote-audio` (múltiples voces externas)
 
@@ -194,7 +213,10 @@ original.
 
 - [x] Línea de estado con elapsed, q-size, n_segments (you/others), low-conf
 - [x] Implementado con cursor ANSI (`\r\033[K`) — degrada a prints si no es TTY
-- [ ] Mostrar RMS instantáneo por stream (mic/monitor)
+- [x] RMS instantáneo por stream (`lvl mic=X mon=Y`, ventana móvil de 5 s)
+- [x] Health check inicial informativo (3 s) + lazy warning a 60 s solo si el
+      mic acumuló actividad y el monitor sigue casi mudo (reduce falsos
+      positivos cuando la llamada arranca en silencio)
 
 ### 4.13 Notificación de escritorio al terminar
 
@@ -205,7 +227,9 @@ original.
 
 - [ ] `session_*.metrics.json` con histograma de `avg_logprob`, ratio silencio,
       fallbacks de temperature, RMS medio
-- [ ] Útil para tunear parámetros con datos reales
+- [ ] Exportar `transcriber.hallucinations_dropped` y desglose por patrón
+- [ ] Útil para tunear parámetros (umbrales, blacklist, ganancias) con datos
+      reales en lugar de intuición
 
 ### 4.15 PII / redacción opcional antes de enviar a Claude
 
@@ -227,3 +251,22 @@ Reservado para cuando termine la fase local. Apuntes:
 - [ ] CLI/TUI para hacer preguntas sobre reuniones pasadas
 - [ ] Caché de respuestas frecuentes
 - [ ] Plantillas de reporte (Daily, Retro, On-call, 1:1)
+
+---
+
+## Próximos hitos sugeridos (orden propuesto)
+
+1. **`session_*.metrics.json` (§4.14)** — barato y desbloquea tunear los
+   parámetros (`silence_rms`, `mic_gain`, blacklist) con datos reales en lugar
+   de feeling.
+2. **`PyannoteDiarizer` real (§3.9)** — el andamiaje está. Crear
+   `jarvis/diarize_pyannote.py`, token HF, procesamiento offline del
+   `*.others.wav`.
+3. **Hot-swap de devices (§2.6)** — `pactl subscribe` + reinicio de los
+   `ffmpeg` afectados sin perder la sesión.
+4. **`pipelines/claude.py` (§5)** — resumen post-sesión consumiendo el `.md`.
+   Bloque `[claude]` en TOML para API key + modelo + plantillas.
+5. **Embeddings + vector store (§3.10)** — para Q&A histórico cross-sesión.
+
+Estado del control de versiones: repo `git` inicializado en `main`,
+identidad local configurada, commit inicial con toda la base.

@@ -1,0 +1,197 @@
+# ============================================================================
+# Jarvis — config.example.toml
+# ============================================================================
+# Copialo a ~/.config/jarvis/config.toml (o usá `jarvis_dual.py --init-config`
+# para generar un template más reducido). Todos los campos son opcionales:
+# si no los definís, Jarvis usa los defaults del código (jarvis/config.py).
+#
+# Prioridad de resolución (ganador final → perdedor):
+#     flags CLI  >  este TOML  >  defaults del código
+#
+# Si querés un archivo en otra ubicación: `jarvis_dual.py --config /ruta/mi.toml`.
+# Para ver qué archivo se cargó, mirá la línea "📄 Config: …" al arrancar.
+# ============================================================================
+
+
+# ----------------------------------------------------------------------------
+# [whisper] — modelo, idioma, calidad de transcripción
+# ----------------------------------------------------------------------------
+[whisper]
+
+# Idioma forzado o autodetect restringido a es/en.
+#   "es"   → siempre español
+#   "en"   → siempre inglés
+#   "auto" → detecta por chunk entre {es, en} (NO incluye otras lenguas)
+# Default: "es"
+# language = "es"
+
+# Tamaño del modelo de Whisper. large-v3 da la mejor calidad para acentos
+# heterogéneos; bajá a medium/small solo si CPU o GPU pequeña.
+# Default: "large-v3"
+# model_size = "large-v3"
+
+# Device de cómputo. "auto" elige cuda si hay GPU NVIDIA, si no cpu.
+# Default: "auto"
+# device = "auto"
+
+# Compute type. "auto" → float16 en GPU, int8 en CPU.
+# Otras opciones: int8_float16, float32.
+# Default: "auto"
+# compute_type = "auto"
+
+# Beam size del decoder. Más alto = más calidad y más latencia.
+# Default: 10
+# beam_size = 10
+
+# Umbrales de calidad (parámetros de faster-whisper). Los defaults están
+# calibrados permisivos para hablantes con acento.
+#
+#   log_prob_threshold: más NEGATIVO = MÁS permisivo (acepta confianza menor).
+#   compression_ratio_threshold: detecta repeticiones/loops. >2.6 si tu audio
+#       genera alucinaciones repetitivas.
+#   no_speech_threshold: si la prob. de "no es habla" supera esto, se descarta.
+# Defaults:
+# log_prob_threshold = -1.5
+# compression_ratio_threshold = 2.6
+# no_speech_threshold = 0.6
+
+# Silencio mínimo dentro del chunk para que la VAD interna de Whisper corte
+# segmento (ms). No confundir con audio.min_silence_ms (chunking previo).
+# Default: 500
+# vad_min_silence_ms = 500
+
+# Fallback de temperatura: si un chunk falla los umbrales, Whisper re-intenta
+# con la siguiente temperatura. Más temperaturas = más robusto, más lento.
+# Default: [0.0, 0.2, 0.4, 0.6]
+# temperatures = [0.0, 0.2, 0.4, 0.6]
+
+# Nombres propios y términos del dominio. Se inyectan en el initial_prompt
+# de Whisper para que pueda reconocer palabras fuera del vocabulario natural
+# del idioma activo: nombres en otro idioma (ej. "Jacobo" en una llamada en
+# inglés), productos, jerga interna. Mantené la lista CORTA y específica —
+# 10-20 entradas idealmente. Una lista larga arrastra al modelo a "ver"
+# estos términos donde no están.
+# Default: []
+proper_nouns = [
+  # "Jacobo",
+  # "María",
+  # "BIZSYS",
+  # "Salesforce",
+]
+
+# Frases que Whisper "alucina" cuando recibe silencio o ruido leve (firmas
+# del dataset de subtítulos con el que fue entrenado). El filtro compara el
+# texto normalizado (lowercase, sin puntuación, espacios colapsados) contra
+# esta lista y descarta los matches exactos.
+#
+# Definir esta lista REEMPLAZA el default (no se acumula). Si querés extender,
+# copiá los defaults siguientes y agregá los tuyos:
+#
+# Defaults aplicados:
+#   "subtitles by subtitle workshop"
+#   "subtitles by the amara org community"
+#   "subtitles by amara org community"
+#   "subtitles by amara org"
+#   "subtitled by"
+#   "subtitles"
+#   "thanks for watching"
+#   "thank you for watching"
+#   "thanks for watching everyone"
+#   "please subscribe"
+#   "subscribe to my channel"
+#   "subscribe to the channel"
+#   "like and subscribe"
+#   "like comment and subscribe"
+#   "translated by"
+#   "gracias por ver"
+#   "gracias por ver el video"
+#   "suscríbete"
+#   "suscribete"
+#   "música"
+#   "music"
+#   "♪"
+#   "♪ ♪"
+#   "♪ ♪ ♪"
+#
+# hallucination_blacklist = [
+#   "subtitles by subtitle workshop",
+#   "thanks for watching",
+#   "gracias por ver",
+# ]
+
+
+# ----------------------------------------------------------------------------
+# [audio] — captura, mezcla y filtros ffmpeg
+# ----------------------------------------------------------------------------
+[audio]
+
+# Sample rate de captura y entrada a Whisper. 16000 Hz es el rate nativo
+# de Whisper; cambiarlo NO mejora calidad y rompe asunciones del pipeline.
+# Default: 16000
+# sample_rate = 16000
+
+# Ganancia previa al mix (multiplicativa). Para subir el mic, primero subí
+# el volumen del SOURCE en PulseAudio:
+#     pactl set-source-volume @DEFAULT_SOURCE@ 130%
+# y dejá mic_gain como amplificación residual suave (1.5-2.0). Pasarse de
+# 2.5 amplifica ruido más que señal.
+# Defaults: mic_gain = 1.5 ; system_gain = 1.0
+# mic_gain = 1.5
+# system_gain = 1.0
+
+# Tamaño del frame para VAD propio en Python (ms).
+# Default: 100
+# frame_ms = 100
+
+# RMS por debajo del cual un frame se considera silencio. Si los chunks salen
+# fragmentados (corta en cada micropausa) subí a 350-500. Si nunca corta y
+# siempre llega al tope de max_chunk_ms, bajá a 150-200.
+# Default: 250
+# silence_rms = 250
+
+# Silencio sostenido (ms) para cerrar un chunk en modo "batch".
+# Default: 700
+# min_silence_ms = 700
+
+# Audio rescatado antes del inicio de habla detectado (ms). Si pierdes los
+# primeros fonemas de palabras, subí a 500.
+# Default: 300
+# pre_roll_ms = 300
+
+# Corte forzado si nadie se calla (ms). Whisper trabaja mejor con chunks
+# <= 30 s; no lo subas por encima de 30000.
+# Default: 30000
+# max_chunk_ms = 30000
+
+# High-pass para eliminar rumble HVAC / ruido de baja frecuencia (Hz).
+# Default: 80
+# highpass_hz = 80
+
+# afftdn noise floor (dB, más negativo = más agresivo). Estos están
+# calibrados para reuniones; bajalos más (ej. -30) si tu sala es ruidosa.
+# Defaults:
+# afftdn_nf_mic = -25
+# afftdn_nf_system = -20
+
+# dynaudnorm: ventana de análisis (frames de 500 ms) y ganancia máxima.
+# Si el audio del sistema sale muy bajo, subí dynaudnorm_g_system a 18-20.
+# Defaults:
+# dynaudnorm_f_mic = 150
+# dynaudnorm_g_mic = 10
+# dynaudnorm_f_system = 200
+# dynaudnorm_g_system = 15
+
+
+# ----------------------------------------------------------------------------
+# [paths] — directorios de salida (acepta '~')
+# ----------------------------------------------------------------------------
+[paths]
+
+# Default: "~/Jarvis_Logs"
+# log_dir = "~/Jarvis_Logs"
+
+# Default: "~/Jarvis_Logs/sessions"
+# sessions_dir = "~/Jarvis_Logs/sessions"
+
+# Default: "~/Jarvis_Logs/temp_chunks"
+# temp_dir = "~/Jarvis_Logs/temp_chunks"

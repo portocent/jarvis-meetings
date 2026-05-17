@@ -19,7 +19,14 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .config import AudioConfig, Config, PathsConfig, WhisperConfig
+from .config import (
+    AudioConfig,
+    Config,
+    DiarizeConfig,
+    PathsConfig,
+    PyannoteConfig,
+    WhisperConfig,
+)
 
 CONFIG_FILENAME = "config.toml"
 
@@ -64,6 +71,19 @@ _PATHS_KEYS: dict[str, Any] = {
     "log_dir": "path",
     "sessions_dir": "path",
     "temp_dir": "path",
+}
+
+_DIARIZE_KEYS: dict[str, Any] = {
+    "backend": str,
+}
+
+_PYANNOTE_KEYS: dict[str, Any] = {
+    "pipeline": str,
+    "hf_token_env": str,
+    "device": str,
+    "num_speakers": "optional_int",
+    "min_speakers": "optional_int",
+    "max_speakers": "optional_int",
 }
 
 
@@ -119,8 +139,28 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
     _apply_section(cfg.audio, data.get("audio"), _AUDIO_KEYS, "audio", warnings)
     _apply_section(cfg.paths, data.get("paths"), _PATHS_KEYS, "paths", warnings)
 
-    # Claves a nivel raíz que ignoramos pero queremos reportar.
-    known_sections = {"whisper", "audio", "paths"}
+    diarize_section = data.get("diarize")
+    if diarize_section is not None:
+        if not isinstance(diarize_section, dict):
+            warnings.append("`[diarize]` debe ser tabla; se ignora")
+        else:
+            scalar_only = {
+                k: v for k, v in diarize_section.items() if k != "pyannote"
+            }
+            _apply_section(
+                cfg.diarize, scalar_only, _DIARIZE_KEYS, "diarize", warnings
+            )
+            pyannote_section = diarize_section.get("pyannote")
+            if pyannote_section is not None:
+                _apply_section(
+                    cfg.diarize.pyannote,
+                    pyannote_section,
+                    _PYANNOTE_KEYS,
+                    "diarize.pyannote",
+                    warnings,
+                )
+
+    known_sections = {"whisper", "audio", "paths", "diarize"}
     for key in data.keys():
         if key not in known_sections:
             warnings.append(f"sección desconocida '[{key}]' ignorada")
@@ -129,7 +169,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
 
 
 def _apply_section(
-    target: AudioConfig | WhisperConfig | PathsConfig,
+    target: AudioConfig | WhisperConfig | PathsConfig | DiarizeConfig | PyannoteConfig,
     section: Any,
     schema: dict[str, Any],
     label: str,
@@ -173,6 +213,17 @@ def _cast(value: Any, caster: Any) -> Any:
         if not isinstance(value, str):
             raise ValueError("debe ser string")
         return Path(value).expanduser()
+    if caster == "optional_int":
+        if value is None:
+            return None
+        # TOML no tiene null nativo, así que aceptamos 0 / "" / "auto" como "sin fijar".
+        if isinstance(value, str):
+            stripped = value.strip().lower()
+            if stripped in ("", "auto", "none", "null"):
+                return None
+        if isinstance(value, int) and value <= 0:
+            return None
+        return int(value)
     return caster(value)  # int / float / str / bool
 
 
@@ -234,6 +285,30 @@ proper_nouns = [
 # log_dir = "~/Jarvis_Logs"
 # sessions_dir = "~/Jarvis_Logs/sessions"
 # temp_dir = "~/Jarvis_Logs/temp_chunks"
+
+[diarize]
+# Backend de diarización al cerrar sesión. "noop" (default) no hace nada.
+# "pyannote" requiere instalar `pyannote.audio` y aceptar términos en HF.
+# backend = "noop"
+
+[diarize.pyannote]
+# Pipeline en Hugging Face. El default es 3.1; aceptá sus términos antes:
+#   https://huggingface.co/pyannote/speaker-diarization-3.1
+#   https://huggingface.co/pyannote/segmentation-3.0
+# pipeline = "pyannote/speaker-diarization-3.1"
+
+# Variable de entorno donde Jarvis lee tu token de Hugging Face.
+# Por defecto: HF_TOKEN. Generá uno en https://huggingface.co/settings/tokens
+# hf_token_env = "HF_TOKEN"
+
+# Dispositivo. "auto" usa cuda si está disponible, si no cpu.
+# device = "auto"
+
+# Pistas para el clustering. Dejá comentado (o 0/"auto") para auto-detectar.
+# Definí num_speakers SOLO si lo sabés con certeza (ej. reunión 1:1 → 2).
+# num_speakers = 0
+# min_speakers = 2
+# max_speakers = 6
 """
 
 

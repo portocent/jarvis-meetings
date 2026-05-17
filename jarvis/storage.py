@@ -8,13 +8,121 @@ from __future__ import annotations
 
 import datetime
 import json
+from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from .diarize import SpeakerProfile
+from .diarize import SPEAKERS_TOML_SUFFIX, SpeakerProfile
 from .transcribe import TranscribedSegment
+
+
+# Bin edges para histogramas de calidad. Pensados como umbrales legibles
+# para el usuario, no para análisis estadístico fino.
+_AVG_LOGPROB_BINS: tuple[float, ...] = (-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0)
+_NO_SPEECH_BINS: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
+
+
+def _bin_label(low: float, high: float) -> str:
+    """Etiqueta legible para una bin '[low,high)'."""
+    return f"[{low:.2f},{high:.2f})"
+
+
+def _histogram(values: list[float], edges: tuple[float, ...]) -> dict[str, int]:
+    """Cuenta cuántos valores caen en cada bin definido por `edges`.
+
+    Incluye bins '<= edges[0]' y '> edges[-1]' para no perder outliers.
+    """
+    if not edges:
+        return {}
+    out: dict[str, int] = {f"<={edges[0]:.2f}": 0}
+    for i in range(len(edges) - 1):
+        out[_bin_label(edges[i], edges[i + 1])] = 0
+    out[f">{edges[-1]:.2f}"] = 0
+    for v in values:
+        if v <= edges[0]:
+            out[f"<={edges[0]:.2f}"] += 1
+            continue
+        if v > edges[-1]:
+            out[f">{edges[-1]:.2f}"] += 1
+            continue
+        for i in range(len(edges) - 1):
+            if edges[i] < v <= edges[i + 1]:
+                out[_bin_label(edges[i], edges[i + 1])] += 1
+                break
+    return out
+
+
+def write_metrics(
+    path: Path,
+    segments: list[TranscribedSegment],
+    capture_metrics: dict[str, dict[str, float | int]],
+    transcriber_metrics: dict[str, Any],
+    session_id: str,
+    duration_s: float,
+) -> Path:
+    """Escribe `session_*.metrics.json` con stats consolidadas de la sesión.
+
+    Schema (ver JARVIS_ROADMAP.md §4.14):
+      - whisper: histogramas de calidad + temperature fallback
+      - vad: silence_ratio y salud del chunker por stream
+      - audio: stats de RMS por stream
+      - hallucinations: total + desglose por patrón blacklist
+    """
+    avg_logprobs = [s.avg_logprob for s in segments]
+    no_speech_probs = [s.no_speech_prob for s in segments]
+    low_conf = sum(1 for v in avg_logprobs if v < -1.0)
+
+    data: dict[str, Any] = {
+        "session_id": session_id,
+        "duration_s": round(duration_s, 2),
+        "n_segments": len(segments),
+        "whisper": {
+            "avg_logprob_histogram": _histogram(avg_logprobs, _AVG_LOGPROB_BINS),
+            "no_speech_prob_histogram": _histogram(no_speech_probs, _NO_SPEECH_BINS),
+            "low_confidence_count": low_conf,
+            "temperature_fallback_count": transcriber_metrics.get(
+                "temperature_fallback_count", 0
+            ),
+            "temperature_fallback_by_step": transcriber_metrics.get(
+                "temperature_fallback_by_step", {}
+            ),
+        },
+        "vad": {
+            label: {
+                "silence_ratio": cap["silence_ratio"],
+                "active_s": cap["active_s"],
+                "chunks_emitted": cap["chunks_emitted"],
+                "chunks_at_max_cap": cap["chunks_at_max_cap"],
+                "avg_chunk_duration_ms": cap["avg_chunk_duration_ms"],
+            }
+            for label, cap in capture_metrics.items()
+        },
+        "audio": {
+            label: {
+                "peak_rms": cap["peak_rms"],
+                "rms_mean": cap["rms_mean"],
+                "rms_p50": cap["rms_p50"],
+                "rms_p95": cap["rms_p95"],
+                "frames_total": cap["frames_total"],
+            }
+            for label, cap in capture_metrics.items()
+        },
+        "hallucinations": {
+            "total_dropped": transcriber_metrics.get("hallucinations_dropped", 0),
+            "by_pattern": transcriber_metrics.get("hallucinations_by_pattern", {}),
+        },
+        "speakers": {
+            "you_segments": sum(1 for s in segments if s.speaker == "you"),
+            "others_segments": sum(1 for s in segments if s.speaker == "others"),
+        },
+        "languages": dict(Counter(s.lang for s in segments)),
+    }
+
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    return path
 
 
 def format_srt_time(seconds: float) -> str:
@@ -287,3 +395,101 @@ class SessionWriter:
                     f"- `[{format_hms(s.start)}]` ({s.speaker}) "
                     f"avg_logprob={s.avg_logprob:.2f}: {s.text}\n"
                 )
+
+
+def re_finalize_session(sessions_dir: Path, session_id: str) -> dict[str, Path]:
+    """Regenera MD/TXT/SRT de una sesión aplicando `<id>.speakers.toml`.
+
+    Pensado para el flujo: el usuario edita el mapping de speakers a mano,
+    corre `jarvis --re-finalize <id>` y los outputs derivados se regeneran
+    con los nombres reales. El JSON conserva los IDs crudos como source of
+    truth (NO se sobrescribe).
+
+    Raises:
+        FileNotFoundError: si no encuentra el `.json` de la sesión.
+    """
+    json_path = sessions_dir / f"{session_id}.json"
+    if not json_path.exists():
+        raise FileNotFoundError(
+            f"No existe {json_path}. ¿Sessions_dir correcto y session_id válido?"
+        )
+
+    with open(json_path, encoding="utf-8") as f:
+        data = json.load(f)
+
+    raw_segments = data.get("segments", []) or []
+    segments: list[TranscribedSegment] = [
+        TranscribedSegment(
+            speaker=s.get("speaker", "others"),
+            start=float(s.get("start", 0.0)),
+            end=float(s.get("end", 0.0)),
+            text=s.get("text", ""),
+            lang=s.get("lang", ""),
+            timestamp=s.get("timestamp", ""),
+            no_speech_prob=float(s.get("no_speech_prob", 0.0)),
+            avg_logprob=float(s.get("avg_logprob", 0.0)),
+            speaker_id=s.get("speaker_id"),
+        )
+        for s in raw_segments
+    ]
+
+    mapping = _load_speakers_mapping(sessions_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}")
+    if mapping:
+        for seg in segments:
+            if seg.speaker_id and seg.speaker_id in mapping:
+                seg.speaker_id = mapping[seg.speaker_id]
+
+    speakers_raw = data.get("speakers", []) or []
+    speakers: list[SpeakerProfile] = []
+    for sp in speakers_raw:
+        raw_id = sp.get("id", "")
+        display_id = mapping.get(raw_id, raw_id)
+        speakers.append(
+            SpeakerProfile(
+                id=display_id,
+                role=sp.get("role", "others"),
+                name=display_id if display_id != raw_id else sp.get("name"),
+                n_segments=int(sp.get("n_segments", 0)),
+                talk_time_s=float(sp.get("talk_time_s", 0.0)),
+                word_count=int(sp.get("word_count", 0)),
+            )
+        )
+
+    writer = SessionWriter(sessions_dir, session_id, log_dir=sessions_dir)
+    writer.segments = segments
+    writer.bookmarks = data.get("bookmarks", []) or []
+    writer.metadata = data.get("metadata", {}) or {}
+    writer.speakers = speakers
+
+    outputs = writer.finalize()
+    # Tras `finalize()`, el JSON principal se sobrescribió. Restauramos el
+    # original (sin re-aplicar mapping) para mantenerlo como source of truth.
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    return outputs
+
+
+def _load_speakers_mapping(path: Path) -> dict[str, str]:
+    """Lee el `<id>.speakers.toml` y devuelve `{SPEAKER_XX: "Nombre"}`."""
+    if not path.exists():
+        return {}
+    try:
+        try:
+            import tomllib
+        except ImportError:  # pragma: no cover
+            import tomli as tomllib  # type: ignore[no-redef]
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except Exception:
+        return {}
+    raw = data.get("speakers", data)
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or value is None:
+            continue
+        name = str(value).strip()
+        if name:
+            out[key] = name
+    return out

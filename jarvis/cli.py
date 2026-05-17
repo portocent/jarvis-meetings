@@ -41,7 +41,7 @@ from .capture import DualCapture
 from .diarize import make_diarizer
 from .display import StatusDisplay
 from .transcribe import Transcriber
-from .storage import SessionWriter
+from .storage import SessionWriter, write_metrics
 
 
 def parse_args() -> argparse.Namespace:
@@ -98,9 +98,36 @@ def parse_args() -> argparse.Namespace:
         help="Archivo con un nombre/término por línea. Se acumula con --names.",
     )
     p.add_argument(
-        "--diarize", choices=["noop", "pyannote"], default="noop",
-        help="Backend de diarización al cerrar sesión. 'noop' (default) no hace nada; "
-        "'pyannote' requiere instalar pyannote.audio (hook preparado, implementación pendiente).",
+        "--diarize", choices=["noop", "pyannote"],
+        help="Backend de diarización al cerrar sesión. Default: el del config "
+        "TOML (diarize.backend) o 'noop' si no está definido. "
+        "'pyannote' requiere `pip install pyannote.audio` + HF token.",
+    )
+    p.add_argument(
+        "--num-speakers", type=int, default=None,
+        help="Pista para pyannote: número EXACTO de hablantes del lado "
+        "'others'. Usalo SOLO si lo sabés con certeza (1:1 → 2, standup "
+        "recurrente con asistencia conocida). Default: auto-detectar — "
+        "lo normal para reuniones donde no sabés cuántos hasta el final.",
+    )
+    p.add_argument(
+        "--min-speakers", type=int, default=None,
+        help="Pista para pyannote: cota INFERIOR del número de hablantes "
+        "(útil si sabés que serán al menos N). Default: sin cota.",
+    )
+    p.add_argument(
+        "--max-speakers", type=int, default=None,
+        help="Pista para pyannote: cota SUPERIOR del número de hablantes "
+        "(útil para acotar el tamaño máximo del equipo, ej. 8). Default: "
+        "sin cota. Mejora accuracy sin necesitar el número exacto.",
+    )
+    p.add_argument(
+        "--re-finalize", metavar="SESSION_ID",
+        help=(
+            "Modo standalone: regenerá MD/TXT/SRT de una sesión existente "
+            "aplicando el mapping de `<session>.speakers.toml` (si lo "
+            "editaste). No re-transcribe ni re-diariza."
+        ),
     )
     p.add_argument(
         "--config",
@@ -156,6 +183,14 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
         cfg.whisper.compute_type = args.compute_type
     if args.model:
         cfg.whisper.model_size = args.model
+    if args.diarize:
+        cfg.diarize.backend = args.diarize
+    if args.num_speakers is not None and args.num_speakers > 0:
+        cfg.diarize.pyannote.num_speakers = args.num_speakers
+    if args.min_speakers is not None and args.min_speakers > 0:
+        cfg.diarize.pyannote.min_speakers = args.min_speakers
+    if args.max_speakers is not None and args.max_speakers > 0:
+        cfg.diarize.pyannote.max_speakers = args.max_speakers
 
     names: list[str] = list(cfg.whisper.proper_nouns)
     if args.names:
@@ -292,6 +327,28 @@ def main() -> None:
         sys.exit(0)
 
     cfg = Config()
+
+    # --re-finalize corre antes de cargar audio/modelo: solo necesita el config
+    # para resolver sessions_dir.
+    if args.re_finalize:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        from .storage import re_finalize_session
+
+        try:
+            outputs = re_finalize_session(cfg.paths.sessions_dir, args.re_finalize)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        print(f"📦 Sesión {args.re_finalize} regenerada:")
+        for kind, path in outputs.items():
+            print(f"   • {kind}: {path}")
+        sys.exit(0)
 
     # Prioridad: defaults < archivo TOML < flags CLI.
     config_path = Path(args.config).expanduser() if args.config else None
@@ -520,26 +577,56 @@ def main() -> None:
             duration_s=duration,
             device=transcriber.device,
             compute_type=transcriber.compute_type,
-            diarize_backend=args.diarize,
+            diarize_backend=cfg.diarize.backend,
         )
 
         # Hook de diarización: muta `writer.segments` añadiendo speaker_id y
         # rellena writer.speakers. Hoy NoopDiarizer no hace nada.
         try:
-            diarizer = make_diarizer(args.diarize)
+            diarizer = make_diarizer(
+                cfg.diarize.backend, pyannote_cfg=cfg.diarize.pyannote
+            )
             if diarizer.enabled and capture.masters["others"].exists():
-                printer(f"🗣️  Diarizando con backend '{args.diarize}'...")
+                printer(f"🗣️  Diarizando con backend '{cfg.diarize.backend}'...")
                 speakers = diarizer.diarize(
                     audio_path=capture.masters["others"],
                     segments=writer.segments,
                     speaker_role="others",
                 )
                 writer.set_speakers(speakers)
-                printer(f"✓ Diarización completa: {len(speakers)} hablante(s) detectado(s).")
+                named = sum(1 for s in speakers if s.name)
+                if named:
+                    printer(
+                        f"✓ Diarización completa: {len(speakers)} hablante(s) "
+                        f"detectado(s), {named} con nombre desde speakers.toml."
+                    )
+                else:
+                    printer(
+                        f"✓ Diarización completa: {len(speakers)} hablante(s) "
+                        f"detectado(s). Template `<session>.speakers.toml` "
+                        f"creado para que asignes nombres."
+                    )
         except Exception as e:
             printer(f"⚠️  Diarización falló (continuando sin ella): {e}")
 
         outputs = writer.finalize()
+
+        # Métricas de calidad (independientes de finalize() para no romper
+        # el flujo si el writer falla; éstas necesitan capture+transcriber
+        # ya detenidos, por eso van acá y no en SessionWriter).
+        try:
+            metrics_path = write_metrics(
+                path=cfg.paths.sessions_dir / f"{session_id}.metrics.json",
+                segments=writer.segments,
+                capture_metrics=capture.metrics(),
+                transcriber_metrics=transcriber.metrics(),
+                session_id=session_id,
+                duration_s=duration,
+            )
+            outputs["metrics"] = metrics_path
+        except Exception as e:
+            printer(f"⚠️  No se pudo escribir metrics.json: {e}")
+
         if outputs:
             print("📦 Sesión guardada:")
             for kind, path in outputs.items():

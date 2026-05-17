@@ -45,6 +45,7 @@ assistant/
 │   ├── display.py        # status bar en terminal
 │   ├── bookmarks.py      # SIGUSR1 + FIFO listener
 │   ├── diarize.py        # interfaz diarización + NoopDiarizer
+│   ├── diarize_pyannote.py # backend real con pyannote-audio (lazy)
 │   └── cli.py            # argparse + orquestación
 ├── config.example.toml   # referencia exhaustiva de todos los campos
 ├── JARVIS_ROADMAP.md     # checklist de mejoras
@@ -123,11 +124,48 @@ kill -USR1 $(pgrep -f jarvis_dual.py)
 echo "decisión clave sobre el rollout" > /tmp/jarvis.fifo
 ```
 
-Integración recomendada en Hyprland:
+Integración recomendada en Hyprland.
+
+> **Si usás [Omarchy](https://omarchy.org/)**: editá `~/.config/hypr/bindings.conf`
+> (no `hyprland.conf` — ese solo sourcea). Omarchy ya ocupa `SUPER+SHIFT+B`
+> para `omarchy-launch-browser`, por eso usamos `SUPER+ALT+B` para el bookmark
+> con label, que está libre. El launcher dmenu nativo de Omarchy es `walker`
+> (no `wofi`).
 
 ```ini
-bind = SUPER, B, exec, echo "bookmark" > /tmp/jarvis.fifo
+# Bookmark sin label (señal SIGUSR1 al proceso jarvis_dual.py).
+# No requiere picker; ideal para marcar "esto fue importante" en el momento.
+bind = SUPER, B, exec, pkill -USR1 -f jarvis_dual.py
+
+# Bookmark con label vía FIFO (walker en modo dmenu como picker).
+# En Omarchy el browser ocupa SUPER+SHIFT+B, así que usamos SUPER+ALT+B.
+bind = SUPER ALT, B, exec, sh -c 'label=$(printf "" | walker -d -I -p "bookmark") && [ -n "$label" ] && echo "$label" > /tmp/jarvis.fifo'
 ```
+
+Si no usás Omarchy y tu launcher es otro, reemplazá `walker -d -I -p "bookmark"`
+por el equivalente:
+
+| Launcher | Comando |
+|---|---|
+| `wofi` | `wofi --dmenu --prompt "bookmark"` |
+| `rofi` | `rofi -dmenu -p "bookmark"` |
+| `fuzzel` | `fuzzel --dmenu --prompt "bookmark:"` |
+| `dmenu` (i3) | `dmenu -p "bookmark"` |
+
+Equivalente para sway (`~/.config/sway/config`):
+
+```
+bindsym $mod+b exec pkill -USR1 -f jarvis_dual.py
+bindsym $mod+Alt+b exec sh -c 'label=$(printf "" | walker -d -I -p "bookmark") && [ -n "$label" ] && echo "$label" > /tmp/jarvis.fifo'
+```
+
+Después de agregar los bindings, validá con:
+
+```bash
+hyprctl reload && hyprctl configerrors
+```
+
+Si `configerrors` reporta algo, revisá el snippet y reintentá.
 
 ## Salidas
 
@@ -140,8 +178,237 @@ Cada sesión genera en `~/Jarvis_Logs/sessions/`:
 - `session_*.json` — segmentos + metadata + bookmarks (entrada para el LLM)
 - `session_*.md` — markdown estructurado con header, stats por hablante,
   bookmarks, transcript y quality flags
+- `session_*.metrics.json` — métricas de calidad por sesión para tunear el
+  pipeline con datos reales (ver sección **Métricas de calidad**)
 
 Más un log diario acumulado en `~/Jarvis_Logs/jarvis_log_YYYY-MM-DD.txt`.
+
+## Métricas de calidad (`session_*.metrics.json`)
+
+Al cerrar cada sesión se escribe un JSON con histogramas y contadores
+agregados. **Sin estos datos, tunear `silence_rms` / `mic_gain` / blacklist
+es a ciegas**; con ellos podés decidir con números, no con sensación.
+
+### Schema
+
+```json
+{
+  "session_id": "session_20260517_153000",
+  "duration_s": 1842.5,
+  "n_segments": 312,
+  "whisper": {
+    "avg_logprob_histogram": { "[-1.50,-1.00)": 8, "[-1.00,-0.50)": 45, ... },
+    "no_speech_prob_histogram": { "[0.00,0.10)": 280, ... },
+    "low_confidence_count": 8,
+    "temperature_fallback_count": 14,
+    "temperature_fallback_by_step": { "0.2": 10, "0.4": 3, "0.6": 1 }
+  },
+  "vad": {
+    "mic":     { "silence_ratio": 0.42, "active_s": 1068, "chunks_emitted": 180,
+                 "chunks_at_max_cap": 3, "avg_chunk_duration_ms": 5800 },
+    "monitor": { "silence_ratio": 0.78, "active_s": 405, "chunks_emitted": 95,
+                 "chunks_at_max_cap": 0, "avg_chunk_duration_ms": 4200 }
+  },
+  "audio": {
+    "mic":     { "peak_rms": 8500, "rms_mean": 1450, "rms_p50": 900, "rms_p95": 5200, "frames_total": 60000 },
+    "monitor": { "peak_rms": 5100, "rms_mean": 620,  "rms_p50": 400, "rms_p95": 2100, "frames_total": 60000 }
+  },
+  "hallucinations": {
+    "total_dropped": 7,
+    "by_pattern": { "Thanks for watching": 4, "Subtitles by …": 2, "<empty_after_normalize>": 1 }
+  },
+  "speakers": { "you_segments": 142, "others_segments": 170 },
+  "languages": { "es": 305, "en": 7 }
+}
+```
+
+### Interpretación rápida (cuándo tocar qué)
+
+| Síntoma en `metrics.json` | Qué tocar | Cómo |
+|---|---|---|
+| `vad.<stream>.silence_ratio > 0.7` y hay habla real | bajar `audio.silence_rms` | a 150-200 |
+| `vad.<stream>.silence_ratio < 0.2` | subir `audio.silence_rms` | a 350-500 (ruido pasando como speech) |
+| `vad.<stream>.chunks_at_max_cap` > 5% de `chunks_emitted` | el VAD no detecta el fin de frase | bajar `silence_rms` o subir `min_silence_ms` |
+| `vad.<stream>.avg_chunk_duration_ms` < 800 | chunks fragmentados en micropausas | subir `silence_rms` a 350-500 |
+| `audio.mic.rms_mean < 200` y `rms_p95 < 1000` | mic muy bajo | `pactl set-source-volume @DEFAULT_SOURCE@ 130%` y/o `audio.mic_gain = 2.0` |
+| `audio.monitor.rms_mean < 200` con reunión real | sink equivocado o gain bajo | revisar `--monitor-source` o subir `audio.system_gain` |
+| `whisper.temperature_fallback_count / n_segments > 0.3` | audio sucio o vocab raro | bajar gain (clipping), revisar `proper_nouns`, considerar `compute_type=float16` |
+| `whisper.avg_logprob_histogram` con cola larga en `<=-2.0` | calidad ASR baja en muchos segmentos | mejorar audio (ganancia, ruido), probar `--model large-v3-turbo` |
+| `hallucinations.by_pattern` con patrón nuevo recurrente | blacklist desactualizada | agregar el patrón a `whisper.hallucination_blacklist` en TOML |
+| `hallucinations.<empty_after_normalize>` alto | mucho silencio/ruido pasando la VAD inicial | subir `silence_rms` o subir `no_speech_threshold` a 0.7 |
+
+### Ejemplos rápidos con `jq`
+
+```bash
+# Ratio de silencio del mic en la última sesión
+jq '.vad.mic.silence_ratio' ~/Jarvis_Logs/sessions/$(ls -t ~/Jarvis_Logs/sessions/ | grep metrics.json | head -1)
+
+# Top 5 patrones de alucinación que más se descartaron en el último mes
+jq -s 'map(.hallucinations.by_pattern) | add | to_entries | sort_by(-.value) | .[:5]' \
+   ~/Jarvis_Logs/sessions/*.metrics.json
+
+# Tasa promedio de temperature fallback (señal de audio difícil)
+jq -s 'map({n: .whisper.temperature_fallback_count, t: .n_segments})
+       | reduce .[] as $i ({n:0,t:0}; .n += $i.n | .t += $i.t)
+       | .n / .t' ~/Jarvis_Logs/sessions/*.metrics.json
+```
+
+## Diarización de hablantes (`pyannote-audio`)
+
+Por defecto, el lado `others` se atribuye genéricamente. Si querés
+distinguir quién dijo qué (María vs Carlos vs …), activá el backend
+`pyannote`. La info se agrega después de la sesión sobre el WAV
+`*.others.wav`, así que no afecta a la transcripción en vivo.
+
+### Setup (una sola vez)
+
+1. **Aceptar términos de uso** en Hugging Face. Son 3 repos gated
+   (gratuitos, solo piden tu nombre para tracking de uso):
+   - <https://huggingface.co/pyannote/speaker-diarization-3.1>
+   - <https://huggingface.co/pyannote/segmentation-3.0>
+   - <https://huggingface.co/pyannote/speaker-diarization-community-1>
+     (solo si usás `pyannote.audio` 4.x — la 4.x referencia este modelo
+     internamente al cargar el pipeline 3.1; en 3.x los primeros dos
+     alcanzan)
+
+2. **Generar un token de acceso** en
+   <https://huggingface.co/settings/tokens> (basta el rol *read*).
+
+3. **Exportar el token** en tu shell:
+
+   ```bash
+   echo 'export HF_TOKEN=hf_xxxxxxxxxxxxx' >> ~/.zshrc   # o ~/.bashrc
+   source ~/.zshrc
+   ```
+
+   Si preferís otra variable, cambialo en el config:
+   `diarize.pyannote.hf_token_env = "MY_HF_TOKEN"`.
+
+4. **Instalar la dependencia**:
+
+   ```bash
+   pip install --user 'pyannote.audio>=3.3'
+   ```
+
+### Activar por sesión
+
+**Caso normal (no sabés cuántos hablantes hasta el final):**
+
+```bash
+# Auto-detect, no necesitás configurar nada del número.
+python jarvis_dual.py --diarize pyannote
+```
+
+**Para acotar el rango si tenés alguna pista** (mejora accuracy sin
+fijar exacto):
+
+```bash
+# Sabés que el equipo es de máx 8 personas (pero no sabés cuántas
+# atenderán hoy). Esta es la mejor palanca cuando no querés fijar.
+python jarvis_dual.py --diarize pyannote --max-speakers 8
+
+# Sabés que serán al menos 2 (vos + cliente, pero podrían sumarse más).
+python jarvis_dual.py --diarize pyannote --min-speakers 2
+
+# Banda completa.
+python jarvis_dual.py --diarize pyannote --min-speakers 2 --max-speakers 5
+```
+
+**Solo cuando lo sabés con certeza** (daily 1:1, standup recurrente):
+
+```bash
+# 1:1 → 2 hablantes exactos del lado 'others'... espera, vos hablás
+# por el mic (lado 'you'), así que del lado 'others' hay 1 sola voz.
+python jarvis_dual.py --diarize pyannote --num-speakers 1
+
+# Standup donde sabés que conectarán 4 personas (sin contarte a vos).
+python jarvis_dual.py --diarize pyannote --num-speakers 4
+```
+
+O dejarlo por default en el config (vale lo mismo: si dejás todo en
+blanco, auto-detect):
+
+```toml
+[diarize]
+backend = "pyannote"
+
+[diarize.pyannote]
+# device = "auto"        # auto | cuda | cpu | mps
+# num_speakers = 4       # SOLO si lo sabés con certeza
+# min_speakers = 2       # cota inferior (sin techo)
+# max_speakers = 8       # cota superior (sin piso) — la más útil
+```
+
+> **Regla del pulgar**: si tenés que pensar más de 2 segundos qué número
+> poner, **no pongas nada y dejá auto-detect**. Es lo que pyannote
+> está optimizado para hacer y el costo de equivocarse manualmente
+> (forzar 2 cuando había 3, o forzar 5 cuando había 2) es mayor que
+> el del auto-detect.
+
+### Asignar nombres reales (`<session>.speakers.toml`)
+
+Al terminar una sesión con `pyannote`, Jarvis crea un template:
+
+```
+~/Jarvis_Logs/sessions/session_2026-05-17_16-00-00.speakers.toml
+```
+
+con los hablantes detectados:
+
+```toml
+[speakers]
+SPEAKER_00 = ""  # 47 segmentos, 12.3 min hablados
+SPEAKER_01 = ""  # 22 segmentos, 5.8 min hablados
+```
+
+Editá los valores con los nombres reales y regenerá los outputs
+derivados (no re-transcribe ni re-diariza, solo reescribe MD/TXT/SRT
+con los nombres):
+
+```bash
+python jarvis_dual.py --re-finalize session_2026-05-17_16-00-00
+```
+
+El `.json` principal conserva los IDs crudos (`SPEAKER_00`) como
+source of truth, por si querés rehacer el mapping más adelante.
+
+> **Voice fingerprinting automático** (mapeo cross-session sin editar
+> `speakers.toml` cada vez) está planificado para una fase posterior.
+> Por ahora, con cada cara nueva editás el toml una vez y listo.
+
+### Performance esperada
+
+- **NVIDIA (Linux/Windows, p.ej. 4070)**: ~50× tiempo real
+  (10 min de audio → ~12 s) en CUDA.
+- **Mac Apple Silicon (M1/M2/M3)**: el default es CPU porque
+  `pyannote.audio` tiene historial de ops no soportadas en MPS;
+  ~10–20× tiempo real (10 min → ~30–60 s). Si querés probar MPS,
+  forzá en el config:
+
+  ```toml
+  [diarize.pyannote]
+  device = "mps"
+  ```
+
+  Si MPS rompe a mitad de pipeline, Jarvis hace fallback a CPU
+  con aviso (no aborta la sesión).
+- **Mac Intel / CPU moderna**: ~5–10× tiempo real (10 min → ~1–2 min).
+- En todas las plataformas Whisper se descarga de VRAM antes de
+  invocar pyannote para evitar OOM.
+
+### Compatibilidad cross-platform
+
+| Plataforma | Backend testeado | Notas |
+|---|---|---|
+| Linux + NVIDIA | ✅ `auto` → cuda | Recomendado |
+| Linux + AMD/Intel iGPU | ⚠️ `auto` → cpu | Funciona en CPU |
+| macOS Apple Silicon | ⚠️ `auto` → cpu | `mps` opcional con fallback elegante a CPU |
+| macOS Intel | ⚠️ `auto` → cpu | Sin GPU para pyannote |
+| Windows + NVIDIA | ✅ `auto` → cuda | Mismo flujo que Linux |
+
+> En Mac la instalación de `pyannote.audio` es idéntica
+> (`pip install 'pyannote.audio>=3.3,<5'`). El primer `--diarize pyannote`
+> descarga ~500 MB de modelos a `~/.cache/huggingface/`.
 
 ## Configuración
 
@@ -231,3 +498,5 @@ python jarvis_dual.py
 
 Ver [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) para el plan completo, incluyendo
 la integración con Claude (resúmenes, Q&A histórico via embeddings, etc.).
+
+# REDACTED

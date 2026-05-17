@@ -115,9 +115,9 @@ original.
 - [x] Versión del modelo + parámetros de Whisper usados
 - [x] `proper_nouns` activos en la sesión (auditoría / contexto para el LLM)
 - [x] Estadísticas: `n_segments`, `n_low_confidence`, `bookmarks`
-- [ ] `silence_ratio` (pendiente; requiere tracking adicional en capture.py)
-- [ ] `hallucinations_dropped` exportado al `.md` / `.metrics.json`
-      (el contador ya vive en `Transcriber`)
+- [x] `silence_ratio` (implementado en §4.14 — tracking en `capture.py::_StreamCapture`)
+- [x] `hallucinations_dropped` exportado (implementado en §4.14 — con
+      desglose `hallucinations_by_pattern` en `Transcriber`)
 
 ---
 
@@ -134,7 +134,8 @@ original.
 
 - [x] FIFO en `/tmp/jarvis.fifo` para bookmarks con label
 - [x] Señal `SIGUSR1` para bookmarks sin label
-- [ ] Atajo de teclado del WM que escriba al FIFO (config Hyprland documentada en README)
+- [x] Atajo de teclado del WM que escriba al FIFO (documentado en README
+      sección "Bookmarks durante la sesión" para Hyprland / sway / i3)
 - [x] Campo `bookmarks: [{ts, label, offset_s}]` en el JSON y MD
 
 ### 2.6 Robustez ante cambios de dispositivo
@@ -153,7 +154,10 @@ original.
 - [x] `--init-config` para crear template comentado con `--force` para overwrite
 - [x] `--config PATH` para usar archivo alternativo
 - [x] Prioridad explícita: defaults < TOML < flags CLI
-- [ ] Bloque `[claude]` preparado para credenciales/endpoints (siguiente fase)
+- ~~Bloque `[claude]` preparado para credenciales/endpoints~~ **obsoleto**:
+  Goose maneja credenciales de Claude para el agente conversacional. El
+  pipeline post-sesión usa el bloque `[llm]` + `[llm.claude]` definido
+  en §5.17.
 
 ---
 
@@ -170,40 +174,100 @@ original.
 - [x] `diarize.py` — interfaz + `NoopDiarizer` (scaffolding pyannote)
 - [x] `display.py` — status line ANSI con degrade off-TTY
 - [x] `bookmarks.py` — `SIGUSR1` + FIFO labeled
-- [ ] `pipelines/claude.py` — preparado para el siguiente paso
+- ~~`pipelines/claude.py` — preparado para el siguiente paso~~ **obsoleto**:
+  reemplazado por `jarvis/pipelines/summarize.py` (§5.18) que invoca al
+  `LLMClient` (§5.17) en modo single-shot. La integración interactiva con
+  Claude para el agente conversacional vive en Goose, no acá.
 - [x] `config.py` — dataclasses para todos los parámetros
 - [x] Cargar config desde `~/.config/jarvis/config.toml` (override de defaults)
 
 ### 3.9 Diarización con `pyannote-audio` (múltiples voces externas)
 
-**Andamiaje listo** (sin pyannote real). Falta la implementación del backend.
+**Andamiaje listo** (sin pyannote real). Dividido en dos bloques con
+prioridad distinta tras el análisis de dependencias con §5.18:
+
+**Bloque A — Backend Pyannote básico (Fase B.1, pre-pipeline IA)** — **✅ código completado, falta validar con audio real**
+
+Prioridad alta: bloquea que `summary.md` / `decisions.json` /
+`action_items.json` salgan con `owner` real en vez de null o
+`SPEAKER_03` genérico.
 
 - [x] Campo `speaker_id: str | None` en `TranscribedSegment`
 - [x] Lista `speakers: list[SpeakerProfile]` en JSON output
-- [x] MD agrupa transcript por `speaker_id or speaker` (Carlos vs SPEAKER_00 vs others)
+- [x] MD agrupa transcript por `speaker_id or speaker` (Carlos vs
+      SPEAKER_00 vs others)
 - [x] Tabla `Per speaker` muestra `speaker` y `role` por separado
 - [x] Interfaz `Diarizer` + `NoopDiarizer` por defecto
 - [x] Flag CLI `--diarize {noop,pyannote}`
 - [x] Hook en `cli.py` que llama al diarizer antes de `finalize()`
-- [ ] Crear `jarvis/diarize_pyannote.py` con `PyannoteDiarizer`
-- [ ] Token Hugging Face configurado (env o config)
-- [ ] Aceptar términos de `pyannote/speaker-diarization-3.1`
-- [ ] Procesamiento offline del WAV `*.others.wav` al cerrar sesión
-- [ ] Asignación de `speaker_id: "SPEAKER_00", "SPEAKER_01", ...`
-- [ ] Aprendizaje incremental de nombres por huella de voz
-  (`~/.config/jarvis/voices.json` con embeddings centroide + cosine matching)
+- [x] Crear `jarvis/diarize_pyannote.py` con `PyannoteDiarizer`
+      implementando la interfaz existente (carga lazy de `pyannote.audio`
+      para no introducir la dep como obligatoria)
+- [x] Procesamiento offline del WAV `*.others.wav` al cerrar sesión,
+      antes del finalize
+- [x] Asignación de `speaker_id: "SPEAKER_00", "SPEAKER_01", ...` por
+      máximo solapamiento temporal; auto-detect del número de speakers
+      con override opcional vía `--num-speakers N`
+- [x] Bloque `[diarize.pyannote]` en config (pipeline, hf_token_env,
+      device, num/min/max_speakers) + template en `--init-config`
+- [x] Mapping semi-manual: `<session>.speakers.toml` editable
+      post-sesión; auto-creación de template con stats por SPEAKER_XX
+      al terminar la diarización
+- [x] Comando `jarvis --re-finalize <session_id>` que regenera
+      MD/TXT/SRT aplicando el mapping editado; el JSON conserva los
+      IDs crudos como source of truth
+- [x] Documentación de setup HF + flujo `speakers.toml` en README,
+      con secciones de performance esperada
+- [ ] (Pendiente del usuario) Aceptar términos de
+      `pyannote/speaker-diarization-3.1` y `pyannote/segmentation-3.0`
+      en HF + exportar `HF_TOKEN` + `pip install pyannote.audio>=3.3`
+- [ ] (Pendiente del usuario) Smoke test sobre 2 reuniones reales:
+      ¿los segmentos atribuidos coinciden con quién habló? (criterio
+      subjetivo, no métrica formal en esta etapa)
 
-### 3.10 Embeddings + vector store local (Q&A histórico)
+**Bloque B — Voice fingerprinting automático (Fase E, post-MVP)**
 
-- [ ] Embeddings por segmento al cerrar sesión (bge-m3 local o OpenAI)
-- [ ] Persistencia en SQLite + sqlite-vec o ChromaDB
-- [ ] Retrieval top-K como contexto para Claude
+Prioridad media: elimina el paso manual de editar `speakers.yaml` por
+sesión. No bloquea valor real porque el mapping manual es ~1 min por
+persona y se hace una vez (la cara queda en `voices.json` global).
 
-### 3.11 Detección automática de inicio/fin de reunión
+- [ ] Extraer embeddings de speaker con `pyannote/embedding` por cada
+      cluster identificado en la sesión
+- [ ] `~/.config/jarvis/voices.json` con embeddings centroide por
+      persona + cosine matching threshold configurable
+- [ ] Aprendizaje incremental: si el mapping manual de §3.9-A asignó
+      `SPEAKER_00 → María`, agregar/actualizar el centroide de María
+      con el embedding promedio de esa sesión
+- [ ] Auto-mapping en sesiones siguientes: si un cluster matchea > 0.75
+      cosine vs un centroide conocido, asignar directamente; si no,
+      mantener `SPEAKER_NN` y pedir mapping manual
 
-- [ ] Hook Hyprland al abrir ventana de Zoom/Meet/Teams
-- [ ] Cierre al cerrar la ventana del cliente de videollamada
-- [ ] Fallback: cierre por silencio absoluto sostenido > 30 s
+### 3.10 Embeddings + vector store local (Q&A histórico) — **superseded por §5.19**
+
+> ⚠️ Esta subsección quedó obsoleta tras el diseño de la Capa de IA. La
+> decisión final está en **§5.19** (LEANN como vector store, embedding
+> `intfloat/multilingual-e5-large`). Se mantiene acá por trazabilidad
+> histórica.
+
+- [ ] ~~Embeddings por segmento al cerrar sesión (bge-m3 local o OpenAI)~~
+      → ver §5.19
+- [ ] ~~Persistencia en SQLite + sqlite-vec o ChromaDB~~
+      → reemplazado por LEANN
+- [ ] ~~Retrieval top-K como contexto para Claude~~
+      → ver cascada en §5.22
+
+### 3.11 Detección automática de inicio/fin de reunión — **N/A (workflow web)**
+
+> ⚠️ No aplica al workflow actual: las reuniones se acceden desde el navegador
+> (no hay ventana nativa de Zoom/Meet/Teams para detectar). El start/stop de
+> Jarvis se mantiene manual. Si en el futuro se decide auto-detectar por
+> título de tab del browser, reabrir esta sección.
+
+- ~~Hook Hyprland al abrir ventana de Zoom/Meet/Teams~~ N/A
+- ~~Cierre al cerrar la ventana del cliente de videollamada~~ N/A
+- [ ] Fallback opcional: cierre por silencio absoluto sostenido > 30 s
+      (posible incluso con workflow web; evaluar después de §5.18 si el
+      start/stop manual molesta)
 
 ---
 
@@ -223,50 +287,562 @@ original.
 - [x] `notify-send` con ruta al `.md` generado (Linux)
 - [x] Fallback `terminal-notifier` y `osascript` en macOS
 
-### 4.14 Logs de calidad
+### 4.14 Logs de calidad (`session_*.metrics.json`) — **✅ completado**
 
-- [ ] `session_*.metrics.json` con histograma de `avg_logprob`, ratio silencio,
-      fallbacks de temperature, RMS medio
-- [ ] Exportar `transcriber.hallucinations_dropped` y desglose por patrón
-- [ ] Útil para tunear parámetros (umbrales, blacklist, ganancias) con datos
-      reales en lugar de intuición
+Consolida `silence_ratio` y `hallucinations_dropped` de §1.3 + métricas
+nuevas en un único artefacto por sesión. **Bloqueador real para tunear
+Whisper/VAD con datos en vez de intuición**, y prerequisito para confiar en
+que el summarizer (§5.18) recibe transcripts limpios.
 
-### 4.15 PII / redacción opcional antes de enviar a Claude
+- [x] Crear `jarvis/storage.py::write_metrics()` que produzca
+      `session_*.metrics.json` al finalizar, con schema:
+      ```json
+      {
+        "whisper": {
+          "avg_logprob_histogram": {...},
+          "no_speech_prob_histogram": {...},
+          "temperature_fallback_count": int,
+          "temperature_fallback_by_step": {0.0: n, 0.2: n, 0.4: n, 0.6: n},
+          "low_confidence_count": int
+        },
+        "vad": {
+          "silence_ratio_mic": float,
+          "silence_ratio_monitor": float,
+          "chunks_at_max_cap": int,
+          "avg_chunk_duration_ms": float
+        },
+        "audio": {
+          "rms_mean_mic": float,
+          "rms_mean_monitor": float,
+          "rms_p50_mic": float,
+          "rms_p95_mic": float
+        },
+        "hallucinations": {
+          "total_dropped": int,
+          "by_pattern": {"Subtitles by ...": n, "Thanks for watching": n, ...}
+        }
+      }
+      ```
+- [x] **§1.3 silence_ratio**: instrumentado en `_StreamCapture` con
+      `frames_total` / `frames_silent` por stream; expuesto vía
+      `DualCapture.metrics()`
+- [x] **§1.3 hallucinations_dropped**: exportado vía `Transcriber.metrics()`
+      con desglose `hallucinations_by_pattern` (Counter por entrada de
+      blacklist; pseudo-pattern `<empty_after_normalize>` para texto que
+      queda vacío al normalizar)
+- [x] Tracking de `temperature_fallback` en `transcribe.py`: cuenta
+      `temperature_fallback_count` y desglose por step (`0.2`, `0.4`, `0.6`)
+      usando `seg.temperature` de faster-whisper
+- [ ] Tests unitarios del schema con `pydantic` o `jsonschema` (opcional;
+      el schema está validado con smoke test que cubre edge cases)
+- [x] Documentar interpretación en README (sección "Métricas de calidad"
+      con tabla síntoma → acción + ejemplos `jq`)
 
-- [ ] Capa configurable con `presidio-analyzer` o regex
-- [ ] Toggle vía config
+### 4.14.1 Atajo WM al FIFO de bookmarks (§2.5 cierre) — **✅ completado**
 
-### 4.16 Backup cifrado
+Cerrar el último item pendiente de §2.5. Ya está toda la infra del FIFO,
+solo falta el binding.
 
-- [ ] `age` o `gocryptfs` sobre `~/Jarvis_Logs/`
+- [x] Bindings Hyprland documentados en README (adaptados a Omarchy):
+      - `SUPER+B` → `pkill -USR1` (sin label, libre en Omarchy)
+      - `SUPER+ALT+B` → `walker -d -I` → escribe al FIFO (con label).
+        **Nota**: en Omarchy `SUPER+SHIFT+B` está ocupado por
+        `omarchy-launch-browser`, por eso usamos `SUPER+ALT+B`
+      - Tabla con equivalentes para `wofi`/`rofi`/`fuzzel`/`dmenu` si el
+        usuario no usa walker
+- [x] Snippet equivalente para sway (`bindsym`); nota sobre i3
+- [x] Comando de validación documentado: `hyprctl reload && hyprctl configerrors`
+- [ ] (Pendiente para el usuario) Copiar los bindings a su
+      `~/.config/hypr/bindings.conf` (NO `hyprland.conf` en Omarchy)
+      y validar con `hyprctl reload && hyprctl configerrors`
+
+### 4.15 PII / redacción opcional antes de enviar a Claude — **superseded por §5.23**
+
+> ⚠️ Movido a §5.23 con stack concreto (`presidio-analyzer`, whitelist desde
+> `proper_nouns`, toggle por perfil de Goose). Se mantiene acá por trazabilidad.
+
+- [ ] ~~Capa configurable con `presidio-analyzer` o regex~~ → ver §5.23
+- [ ] ~~Toggle vía config~~ → ver §5.23 (toggle `redact_before_remote` por perfil)
+
+### 4.16 Backup cifrado — **superseded por §5.23**
+
+> ⚠️ Consolidado en §5.23 junto con el resto de medidas de privacidad/seguridad.
+
+- [ ] ~~`age` o `gocryptfs` sobre `~/Jarvis_Logs/`~~ → ver §5.23
 
 ---
 
-## 5. Integración con Claude (siguiente fase, fuera de este roadmap)
+## 5. Capa de IA (post-transcripción)
 
-Reservado para cuando termine la fase local. Apuntes:
+Stack que se monta **encima** del pipeline de captura/transcripción ya
+existente (§0-§4). La fase local-de-grabación produce los `.md/.json` por
+sesión; esta capa los convierte en un asistente conversacional con acceso a
+contexto histórico, Jira, Bitbucket, Confluence y agenda.
 
-- [ ] Cliente Claude (`anthropic` SDK)
-- [ ] Pipeline de resumen post-sesión (consumir el `.md` generado)
-- [ ] CLI/TUI para hacer preguntas sobre reuniones pasadas
-- [ ] Caché de respuestas frecuentes
-- [ ] Plantillas de reporte (Daily, Retro, On-call, 1:1)
+**Stack de referencia para el MVP (Claude-only)**:
+
+| Componente | Elección | Notas |
+|---|---|---|
+| LLM | **Claude Sonnet 4.5** vía ACP (subscripción) | fallback automático a Anthropic API key |
+| Reranker | `BAAI/bge-reranker-v2-m3` | ~1.2GB, on-demand, cross-encoder en CPU/GPU (no LLM) |
+| Embeddings (RAG) | `intfloat/multilingual-e5-large` | ~1.4GB, on-demand durante index, CPU/GPU |
+| RAG | **LEANN** (graph-based, MCP-native) | 97% menos storage que FAISS |
+| Agente | **Goose** (Rust, MCP-native) | CLI + desktop |
+| PII (opcional) | **presidio-analyzer** | local, sin LLM, opt-in por perfil |
+
+> **Decisión de arquitectura (2026-05-17)**: arrancar con **Claude como único
+> LLM** del MVP. Razones:
+> 1. La subscripción ACP ya está paga → costo marginal cero por token.
+> 2. Simplicidad operativa: un solo cliente, sin orquestación multi-modelo.
+> 3. Contexto 200K → la reunión entera entra en una llamada, sin
+>    map-reduce ni chunker.
+>
+> La **capa de modelos locales (Ollama: Gemma 3 12B QAT, Qwen 2.5
+> 7B/3B)** está completamente diseñada y queda como **mejora opcional
+> post-MVP** en §7. Se activa cuando aparezca alguna de estas señales:
+> rate limits ACP recurrentes, necesidad de procesamiento offline /
+> air-gapped, costo desbordado si se cae la subscripción, o latencia
+> inaceptable en sub-tareas (router/reranker conceptual). Mientras
+> tanto, mantenemos esa parte fuera del crítico para no inflar la
+> complejidad.
+
+**Patrón general del MVP**: `LEANN local → reranker local → Claude`. Sin
+routing, sin cascada de modelos, sin chunker. El ahorro de tokens viene del
+prompt caching de Anthropic y del reranker local (mandar 5 chunks en vez de
+50), no de pre-procesar con LLMs locales.
+
+### 5.17 Cliente Claude unificado (`jarvis/llm/claude.py`)
+
+Abstracción única para invocar Claude. El `LLMClient` queda diseñado para
+poder enchufar otros proveedores en el futuro (ver §7), pero el MVP
+solo implementa Claude.
+
+- [ ] Clase `LLMClient` con interfaz uniforme
+      `complete(messages, *, max_tokens, cache_breakpoints=None) → Response`.
+      Mantener la abstracción explícita aunque hoy solo haya una
+      implementación, para no tener que refactorear cuando aparezca otra
+- [ ] Cliente ACP (subscripción): wrapper sobre el endpoint de Claude Agent
+      Protocol, con session reuse para aprovechar caching de Anthropic
+- [ ] Cliente Anthropic API: con `anthropic` SDK oficial, `api_key` desde
+      env `ANTHROPIC_API_KEY`
+- [ ] **Política de fallback automático**: intentar ACP primero. Si recibe
+      429 o `overloaded_error`, hacer reintentos exponenciales (3
+      máximos). Si sigue fallando, fallback a la API key. Loguear el
+      switch visible en el agente
+- [ ] Bloque `[llm]` en `~/.config/jarvis/config.toml`:
+      ```toml
+      [llm]
+      provider = "claude"          # único valor soportado por el MVP
+      model = "claude-sonnet-4-5"
+      max_input_tokens = 180000    # margen sobre 200K
+      max_output_tokens = 8192
+
+      [llm.claude]
+      mode = "acp"                 # acp | api
+      api_key_env = "ANTHROPIC_API_KEY"
+      fallback_to_api = true       # auto-fallback ACP → API on 429
+      ```
+- [ ] Tracking de tokens y costo equivalente por llamada
+      (entrada en `agent_audit/`, ver §5.23)
+- [ ] Mock client para tests: `jarvis/llm/mock.py` que graba
+      `(prompt_hash, response)` y los reproduce para tests deterministas
+- [ ] Hook en `cli.py` que descarga Whisper (`del model;
+      torch.cuda.empty_cache()`) al cerrar sesión, antes del pipeline
+      post-sesión. Libera VRAM aunque el LLM sea remoto: los
+      embeddings/reranker la usan al re-indexar
+
+### 5.18 Pipeline post-sesión (`jarvis/pipelines/summarize.py`)
+
+Con Claude 200K de contexto, una reunión típica (hasta 4-6 h ≈ 60–90k
+tokens) entra **en una sola llamada**. Single-shot, sin chunker. La versión
+map-reduce con modelos locales 7-14B queda como mejora opcional en §7.2.
+
+> **Dependencia**: requiere §3.9 Bloque A (PyannoteDiarizer real)
+> completado, para que el `transcript.md` que se le pasa a Claude ya
+> tenga atribución `speaker_id` por segmento. Sin esto, los campos
+> `owner` / `assignee` de `decisions.json` / `action_items.json` salen
+> nulos o con identificadores genéricos.
+
+- [ ] `summarize.py`: prompt único que toma el `.md` completo + metadata
+      (lang, fecha, participantes inferidos) y devuelve:
+      - `session_*.summary.md` (200-400 palabras, narrativa fluida en
+        español)
+      - bloque JSON al final que se parsea y se escribe en archivos
+        separados:
+        - `session_*.decisions.json`:
+          `[{id, text, owner, context, source_ts}]`
+        - `session_*.action_items.json`:
+          `[{id, task, assignee, due, source_ts, source_speaker}]`
+- [ ] Estructurar el prompt con **prompt caching de Anthropic**: system
+      prompt + few-shot + esquema JSON van marcados como cacheables; el
+      transcript va como input dinámico. Reduce significativamente el
+      costo de re-procesar varias sesiones seguidas
+- [ ] **Guardrail de tamaño**: si el transcript supera `max_input_tokens`
+      (config, default 180K), abortar con error claro recomendando activar
+      el pipeline map-reduce de §7.2. No hacer fallback silencioso
+- [ ] Validación de schema con `pydantic`; si parse falla, reintento (max
+      2) con prompt correctivo ("the previous response had this error,
+      return only valid JSON for the schema below")
+- [ ] Hook en `cli.finalize()` que dispara el pipeline en background
+      (subprocess detached) sin bloquear el cierre de la CLI
+- [ ] Idempotencia: si `summary.md` existe y el hash del `transcript.md`
+      no cambió, no re-procesar. Flag `--re-summarize` para forzar
+- [ ] CLI standalone `jarvis summarize <session_id|path>` para re-correr
+      ad-hoc
+- [ ] Métricas en `session_*.summary.metrics.json`:
+      `{provider, model, input_tokens, output_tokens, cache_read_tokens,
+      cache_write_tokens, latency_ms, cost_estimate_usd, retries_json}`
+
+### 5.19 Indexación RAG con LEANN
+
+Búsqueda semántica sobre todo el histórico (raw + summaries + decisions +
+action_items).
+
+- [ ] `uv tool install leann-core --with leann` (instalación global)
+- [ ] Validar embedding multilingüe: `intfloat/multilingual-e5-large`
+      (default propuesto) vs `BAAI/bge-m3` (alternativa con mejor recall
+      en queries cortas)
+- [ ] Build inicial:
+      ```
+      leann build meetings \
+        --docs ~/Jarvis_Logs/sessions \
+        --embedding-model intfloat/multilingual-e5-large \
+        --embedding-mode sentence-transformers \
+        --backend hnsw
+      ```
+- [ ] Estructura **single-index con metadata** (no múltiples índices):
+      `{type: raw|summary|decision|action_item, session_id, ts, speaker,
+      source_app, lang}` — aprovecha el metadata filtering nativo de LEANN
+- [ ] Daemon systemd `leann-watch-meetings.service` con `leann watch meetings`
+      (detecta cambios incrementales vía Merkle tree, re-indexa solo lo nuevo)
+- [ ] Estrategia de retrieval: priorizar `type=summary` con boost,
+      bajar a `type=raw` solo si el match es < threshold
+- [ ] Validación CLI: `leann search meetings "qué decidimos sobre rollout"`
+- [ ] Documentar latencia típica de re-index (segundos por sesión nueva)
+
+### 5.20 MCP servers (extensiones del agente)
+
+Cada uno expone capacidades como tools al agente. Goose los registra vía
+config y los invoca según necesidad.
+
+- [ ] **`leann_mcp`** (incluido en LEANN): habilitar para semantic search
+      sobre el índice `meetings`
+- [ ] **`jarvis-control` MCP (nuevo, propio)** en `jarvis/mcp/control.py`,
+      escrito con `mcp` SDK de Python, expone:
+      - `start_recording(title, lang, names)`
+      - `stop_recording()`
+      - `list_sessions(filter, limit, since, until)`
+      - `get_session(session_id) → {md, summary, decisions, action_items}`
+      - `add_bookmark(label)` (escribe al FIFO existente)
+      - `get_session_status()` → estado del proceso actual
+- [ ] **Atlassian Remote MCP** (oficial, OAuth) — cubre Jira + Confluence
+- [ ] **Bitbucket MCP** — oficial Atlassian o community según instancia
+      (Cloud vs Server/Data Center)
+- [ ] **Calendar MCP** — Google Calendar (`mcp-google-calendar`) o CalDAV
+      según proveedor de agenda real
+- [ ] **filesystem MCP** apuntando a `~/Jarvis_Logs/sessions/` y `~/Notes/`
+      (read-only) — fallback / acceso directo cuando RAG no alcanza
+- [ ] Opcional: middleware/MCP de **redacción PII** pre-prompt (§5.23)
+- [ ] Documentar en `mcp/README.md` qué hace cada server y qué scopes pide
+
+### 5.21 Agente Goose
+
+Runtime que orquesta MCP + invoca a Claude.
+
+- [ ] Instalar Goose CLI (`download_cli.sh`); desktop opcional
+- [ ] Configurar provider via **ACP** (subscripción Claude existente) como
+      default — sin costo extra por token
+- [ ] Configurar provider **Anthropic API key** como fallback (cuando se
+      tocan rate limits de la subscripción)
+- [ ] Perfiles de agente en `~/.config/goose/profiles/`:
+      - `meetings`: leann + jarvis-control + filesystem
+      - `tickets`: leann + atlassian + bitbucket
+      - `daily`: todos los MCP (uso general)
+      - `code-review`: bitbucket + filesystem (sin leann/meetings)
+- [ ] System prompt por perfil:
+      - responder en español rioplatense
+      - citar fuentes (`[session_2026-05-12_sprint-retro]`, `[JIRA-PROJ-123]`)
+      - no inventar; si no encuentra contexto, decirlo explícitamente
+- [ ] Smoke test E2E: pregunta cross-meeting + cross-ticket
+      ("¿qué decidimos sobre el rollout y qué tickets de Jira tocó eso?")
+- [ ] CLI wrapper `jarvis ask "..."` que invoca Goose con perfil `daily`
+- [ ] CLI `jarvis chat` (REPL multi-turno con contexto persistente)
+
+### 5.22 Optimizaciones del pipeline RAG (Claude-only)
+
+Reduce consumo de subscripción Claude y latencia **sin introducir LLMs
+locales**. La versión con router/compresor local (Qwen 3B / Gemma 3 12B)
+queda como mejora opcional en §7.3.
+
+- [ ] **Reranker local** (`bge-reranker-v2-m3` vía sentence-transformers):
+      post-LEANN reordena top-50 a top-5 por relevancia real (no solo
+      similitud semántica). Cross-encoder en CPU/GPU, ~200ms para 50
+      pares. **Acá ahorrás más que con cualquier truco LLM**: pasás de
+      mandar 50 chunks a mandar 5
+- [ ] **Prompt caching de Anthropic**: estructurar system prompt +
+      few-shot + glosario + lista de personas en la sección cacheable
+      (TTL 5 min, 1h con extended caching). Reduce ~80% el costo de
+      tokens repetidos en consultas seguidas
+- [ ] **Caché de respuestas frecuentes**: hash de
+      `(prompt_canonicalizado + contexto_recuperado)` → respuesta
+      cacheada por 24h en `~/.cache/jarvis/agent_cache.sqlite`. Hit
+      cuesta 0 tokens
+- [ ] Métricas trackedeas: `tokens_remote_per_query`,
+      `tokens_cached_per_query`, `cache_hit_ratio`, `rerank_skipped`
+      (cuando RAG devolvió < 5 chunks), `latencia_p50/p95`,
+      `cost_estimate_per_query`
+- [ ] Dashboard simple (TUI con `rich` o `textual`) que muestre el
+      ahorro real: tokens enviados vs evitados por caching/rerank,
+      costo equivalente vs costo cacheado
+
+### 5.23 PII / consentimiento / seguridad
+
+- [ ] **Aviso de grabación**: toggle en `config.toml` para anunciar al inicio
+      de la sesión (texto/audio configurable). Considerar requisitos legales
+      locales (consentimiento explícito según jurisdicción)
+- [ ] **PII redaction opcional pre-prompt remoto**: `presidio-analyzer`
+      para detectar y tachar emails, teléfonos, DNIs, IBANs, CBUs, nombres
+      no whitelisted (whitelist = `proper_nouns` configurados)
+- [ ] Toggle `redact_before_remote = true|false` por perfil de Goose
+- [ ] Audit log de queries enviadas a Claude (qué chunks, qué tools,
+      qué prompt final) → `~/Jarvis_Logs/agent_audit/YYYY-MM-DD.jsonl`
+- [ ] Backup cifrado de `~/Jarvis_Logs/` con `age` o `gocryptfs`
+      (consolida §4.16 existente)
+- [ ] Política de retención: rotar logs > 90 días a backup encriptado
+      separado o purgar según preferencia
+
+### 5.24 Observabilidad y rate limits
+
+- [ ] Métricas por sesión de agente: latencia por capa (retrieval →
+      rerank → Claude), tokens enviados, tools llamadas, tasa de cache
+      hits (Anthropic prompt cache + cache de respuestas)
+- [ ] Detección de rate-limit Claude ACP (HTTP 429 / mensaje específico)
+      → fallback automático a Anthropic API key con aviso visible al
+      usuario
+- [ ] **Degradación elegante** (sin LLM local en el MVP): si Claude no
+      responde por ACP **ni** por API, devolver al usuario los chunks
+      rerankeados crudos ("retrieval-only response") con disclaimer claro
+      de que no hubo síntesis. No inventar resúmenes
+- [ ] Dashboard de consumo diario / semanal: tokens enviados, tokens
+      cacheados, costo equivalente Anthropic API (incluso usando ACP, para
+      saber cuánto "vale" tu uso), tasa de fallback ACP→API, tasa de
+      degradación retrieval-only
+- [ ] Alerta opcional (notify-send) cuando el costo equivalente del mes
+      supera un umbral configurable: señal temprana de que conviene
+      activar §7.2 (pipeline local) o §7.3 (cascada local)
+
+### 5.25 UX / interfaz
+
+- [ ] CLI `jarvis ask "..."` (one-shot, perfil `daily`)
+- [ ] CLI `jarvis chat` (REPL interactivo, contexto multi-turno persistente
+      vía Goose sessions)
+- [ ] Plantillas de reporte invocables: `jarvis report daily`,
+      `jarvis report retro <session_id>`, `jarvis report oncall`,
+      `jarvis report weekly`
+- [ ] (Opcional) Hook Goose Desktop como GUI principal
+- [ ] (Opcional avanzado, fuera de v1) Capa de voz bidireccional:
+      Piper TTS + wake word (`openWakeWord`) + STT streaming —
+      proyecto aparte con su propio loop conversacional, no confundir
+      con la grabación de reuniones del §0-§4
 
 ---
 
-## Próximos hitos sugeridos (orden propuesto)
+## 6. Notas de actualización sobre secciones previas
 
-1. **`session_*.metrics.json` (§4.14)** — barato y desbloquea tunear los
-   parámetros (`silence_rms`, `mic_gain`, blacklist) con datos reales en lugar
-   de feeling.
-2. **`PyannoteDiarizer` real (§3.9)** — el andamiaje está. Crear
-   `jarvis/diarize_pyannote.py`, token HF, procesamiento offline del
-   `*.others.wav`.
-3. **Hot-swap de devices (§2.6)** — `pactl subscribe` + reinicio de los
-   `ffmpeg` afectados sin perder la sesión.
-4. **`pipelines/claude.py` (§5)** — resumen post-sesión consumiendo el `.md`.
-   Bloque `[claude]` en TOML para API key + modelo + plantillas.
-5. **Embeddings + vector store (§3.10)** — para Q&A histórico cross-sesión.
+### 6.26 §3.10 obsoleto
+
+§3.10 ("Embeddings + vector store local") queda **superseded por §5.19**.
+La decisión de stack es LEANN (no SQLite+sqlite-vec ni ChromaDB) por:
+- 97% menos storage en personal data (relevante para escalar a años
+  de reuniones)
+- Servidor MCP integrado (`leann_mcp`) — pegamento gratis con Goose
+- `leann watch` con detección incremental vía Merkle tree
+- Sin servicio adicional que mantener (vs ChromaDB server)
+
+### 6.27 §5 (legacy stub) reemplazado
+
+El §5 original ("Integración con Claude — siguiente fase") era un stub de 5
+ítems. Reemplazado por §5.17-§5.25 con stack concreto y subdivisión por
+componente.
+
+### 6.28 Capa de LLM local movida a §7 (mejoras opcionales) — 2026-05-17
+
+**Decisión**: el diseño completo de la capa local con Ollama (Gemma 3 12B
+QAT, Qwen 2.5 7B/3B, map-reduce, cascada con router/compresor) queda
+**fuera del MVP** pero **preservado íntegro** en §7. El MVP arranca con
+Claude-only (§5.17-§5.18 reescritos) para minimizar tiempo a primer valor
+real y complejidad operativa.
+
+Activadores para promover §7 al camino crítico:
+- Rate limits de ACP se vuelven recurrentes (>1/semana).
+- Necesidad de procesamiento offline o air-gapped.
+- Volumen de uso desborda la subscripción y obliga a API key con
+  factura mensual > umbral aceptable.
+- Latencia inaceptable en sub-tareas (router, reranker conceptual,
+  compresor de chunks).
+
+Hasta que alguno se cumpla, §7 queda como referencia de diseño lista
+para ejecutar, sin tareas activas.
+
+---
+
+## 7. Mejoras opcionales (post-MVP)
+
+Cada subsección acá representa un eje de mejora **completamente
+diseñado pero deliberadamente diferido**. No bloquean el MVP. Se
+activan cuando un activador concreto lo justifique (ver §6.28).
+
+### 7.1 Stack de modelos locales con Ollama
+
+Hardware budget: 4070 12GB con Whisper offloaded post-sesión
+(~11.5GB libres).
+
+- [ ] Instalar Ollama y systemd unit con flags de eficiencia:
+      `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`
+      (~40% menos KV cache), `OLLAMA_KEEP_ALIVE=30m`
+- [ ] `ollama pull gemma3:12b-it-qat` — summarizer principal
+- [ ] `ollama pull qwen2.5:7b-instruct-q5_K_M` — extractor JSON
+- [ ] `ollama pull qwen2.5:3b-instruct-q4_K_M` — router
+      (alternativa: `gemma4:e4b`)
+- [ ] **Smoke test comparativo** (Gemma 3 12B vs Qwen 14B Q4 vs
+      Mistral Nemo) sobre 2-3 reuniones reales — elegir summarizer
+      ganador con datos
+- [ ] Bloque `[ollama]` en `~/.config/jarvis/config.toml` con
+      `base_url`, modelos por slot, `keep_alive`, `ctx_size`
+- [ ] Extender `LLMClient` (§5.17) con `provider = "ollama"` para que
+      `pipelines/summarize.py` y el agente puedan enrutar a local sin
+      cambios estructurales
+
+### 7.2 Pipeline post-sesión map-reduce con modelos locales
+
+Reemplaza el single-shot a Claude de §5.18 cuando uno corre el pipeline
+con `provider=ollama`. Necesario porque los modelos 7-14B degradan
+calidad > 10k tokens en una sola llamada.
+
+- [ ] `chunker.py`: split del `.md` por bloques de ~3000 tokens con
+      overlap de ~200; respetar bordes de turno (no cortar a mitad de
+      frase)
+- [ ] `map.py`: por cada chunk, prompt al summarizer que devuelve
+      `{topics, key_points, quotes_relevantes}` en JSON
+- [ ] `reduce.py`: agrega todos los maps + transcript-clave referenciado
+      → prompt final que produce `session_*.summary.md` (200-400
+      palabras, narrativa fluida en español)
+- [ ] `extract.py`: pasada con Qwen 7B (`format=json` de Ollama) que
+      produce `decisions.json` y `action_items.json` con los mismos
+      schemas que §5.18
+- [ ] Métricas extendidas en `session_*.summary.metrics.json`: tiempo
+      total, tokens por chunk, reintentos JSON, modelo usado por etapa
+
+### 7.3 Cascada de modelos (ahorro agresivo de tokens remotos)
+
+Reduce consumo de subscripción Claude y latencia con preprocesamiento
+local. Objetivo: 30-40% de queries resueltas 100% local; el resto con
+~5-10x menos tokens que naive RAG.
+
+- [ ] **Router local** (Qwen 3B / Gemma 4 E4B): clasifica intent
+      `{meeting_query, code_query, agenda_query, trivial, chat_general}`.
+      Si `trivial` o `chat_general` corto, responde local; si no, escala
+      a Claude
+- [ ] **Query rewriter** (mismo modelo o Qwen 7B): expande la pregunta
+      en 2-3 sub-queries optimizadas para LEANN antes del retrieval
+- [ ] **Compresor de chunks** (Gemma 3 12B): toma los 5 top
+      rerankeados y los destila a 1 bloque de 500-800 tokens con los
+      hechos relevantes para la query antes de mandar a Claude
+- [ ] Métricas extendidas: `local_only_ratio`, `compression_ratio`,
+      `tokens_saved_per_query`
+- [ ] Toggle en config: `[pipeline] cascade = "off" | "rerank_only"
+      | "full"` para activar gradualmente
+
+---
+
+## Próximos hitos sugeridos (orden propuesto, actualizado)
+
+**Fase A — quick wins de transcripción pre-IA** — **✅ COMPLETADA**
+
+1. **§4.14.1 — Atajo WM al FIFO de bookmarks** ✅
+   - Bindings Hyprland documentados en README
+   - Snippets equivalentes para sway / i3
+   - Resta: copiar al `~/.config/hypr/hyprland.conf` personal
+
+2. **§4.14 + §1.3 consolidados — `session_*.metrics.json`** ✅
+   - `DualCapture.metrics()` → silence_ratio, RMS p50/p95/mean, chunks
+     emitidos vs chunks al tope (síntoma de VAD malo)
+   - `Transcriber.metrics()` → hallucinations desglosadas por patrón
+     blacklist, temperature_fallback por step (0.2/0.4/0.6)
+   - `write_metrics()` en `storage.py` con histogramas de avg_logprob y
+     no_speech_prob, llamado desde `cli.py::main()` post-shutdown
+   - Sección "Métricas de calidad" en README con tabla síntoma → acción
+     y ejemplos `jq`
+
+**Fase A.bis — postergados conscientemente** (NO hacer hasta que muerda):
+
+- §2.6 (hot-swap de devices) — complejo, ROI bajo para uso personal. Esperar
+  a que falle en una reunión real para priorizar.
+- §3.11 (detección automática de inicio/fin) — N/A actual (workflow web).
+  Reabrir solo si se decide auto-detectar por título de tab del browser.
+
+**Fase B — capa de IA mínima viable (Claude-only)** (orden estricto,
+cada paso depende del anterior):
+
+2. **PyannoteDiarizer backend (§3.9 Bloque A)** — implementación real
+   de pyannote-audio + mapping semi-manual `speakers.yaml`. **Va
+   antes** del pipeline de IA porque el extractor genera `owner` /
+   `assignee` por segmento; sin diarización real esos campos salen
+   nulos o `SPEAKER_03` y el valor del extractor cae fuerte. Mover
+   esto a Fase E sería garantizar re-procesar todo después.
+3. **Cliente Claude unificado (§5.17)** — `LLMClient` con ACP +
+   fallback API key, mock para tests, config y métricas básicas.
+4. **Pipeline post-sesión single-shot (§5.18)** — `summarize.py` que
+   manda el `.md` completo (ya con speakers reales gracias a B.2) a
+   Claude y devuelve `summary.md` + `decisions.json` +
+   `action_items.json` con `owner`/`assignee` poblados desde el
+   inicio. **Acá empezás a tener valor real.**
+5. **LEANN + indexación (§5.19)** — single-index con metadata
+   (incluyendo `speaker`) + daemon watch. Como el `transcript.md` ya
+   tiene speakers correctos, el índice se construye limpio sin
+   re-indexar después.
+6. **MCP `jarvis-control` (§5.20)** — ~150 LOC en Python, el único
+   MCP que escribís vos. Resto son terceros.
+7. **Goose + ACP (§5.21)** — agente online con perfil `meetings`.
+   Primer chat real funcionando.
+
+**Fase C — integraciones externas**:
+
+8. **Atlassian + Bitbucket MCP (§5.20)** — OAuth, sin código propio.
+   Perfil `tickets`.
+9. **Calendar MCP (§5.20)** — según proveedor.
+
+**Fase D — optimización y producción**:
+
+10. **Optimizaciones RAG (§5.22)** — reranker local + prompt caching
+    Anthropic + caché de respuestas. Reduce el consumo
+    significativamente sin tocar el stack.
+11. **PII + audit + observabilidad (§5.23, §5.24)** — antes de
+    cualquier uso con información sensible de clientes.
+
+**Fase E — mejoras de transcripción** (en paralelo o post-Fase D según
+uso):
+
+12. **Voice fingerprinting (§3.9 Bloque B)** — auto-mapping
+    `SPEAKER_NN → persona conocida` por embedding centroide. Elimina
+    el paso manual de editar `speakers.yaml`. Sin esto, manejás
+    nombres editando ese archivo una vez por sesión nueva con
+    voces nuevas.
+13. **Hot-swap de devices (§2.6)** — postergado conscientemente
+    (ver Fase A.bis).
+14. **Voz bidireccional (§5.25)** — proyecto aparte, opcional
+    avanzado.
+
+**Fase F — opcional (modelos locales)** — activar solo si algún
+activador de §6.28 se cumple:
+
+15. **Stack local Ollama (§7.1)** — instalación + smoke test
+    comparativo de summarizers. Habilita §7.2 y §7.3.
+16. **Pipeline map-reduce con modelos locales (§7.2)** — alternativa
+    al single-shot Claude de §5.18 cuando se opera offline o sin
+    subscripción disponible.
+17. **Cascada con router/compresor local (§7.3)** — ahorro agresivo de
+    tokens remotos para alto volumen.
 
 Estado del control de versiones: repo `git` inicializado en `main`,
 identidad local configurada, commit inicial con toda la base.

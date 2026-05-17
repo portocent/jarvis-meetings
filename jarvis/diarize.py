@@ -37,6 +37,13 @@ if TYPE_CHECKING:
     from .transcribe import TranscribedSegment
 
 
+# Sufijo del archivo donde el usuario edita `SPEAKER_XX → "Nombre"` para
+# una sesión específica. Vive acá (no en `diarize_pyannote.py`) para que
+# el resto del código (storage, cli) pueda referenciarlo sin importar el
+# backend.
+SPEAKERS_TOML_SUFFIX = ".speakers.toml"
+
+
 @dataclass
 class SpeakerProfile:
     """Perfil de un hablante detectado en una sesión.
@@ -91,21 +98,32 @@ class NoopDiarizer(Diarizer):
         return []
 
 
-def make_diarizer(backend: str = "noop") -> Diarizer:
+def make_diarizer(
+    backend: str = "noop",
+    pyannote_cfg: "PyannoteConfig | None" = None,
+) -> Diarizer:
     """Factory que selecciona el backend.
 
-    Backends futuros: "pyannote", "whisperx", "nemo".
-    Por ahora sólo "noop".
+    Backends soportados:
+      - "noop": no-op (default), no carga ningún modelo.
+      - "pyannote": requiere `pyannote.audio` instalado + HF token.
+
+    Backends futuros: "whisperx", "nemo".
     """
     if backend in ("noop", "off", "none", "false"):
         return NoopDiarizer()
     if backend == "pyannote":
         try:
             from .diarize_pyannote import PyannoteDiarizer  # type: ignore
-            return PyannoteDiarizer()
         except ImportError as e:
             raise RuntimeError(
-                "Backend 'pyannote' no disponible. Instala pyannote.audio y crea "
-                "jarvis/diarize_pyannote.py con la implementación."
+                "Backend 'pyannote' no disponible. Instalá `pip install "
+                "pyannote.audio>=3.3` y volvé a intentar."
             ) from e
+        return PyannoteDiarizer(cfg=pyannote_cfg)
     raise ValueError(f"Backend de diarización desconocido: {backend}")
+
+
+# Forward reference para type hints sin import circular en runtime.
+if TYPE_CHECKING:
+    from .config import PyannoteConfig  # noqa: F401

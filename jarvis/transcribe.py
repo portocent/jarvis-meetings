@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import queue
 import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
-from typing import Callable
+from typing import Any, Callable
 
 from .capture import CaptureChunk
 from .config import WhisperConfig, resolve_device
@@ -68,12 +69,21 @@ class Transcriber:
         self.rolling: dict[tuple[str, str], str] = {}
         self.worker = Thread(target=self._run, daemon=True, name="transcriber")
         self._print = printer if printer is not None else print
-        # Blacklist normalizada una sola vez al construir.
-        self._hallucination_set: set[str] = {
-            _normalize_text(p) for p in cfg.hallucination_blacklist if p and p.strip()
+        # Blacklist: mapeamos `normalizado → original` para poder reportar qué
+        # patrón disparó cada drop en las métricas.
+        self._hallucination_map: dict[str, str] = {
+            _normalize_text(p): p
+            for p in cfg.hallucination_blacklist
+            if p and p.strip()
         }
-        # Contador opcional para diagnóstico/log futuro.
+        # Contadores para `session_*.metrics.json` (lectura post-shutdown).
         self.hallucinations_dropped: int = 0
+        self.hallucinations_by_pattern: Counter[str] = Counter()
+        # Cuántas veces Whisper cayó a temperatura > 0.0 (señal de audio
+        # difícil / vocab raro). `temperature_fallback_by_step` desglosa por
+        # el valor exacto al que cayó.
+        self.temperature_fallback_count: int = 0
+        self.temperature_fallback_by_step: Counter[float] = Counter()
 
     # ----- API pública -----
 
@@ -166,12 +176,20 @@ class Transcriber:
                 continue
             if float(getattr(seg, "avg_logprob", 0.0)) < self.cfg.log_prob_threshold:
                 continue
-            if self._is_hallucination(text):
+            matched_pattern = self._match_hallucination(text)
+            if matched_pattern is not None:
                 self.hallucinations_dropped += 1
+                self.hallucinations_by_pattern[matched_pattern] += 1
                 self._print(
                     f"🧹 [{lang}/{chunk.speaker}] hallucination descartada: {text!r}"
                 )
                 continue
+            # Trackear si Whisper usó temperatura > 0 (fallback de decoding).
+            seg_temp = float(getattr(seg, "temperature", 0.0))
+            if seg_temp > 0.0:
+                self.temperature_fallback_count += 1
+                # Redondear a 1 decimal para agrupar bien las bins (0.2/0.4/0.6).
+                self.temperature_fallback_by_step[round(seg_temp, 1)] += 1
             ts_seg = TranscribedSegment(
                 speaker=chunk.speaker,
                 start=chunk.offset_s + float(seg.start),
@@ -197,19 +215,45 @@ class Transcriber:
 
     # ----- Filtro de alucinaciones conocidas de Whisper -----
 
-    def _is_hallucination(self, text: str) -> bool:
-        """True si `text`, tras normalizar, está en la blacklist conocida.
+    # Pseudo-pattern usado para reportar drops por texto que quedó vacío al
+    # normalizar (no matcheó la blacklist, pero igual lo descartamos).
+    _EMPTY_NORMALIZED_PATTERN = "<empty_after_normalize>"
+
+    def _match_hallucination(self, text: str) -> str | None:
+        """Devuelve el patrón original de la blacklist que matcheó, o None.
 
         Whisper inventa frases firma del dataset de subtítulos (YouTube)
         cuando recibe silencio / ruido leve que pasa la VAD. Esto las elimina
         comparando contra una lista fija (override-able vía TOML).
+
+        Si el texto quedó vacío después de normalizar, devolvemos el pattern
+        especial `_EMPTY_NORMALIZED_PATTERN` para distinguirlo en las
+        métricas de los matches contra patrones reales.
         """
-        if not self._hallucination_set:
-            return False
+        if not self._hallucination_map:
+            return None
         norm = _normalize_text(text)
         if not norm:
-            return True  # texto que tras normalizar quedó vacío
-        return norm in self._hallucination_set
+            return self._EMPTY_NORMALIZED_PATTERN
+        return self._hallucination_map.get(norm)
+
+    # ----- Métricas para session_*.metrics.json -----
+
+    def metrics(self) -> dict[str, Any]:
+        """Snapshot de contadores agregados durante la sesión.
+
+        Llamar SOLO después de `shutdown()` (el worker ya no escribe).
+        """
+        return {
+            "hallucinations_dropped": self.hallucinations_dropped,
+            "hallucinations_by_pattern": dict(self.hallucinations_by_pattern),
+            "temperature_fallback_count": self.temperature_fallback_count,
+            "temperature_fallback_by_step": {
+                # JSON no soporta floats como keys; convertimos a string.
+                f"{k:.1f}": v
+                for k, v in sorted(self.temperature_fallback_by_step.items())
+            },
+        }
 
     # ----- Construcción de prompts -----
 

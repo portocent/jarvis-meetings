@@ -101,10 +101,27 @@ class PathsConfig:
 
 
 @dataclass
+class PyannoteConfig:
+    pipeline: str = "pyannote/speaker-diarization-3.1"
+    hf_token_env: str = "HF_TOKEN"
+    device: str = "auto"
+    num_speakers: int | None = None
+    min_speakers: int | None = None
+    max_speakers: int | None = None
+
+
+@dataclass
+class DiarizeConfig:
+    backend: str = "noop"
+    pyannote: PyannoteConfig = field(default_factory=PyannoteConfig)
+
+
+@dataclass
 class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
+    diarize: DiarizeConfig = field(default_factory=DiarizeConfig)
     system: str = SYSTEM
 
 

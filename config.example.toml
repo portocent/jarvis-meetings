@@ -195,3 +195,61 @@ proper_nouns = [
 
 # Default: "~/Jarvis_Logs/temp_chunks"
 # temp_dir = "~/Jarvis_Logs/temp_chunks"
+
+
+# ----------------------------------------------------------------------------
+# [diarize] — atribución de hablantes en el lado `others`
+# ----------------------------------------------------------------------------
+[diarize]
+
+# Backend a usar al cerrar sesión.
+#   "noop"     → no hace nada (default; sin dependencias).
+#   "pyannote" → usa pyannote-audio 3.x para detectar quién habló cuándo.
+#                Requiere `pip install pyannote.audio` + HF token + aceptar
+#                términos de los modelos. Ver README sección "Diarización".
+# Default: "noop"
+# backend = "noop"
+
+
+# ----------------------------------------------------------------------------
+# [diarize.pyannote] — config del backend pyannote (solo si backend="pyannote")
+# ----------------------------------------------------------------------------
+[diarize.pyannote]
+
+# Pipeline en Hugging Face. Aceptá sus términos antes de la primera corrida:
+#   https://huggingface.co/pyannote/speaker-diarization-3.1
+#   https://huggingface.co/pyannote/segmentation-3.0
+# Default: "pyannote/speaker-diarization-3.1"
+# pipeline = "pyannote/speaker-diarization-3.1"
+
+# Variable de entorno desde la que Jarvis lee tu token de Hugging Face.
+# Generá uno en https://huggingface.co/settings/tokens (rol "read" basta).
+# Default: "HF_TOKEN"
+# hf_token_env = "HF_TOKEN"
+
+# Dispositivo de inferencia.
+#   "auto" → cuda si está disponible (Linux/Windows + NVIDIA), si no cpu.
+#            En Mac Apple Silicon, "auto" elige cpu por elección conservadora
+#            porque pyannote tiene historial de ops no soportadas en MPS.
+#   "cuda" → fuerza GPU NVIDIA.
+#   "mps"  → fuerza Apple Silicon (M1/M2/M3). Si falla a runtime, Jarvis
+#            hace fallback a CPU con aviso (no aborta la sesión).
+#   "cpu"  → siempre CPU.
+# Performance referencial: 4070 ~50× realtime, MPS/CPU Mac ~10–20× realtime.
+# Default: "auto"
+# device = "auto"
+
+# Pistas para el clustering. En reuniones reales NO sabés cuántos hablantes
+# hasta el final, así que el default es auto-detectar (todos comentados).
+#
+#   num_speakers → SOLO si lo sabés exacto (daily 1:1 = 1 del lado 'others';
+#                  vos hablás por el mic). Útil para recurrentes muy fijos.
+#   max_speakers → la más útil cuando NO sabés exacto: poné el tamaño máximo
+#                  razonable de tu equipo (ej. 8). Acota el espacio de
+#                  búsqueda sin forzar un número.
+#   min_speakers → si sabés que será AL MENOS N (raramente útil solo).
+#
+# Defaults: todos None / auto-detect. Regla: si dudás, comentá todo.
+# num_speakers = 0
+# min_speakers = 2
+# max_speakers = 8

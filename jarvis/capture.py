@@ -121,7 +121,7 @@ class _StreamCapture:
         self.temp_dir = temp_dir
         self.keep_running = True
         self.thread = Thread(target=self._run, daemon=True, name=f"capture-{name}")
-        # Métricas de salud por stream:
+        # Métricas de salud por stream (en vivo, lectura desde main thread):
         # - peak_rms: máximo RMS visto desde el inicio
         # - recent_window: deque (monotonic_ts, rms) últimos ~5 s para "nivel actual"
         # - active_seconds: tiempo acumulado donde rms >= silence_rms (señal real)
@@ -129,6 +129,17 @@ class _StreamCapture:
         self.bytes_read = 0
         self.recent_window: collections.deque[tuple[float, float]] = collections.deque()
         self.active_seconds = 0.0
+
+        # Métricas lifetime para session_*.metrics.json (lectura post-shutdown):
+        # - frames_total / frames_silent: para derivar silence_ratio
+        # - rms_history: muestreo de RMS por frame (para p50/p95/mean)
+        # - chunks_emitted / chunks_at_max_cap / chunk_durations_ms: salud de VAD
+        self.frames_total = 0
+        self.frames_silent = 0
+        self.rms_history: list[float] = []
+        self.chunks_emitted = 0
+        self.chunks_at_max_cap = 0
+        self.chunk_durations_ms: list[int] = []
 
     def start(self) -> None:
         self.thread.start()
@@ -182,6 +193,10 @@ class _StreamCapture:
                 is_speech = rms_now >= cfg.silence_rms
                 if is_speech:
                     self.active_seconds += cfg.frame_ms / 1000.0
+                self.frames_total += 1
+                if not is_speech:
+                    self.frames_silent += 1
+                self.rms_history.append(rms_now)
 
                 if in_speech:
                     buffer.extend(frame)
@@ -191,14 +206,15 @@ class _StreamCapture:
                     else:
                         silence_ms += cfg.frame_ms
                         if silence_ms >= cfg.min_silence_ms:
-                            self._flush(buffer, chunk_start_offset)
+                            self._flush(buffer, chunk_start_offset, chunk_ms)
                             buffer.clear()
                             chunk_ms = silence_ms = 0
                             in_speech = False
                             pre_roll.clear()
                             continue
                     if chunk_ms >= cfg.max_chunk_ms:
-                        self._flush(buffer, chunk_start_offset)
+                        self.chunks_at_max_cap += 1
+                        self._flush(buffer, chunk_start_offset, chunk_ms)
                         buffer.clear()
                         chunk_ms = silence_ms = 0
                         in_speech = False
@@ -220,11 +236,11 @@ class _StreamCapture:
                         pre_roll.append(frame)
 
             if in_speech and buffer:
-                self._flush(buffer, chunk_start_offset)
+                self._flush(buffer, chunk_start_offset, chunk_ms)
         except Exception as e:
             print(f"❌ [{self.name}] error en captura: {e}")
 
-    def _flush(self, buf: bytearray, offset_s: float) -> None:
+    def _flush(self, buf: bytearray, offset_s: float, chunk_ms: int) -> None:
         if not buf:
             return
         ts = datetime.datetime.now().strftime("%H:%M:%S")
@@ -234,6 +250,8 @@ class _StreamCapture:
         except Exception as e:
             print(f"❌ [{self.name}] no se pudo escribir chunk: {e}")
             return
+        self.chunks_emitted += 1
+        self.chunk_durations_ms.append(chunk_ms)
         self.on_chunk(CaptureChunk(
             path=fname, speaker=self.speaker, offset_s=offset_s, timestamp=ts,
         ))
@@ -382,6 +400,64 @@ class DualCapture:
                 "recent_rms": recent,
                 "active_s": cap.active_seconds,
                 "bytes": float(cap.bytes_read),
+            }
+        return out
+
+    def metrics(self) -> dict[str, dict[str, float | int]]:
+        """Métricas lifetime por stream para `session_*.metrics.json`.
+
+        Llamar SOLO después de `stop()` (los hilos ya no escriben en los
+        contadores). Computa:
+        - silence_ratio: fracción de frames silenciosos sobre el total
+        - chunks_emitted / chunks_at_max_cap: cuántos chunks salieron y
+          cuántos se cortaron por tope duro (síntoma de VAD que no detecta
+          el fin de la frase)
+        - avg_chunk_duration_ms: duración media de los chunks emitidos
+        - rms_mean / rms_p50 / rms_p95: stats del RMS por frame
+        """
+        out: dict[str, dict[str, float | int]] = {}
+        for label, cap in (("mic", self.mic_capture), ("monitor", self.monitor_capture)):
+            if cap is None:
+                out[label] = {
+                    "frames_total": 0,
+                    "frames_silent": 0,
+                    "silence_ratio": 0.0,
+                    "active_s": 0.0,
+                    "peak_rms": 0.0,
+                    "rms_mean": 0.0,
+                    "rms_p50": 0.0,
+                    "rms_p95": 0.0,
+                    "chunks_emitted": 0,
+                    "chunks_at_max_cap": 0,
+                    "avg_chunk_duration_ms": 0.0,
+                }
+                continue
+            silence_ratio = (
+                cap.frames_silent / cap.frames_total if cap.frames_total else 0.0
+            )
+            if cap.rms_history:
+                arr = np.asarray(cap.rms_history, dtype=np.float32)
+                rms_mean = float(arr.mean())
+                rms_p50 = float(np.percentile(arr, 50))
+                rms_p95 = float(np.percentile(arr, 95))
+            else:
+                rms_mean = rms_p50 = rms_p95 = 0.0
+            avg_chunk_ms = (
+                sum(cap.chunk_durations_ms) / len(cap.chunk_durations_ms)
+                if cap.chunk_durations_ms else 0.0
+            )
+            out[label] = {
+                "frames_total": cap.frames_total,
+                "frames_silent": cap.frames_silent,
+                "silence_ratio": round(silence_ratio, 4),
+                "active_s": round(cap.active_seconds, 2),
+                "peak_rms": round(cap.peak_rms, 2),
+                "rms_mean": round(rms_mean, 2),
+                "rms_p50": round(rms_p50, 2),
+                "rms_p95": round(rms_p95, 2),
+                "chunks_emitted": cap.chunks_emitted,
+                "chunks_at_max_cap": cap.chunks_at_max_cap,
+                "avg_chunk_duration_ms": round(avg_chunk_ms, 1),
             }
         return out
 

@@ -18,7 +18,7 @@ from threading import Thread
 from typing import Any, Callable
 
 from .capture import CaptureChunk
-from .config import WhisperConfig, resolve_device
+from .config import WhisperConfig, resolve_cpu_threads, resolve_device
 
 
 # Caracteres no alfanuméricos (excepto ♪ que queremos preservar para detectar
@@ -107,16 +107,40 @@ class Transcriber:
 
         self.device, self.compute_type = resolve_device(self.cfg)
         if self.device == "cpu" and self.cfg.model_size in ("large-v3", "large-v2", "large"):
+            # En CPUs modernas con muchos cores (Ryzen/i7/i9 12+ threads,
+            # Apple M3/M4) large-v3 INT8 alcanza realtime sin problema. En
+            # CPUs más viejas / con pocos cores la cola puede crecer.
+            # Sugerencia, no warning duro.
             self._print(
-                f"⚠️  Usando '{self.cfg.model_size}' en CPU: probablemente más lento "
-                f"que tiempo real. Considera --model medium o small."
+                f"ℹ️  Modelo '{self.cfg.model_size}' en CPU: en hardware moderno "
+                f"(12+ cores, M3/M4) alcanza realtime; en CPUs con 4-8 cores "
+                f"considerá --model medium si ves la cola crecer."
             )
+
+        # En CPU resolvemos cuántos threads usar (0 = todos los cores físicos
+        # según CTranslate2; nosotros mostramos os.cpu_count() para que el
+        # usuario sepa qué techo está pidiendo). En GPU pasamos cpu_threads=0
+        # para no limitar accidentalmente la cola de preprocesado.
+        cpu_threads_kw = 0
+        threads_msg = ""
+        if self.device == "cpu":
+            cpu_threads_kw = self.cfg.cpu_threads or 0
+            effective = resolve_cpu_threads(self.cfg)
+            threads_msg = (
+                f", threads={cpu_threads_kw or 'auto'} (~{effective} cores), "
+                f"workers={self.cfg.num_workers}"
+            )
+
         self._print(
             f"🧠 [JARVIS] Cargando {self.cfg.model_size} "
-            f"({self.device}, {self.compute_type})..."
+            f"({self.device}, {self.compute_type}{threads_msg})..."
         )
         self.model = WhisperModel(
-            self.cfg.model_size, device=self.device, compute_type=self.compute_type
+            self.cfg.model_size,
+            device=self.device,
+            compute_type=self.compute_type,
+            cpu_threads=cpu_threads_kw,
+            num_workers=max(1, int(self.cfg.num_workers)),
         )
         self._print("🚀 [JARVIS] Motor de transcripción listo.")
 

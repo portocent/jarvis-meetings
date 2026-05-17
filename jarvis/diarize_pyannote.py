@@ -45,6 +45,7 @@ class PyannoteDiarizer(Diarizer):
 
         self.cfg = cfg or PyannoteConfig()
         self._pipeline: Any = None  # pyannote.audio.Pipeline, cargado lazy
+        self._device_used: str = "cpu"  # se actualiza en _load_pipeline
 
     # ----- API pública -----
 
@@ -135,10 +136,38 @@ class PyannoteDiarizer(Diarizer):
             )
 
         device = self._resolve_device()
+        try:
+            import torch
+        except ImportError:
+            torch = None  # type: ignore[assignment]
+
+        # MPS (Apple Silicon): activamos el fallback automático a CPU para ops
+        # que el backend Metal no implementa todavía. Mejora la probabilidad
+        # de que la inferencia termine en M-series. Ver caveat conocido en
+        # M4 + torch 2.11 + pyannote 4.0.4 documentado en el README.
+        if device == "mps":
+            os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+        # En CPU maximizamos los hilos de torch para diarización: por defecto
+        # torch toma 1 thread intra-op (lento). El usuario puede forzar un
+        # valor exacto vía `cpu_threads` en el config; 0 ⇒ os.cpu_count().
+        if torch is not None and (device is None or device == "cpu"):
+            cores = self.cfg.cpu_threads if self.cfg.cpu_threads > 0 else (os.cpu_count() or 1)
+            try:
+                torch.set_num_threads(int(cores))
+                # set_num_interop_threads solo se puede llamar una vez por
+                # proceso y antes de cualquier op; lo intentamos best-effort.
+                try:
+                    torch.set_num_interop_threads(max(1, int(cores) // 2))
+                except RuntimeError:
+                    pass
+            except Exception:
+                pass
+
+        self._device_used = device or "cpu"
         if device and device != "cpu":
             try:
-                import torch
-
+                assert torch is not None
                 pipeline.to(torch.device(device))
             except Exception as e:
                 # En Mac MPS o GPUs con drivers raros esto puede fallar
@@ -151,6 +180,7 @@ class PyannoteDiarizer(Diarizer):
                     f"({type(e).__name__}: {e}); usando CPU.",
                     file=sys.stderr,
                 )
+                self._device_used = "cpu"
 
         self._pipeline = pipeline
         return pipeline
@@ -188,7 +218,35 @@ class PyannoteDiarizer(Diarizer):
                 kwargs["min_speakers"] = self.cfg.min_speakers
             if self.cfg.max_speakers is not None:
                 kwargs["max_speakers"] = self.cfg.max_speakers
-        return pipeline(str(audio_path), **kwargs)
+
+        try:
+            return pipeline(str(audio_path), **kwargs)
+        except Exception as e:
+            # Retry-en-CPU si el fallo huele a backend GPU (MPS / CUDA): bug
+            # conocido en M4 + torch 2.11 (pytorch/pytorch#181650) y casos
+            # de op no soportada en MPS / OOM. El usuario prefiere que la
+            # sesión se complete (aunque sea más lenta) a perder los datos.
+            if self._device_used not in ("cuda", "mps"):
+                raise
+            msg = str(e).lower()
+            mps_signals = ("mps", "metal", "shader", "read-only bytes")
+            if not any(s in msg for s in mps_signals) and "cuda" not in msg:
+                raise
+            import sys
+
+            print(
+                f"⚠️  pyannote falló en `{self._device_used}` durante la inferencia "
+                f"({type(e).__name__}: {e}). Reintentando en CPU...",
+                file=sys.stderr,
+            )
+            try:
+                import torch
+
+                pipeline.to(torch.device("cpu"))
+            except Exception:
+                pass
+            self._device_used = "cpu"
+            return pipeline(str(audio_path), **kwargs)
 
     @staticmethod
     def _extract_intervals(

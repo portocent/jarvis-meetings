@@ -93,6 +93,17 @@ def parse_args() -> argparse.Namespace:
         help="Override del compute device. Default: auto (cuda si hay GPU, si no cpu).",
     )
     p.add_argument(
+        "--cpu", action="store_true",
+        help="Atajo de --device cpu. Útil para MacBooks y PCs sin GPU. "
+        "Si no se pasa --cpu-threads, usa todos los cores disponibles.",
+    )
+    p.add_argument(
+        "--cpu-threads", type=int,
+        help="Número de threads para inferencia CPU (Whisper + pyannote). "
+        "0 o ausente = autodetectar (os.cpu_count()). Solo se aplica si el "
+        "device efectivo es CPU.",
+    )
+    p.add_argument(
         "--compute-type",
         help="Override compute_type de faster-whisper (float16, int8_float16, int8, float32...).",
     )
@@ -132,6 +143,14 @@ def parse_args() -> argparse.Namespace:
         help="Pista para pyannote: cota SUPERIOR del número de hablantes "
         "(útil para acotar el tamaño máximo del equipo, ej. 8). Default: "
         "sin cota. Mejora accuracy sin necesitar el número exacto.",
+    )
+    p.add_argument(
+        "--diarize-device", choices=["auto", "cuda", "cpu", "mps"],
+        help="Dispositivo para pyannote (solo si --diarize=pyannote). "
+        "Default: auto (cuda si hay GPU NVIDIA; cpu en Mac por elección "
+        "conservadora). En Apple Silicon podés probar 'mps' (experimental; "
+        "ver caveat del bug torch+M4 en README). Si falla en runtime, "
+        "Jarvis hace fallback automático a CPU sin abortar la sesión.",
     )
     p.add_argument(
         "--re-finalize", metavar="SESSION_ID",
@@ -191,8 +210,24 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
         cfg.whisper.language = args.lang
     if args.device:
         cfg.whisper.device = args.device
+    # `--cpu` es atajo: solo prevalece si el usuario no pasó --device explícito.
+    # Lo propagamos también a pyannote para emular la experiencia "sin GPU"
+    # de un Mac/laptop sin NVIDIA (a menos que el usuario fije --diarize-device
+    # explícito a algo distinto, en cuyo caso ese gana).
+    if args.cpu and not args.device:
+        cfg.whisper.device = "cpu"
+        if not args.diarize_device:
+            cfg.diarize.pyannote.device = "cpu"
     if args.compute_type:
         cfg.whisper.compute_type = args.compute_type
+    if args.cpu_threads is not None:
+        if args.cpu_threads < 0:
+            print("❌ --cpu-threads debe ser >= 0.")
+            sys.exit(2)
+        cfg.whisper.cpu_threads = args.cpu_threads
+        # Propagamos también a pyannote para consistencia: si el usuario pide
+        # N threads para CPU, lo querrá tanto para Whisper como para diarización.
+        cfg.diarize.pyannote.cpu_threads = args.cpu_threads
     if args.model:
         cfg.whisper.model_size = args.model
     if args.diarize:
@@ -203,6 +238,8 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
         cfg.diarize.pyannote.min_speakers = args.min_speakers
     if args.max_speakers is not None and args.max_speakers > 0:
         cfg.diarize.pyannote.max_speakers = args.max_speakers
+    if args.diarize_device:
+        cfg.diarize.pyannote.device = args.diarize_device
 
     names: list[str] = list(cfg.whisper.proper_nouns)
     if args.names:

@@ -222,6 +222,10 @@ Prioridad alta: bloquea que `summary.md` / `decisions.json` /
       diarización (capturar solo el output del sistema sin que el mic
       añada un "speaker fantasma") — implementado en `DualCapture` con
       guarda de mutua exclusión
+- [x] Modo CPU-only con threading explícito (`--cpu`, `--cpu-threads N`,
+      `cpu_threads` en `[whisper]` y `[diarize.pyannote]`): propaga el
+      mismo techo de cores a CTranslate2 y a torch para que el pipeline
+      corra en MacBooks y PCs sin GPU sin re-escribir nada
 - [ ] (Pendiente del usuario) Aceptar términos de
       `pyannote/speaker-diarization-3.1` y `pyannote/segmentation-3.0`
       en HF + exportar `HF_TOKEN` + `pip install pyannote.audio>=3.3`
@@ -756,6 +760,41 @@ local. Objetivo: 30-40% de queries resueltas 100% local; el resto con
       `tokens_saved_per_query`
 - [ ] Toggle en config: `[pipeline] cascade = "off" | "rerank_only"
       | "full"` para activar gradualmente
+
+### 7.4 Backend MLX-Whisper para Apple Silicon (GPU del Mac)
+
+Hoy faster-whisper / CTranslate2 NO soporta MPS, así que en Mac la
+transcripción siempre cae a CPU (kernels ARM/NEON). Es funcional —
+`medium` corre 3-5× tiempo real en M3/M4 — pero deja la GPU dormida.
+[MLX-Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
+es el backend canónico de Apple para esto: 5-8× tiempo real en M1,
+mayor en M4. Trade-off: dependencia adicional y formato de modelo
+distinto (no comparte cache con faster-whisper).
+
+- [ ] Crear interfaz `WhisperBackend` que abstraiga la cara común
+      (`load(model_size, device, compute_type)`, `transcribe(wav)`).
+      `FasterWhisperBackend` envuelve lo actual sin cambios de
+      comportamiento; `MlxWhisperBackend` es el nuevo
+- [ ] Detección automática en `resolve_device()`: en macOS Apple
+      Silicon + `device == "auto"` proponer `mlx` como backend
+      preferido si está instalado, con flag CLI `--whisper-backend
+      {faster, mlx}` para override
+- [ ] Mapeo de tamaños/cuantizaciones: MLX usa repos propios
+      (`mlx-community/whisper-large-v3-mlx-q4`, etc.); resolver el
+      alias `medium` → repo MLX equivalente
+- [ ] Documentar trade-off de RAM (MLX comparte memoria unificada con
+      la GPU, así que `large-v3` en M4 con 16 GB requiere tener libres
+      ~6-8 GB)
+- [ ] (Stretch) Soporte para
+      [whisper.cpp + CoreML](https://github.com/ggerganov/whisper.cpp)
+      como segundo backend Mac (más portable pero ~30-40% más lento
+      que MLX)
+- [ ] Benchmark en M4 vs CPU: documentar speedup real en README y
+      decidir si pasamos el default Mac de CPU a MLX
+
+> **Por qué post-MVP**: el speedup es real pero el camino CPU
+> funciona hoy para reuniones en vivo. Priorizamos cerrar el pipeline
+> Claude (Fase B+) antes de fragmentar la matriz de backends.
 
 ---
 

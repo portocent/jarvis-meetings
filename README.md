@@ -80,11 +80,60 @@ python jarvis_dual.py
 python jarvis_dual.py --lang en --mode batch --title "Sprint Retro" --no-confirm
 ```
 
-### Forzar CPU
+### Forzar CPU (MacBooks y PCs sin GPU)
+
+Jarvis soporta inferencia 100% en CPU usando los kernels INT8/AVX2 de [CTranslate2](https://github.com/OpenNMT/CTranslate2) para Whisper y los hilos nativos de PyTorch para pyannote. La idea: que el mismo código corra en una workstation con RTX 4070, en una MacBook M-series y en un laptop sin GPU.
+
+Atajo recomendado:
 
 ```bash
-python jarvis_dual.py --device cpu --model medium
+# Usa el modelo más liviano y todos los cores disponibles.
+python jarvis_dual.py --cpu --model medium
 ```
+
+Equivale a `--device cpu` + `cpu_threads = os.cpu_count()` + `compute_type = int8`.
+
+Opciones finas:
+
+| Flag | Qué hace |
+|---|---|
+| `--cpu` | Atajo de `--device cpu`. Si pasás también `--device`, el explícito gana. |
+| `--cpu-threads N` | Limita los threads de inferencia para Whisper **y** pyannote. `0` o ausente = autodetectar (`os.cpu_count()`). |
+| `--model {medium,small,base,tiny}` | Bajar el tamaño del modelo es la palanca con más impacto en CPU. `medium` da buena calidad multi-idioma; `small` corre cómodo en MacBooks de 8GB. |
+| `--compute-type int8` | Default cuando device=cpu. `int8_float16` y `float32` también funcionan; `int8` es el sweet spot. |
+
+Combos típicos:
+
+```bash
+# MacBook M2 (10 cores), sesión normal: medium + int8 + todos los cores.
+python jarvis_dual.py --cpu --model medium
+
+# PC sin GPU con CPU potente (ej. Ryzen 5800X, 8c/16t): limitar a cores
+# físicos para evitar contención de caché.
+python jarvis_dual.py --cpu --cpu-threads 8 --model medium
+
+# Laptop débil (4 cores): bajar a small y dejar 1 core libre para el OS.
+python jarvis_dual.py --cpu --cpu-threads 3 --model small
+```
+
+Notas de performance:
+
+- **Benchmark empírico interno** (Ryzen 24-thread, INT8, audio en inglés con habla continua):
+
+  | Modelo | Wall-time / duración audio | Calidad vs GPU |
+  |---|---|---|
+  | `large-v3` | **≈ 1× tiempo real** (alcanza live cómodo) | Idéntica (98.7% segs en bucket `[-0.5, 0)` en ambos) |
+  | `medium` | ~2-3× tiempo real | Equivalente para reuniones |
+  | `small` | ~5-8× tiempo real | Apta para idiomas mayores; nombres propios peor |
+
+  → En CPUs modernas (12+ cores físicos, M3/M4) `large-v3` rinde tan bien que normalmente no necesitás bajar de modelo. En CPUs con 4-8 cores empezá con `medium`. La señal real para bajar modelo es que `q=...` en la status bar crezca durante la grabación.
+
+- CT2 con INT8 satura típicamente alrededor de **4-8 cores efectivos** sobre los kernels de Whisper (los matmul son chicos). Vas a ver `htop` con picos en pocos cores y caídas entre chunks — eso es normal y no implica que `cpu_threads` no esté funcionando. Lo que importa es el `%CPU` total del proceso durante el pico, no cuántos cores están al 100% simultáneamente.
+- `cpu_threads` solo afecta cuando el device efectivo es CPU. Si Jarvis detectó una GPU, se ignora silenciosamente (se loguea solo el device GPU).
+- En Apple Silicon (M1/M2/M3/M4), CTranslate2 dispatcha al kernel ARM/NEON automáticamente; no necesitás hacer nada especial. Whisper hoy NO usa la GPU del Mac (ver sección "Mac M-series y la GPU" más abajo).
+- Si querés acelerar **solo** la diarización con tu GPU mientras Whisper corre en CPU (caso emulación-Mac + speed real): `--cpu --diarize-device cuda --diarize pyannote`. El `--diarize-device` explícito gana sobre la propagación de `--cpu`.
+
+### Cambiar modelo
 
 ### Cambiar modelo
 
@@ -408,31 +457,50 @@ source of truth, por si querés rehacer el mapping más adelante.
 
 - **NVIDIA (Linux/Windows, p.ej. 4070)**: ~50× tiempo real
   (10 min de audio → ~12 s) en CUDA.
-- **Mac Apple Silicon (M1/M2/M3)**: el default es CPU porque
-  `pyannote.audio` tiene historial de ops no soportadas en MPS;
-  ~10–20× tiempo real (10 min → ~30–60 s). Si querés probar MPS,
-  forzá en el config:
-
-  ```toml
-  [diarize.pyannote]
-  device = "mps"
-  ```
-
-  Si MPS rompe a mitad de pipeline, Jarvis hace fallback a CPU
-  con aviso (no aborta la sesión).
+- **Mac Apple Silicon (M1/M2/M3/M4) en CPU**: ~10–20× tiempo real
+  (10 min → ~30–60 s). Es el default conservador y **el camino
+  recomendado hoy** (ver notas de MPS abajo).
+- **Mac Apple Silicon con `--diarize-device mps`** (experimental):
+  ~10× speedup adicional cuando funciona, pero hay un bug abierto en
+  M4 + PyTorch 2.11 + pyannote 4.0.4 que crashea durante la
+  extracción de embeddings ([pytorch/pytorch#181650](https://github.com/pytorch/pytorch/issues/181650)).
+  Jarvis activa automáticamente `PYTORCH_ENABLE_MPS_FALLBACK=1` y hace
+  **retry en CPU** si la inferencia falla a mitad de camino — la sesión
+  termina pero pierde el speedup.
 - **Mac Intel / CPU moderna**: ~5–10× tiempo real (10 min → ~1–2 min).
 - En todas las plataformas Whisper se descarga de VRAM antes de
   invocar pyannote para evitar OOM.
 
 ### Compatibilidad cross-platform
 
-| Plataforma | Backend testeado | Notas |
-|---|---|---|
-| Linux + NVIDIA | ✅ `auto` → cuda | Recomendado |
-| Linux + AMD/Intel iGPU | ⚠️ `auto` → cpu | Funciona en CPU |
-| macOS Apple Silicon | ⚠️ `auto` → cpu | `mps` opcional con fallback elegante a CPU |
-| macOS Intel | ⚠️ `auto` → cpu | Sin GPU para pyannote |
-| Windows + NVIDIA | ✅ `auto` → cuda | Mismo flujo que Linux |
+| Plataforma | Whisper | pyannote | Notas |
+|---|---|---|---|
+| Linux + NVIDIA | ✅ cuda + float16 | ✅ cuda | Recomendado, ~50× realtime |
+| Linux + AMD/Intel iGPU | ⚠️ cpu + int8 | ⚠️ cpu | CTranslate2 no soporta ROCm |
+| **macOS Apple Silicon (M1–M4)** | **⚠️ cpu + int8** (NEON) | **⚠️ cpu** default, `mps` opt-in | Whisper sin GPU hoy (ver abajo) |
+| macOS Intel | ⚠️ cpu | ⚠️ cpu | Sin GPU disponible |
+| Windows + NVIDIA | ✅ cuda + float16 | ✅ cuda | Mismo flujo que Linux |
+
+### Mac M-series y la GPU: estado real (2026)
+
+Cosa importante si planeás correr esto en MacBook:
+
+- **Whisper (faster-whisper / CTranslate2) NO usa la GPU del Mac**, ni
+  Metal ni MPS. CTranslate2 sigue siendo CPU-only en Apple Silicon
+  (hay un PR experimental [#1819](https://github.com/OpenNMT/CTranslate2/pull/1819) pero
+  no está mergeado). Esto **no es un bug de Jarvis** — es upstream.
+- En la práctica, `medium` en CPU en un M3/M4 corre a 3-5× tiempo real,
+  que es **suficiente para grabar y transcribir reuniones en vivo**.
+  Usá `--cpu --model medium` y olvidate.
+- Si querés exprimir la GPU del M-series para Whisper en serio, hay
+  que cambiar de motor: [MLX-Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
+  (Apple MLX, 5-8× realtime en M1, más en M4) o
+  [whisper.cpp con CoreML](https://github.com/ggerganov/whisper.cpp).
+  Está planificado como mejora opcional en el roadmap §7.
+- **pyannote SÍ puede usar MPS** vía `--diarize-device mps`, pero con
+  el caveat del bug del shader documentado arriba. Default `auto` →
+  `cpu` para no sorprender. Si tu combo (versión de torch + pyannote +
+  modelo de chip) funciona, ganás ~10× sobre CPU.
 
 > En Mac la instalación de `pyannote.audio` es idéntica
 > (`pip install 'pyannote.audio>=3.3,<5'`). El primer `--diarize pyannote`

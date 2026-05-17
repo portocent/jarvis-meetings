@@ -47,6 +47,8 @@ _WHISPER_KEYS: dict[str, Any] = {
     "temperatures": "list[float]",
     "proper_nouns": "list[str]",
     "hallucination_blacklist": "list[str]",
+    "cpu_threads": int,
+    "num_workers": int,
 }
 
 _AUDIO_KEYS: dict[str, Any] = {
@@ -84,6 +86,7 @@ _PYANNOTE_KEYS: dict[str, Any] = {
     "num_speakers": "optional_int",
     "min_speakers": "optional_int",
     "max_speakers": "optional_int",
+    "cpu_threads": int,
 }
 
 
@@ -267,6 +270,14 @@ proper_nouns = [
 # device = "auto"
 # compute_type = "auto"
 
+# CPU-only: threads para inferencia (Whisper) cuando device se resuelve a "cpu".
+# 0 = autodetectar (os.cpu_count()). En Macs con M-series y PCs sin GPU,
+# subir cpu_threads acelera la transcripción linealmente hasta el #cores físicos.
+# Si tu CPU tiene SMT/hyperthreading, probá primero con #cores físicos (no lógicos);
+# pasar de ahí suele dar diminishing returns por contención de caché.
+# cpu_threads = 0
+# num_workers = 1  # subir solo si vas a transcribir varios chunks en paralelo
+
 [audio]
 # Ganancias relativas mic/sistema antes de mezclar. >1.0 amplifica.
 # Si el mic suena bajo, primero subí el volumen del SOURCE en PulseAudio:
@@ -309,6 +320,10 @@ proper_nouns = [
 # num_speakers = 0
 # min_speakers = 2
 # max_speakers = 6
+
+# Threads de torch para diarizar en CPU. 0 = autodetectar (os.cpu_count()).
+# Compartido con [whisper].cpu_threads si pasás --cpu-threads por CLI.
+# cpu_threads = 0
 """
 
 

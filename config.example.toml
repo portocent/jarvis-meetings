@@ -39,6 +39,25 @@
 # Default: "auto"
 # compute_type = "auto"
 
+# --- CPU-only (MacBooks / PCs sin GPU NVIDIA) ----------------------------
+# Si device se resuelve a "cpu", estos parámetros controlan el paralelismo.
+# `cpu_threads = 0` deja que CTranslate2 / torch usen todos los cores
+# disponibles (recomendado). Bajalo solo si querés liberar CPU para otras
+# tareas en paralelo (ej. videollamada simultánea).
+# Regla de oro: en CPUs con SMT/hyperthreading, empezá con el #cores FÍSICOS,
+# no lógicos — pasar de ahí suele dar diminishing returns por contención
+# de caché L1/L2. Ejemplo: i7-12700 (12c/20t físicos) → probá 12.
+# Default: 0  (auto = os.cpu_count())
+# cpu_threads = 0
+
+# Workers paralelos de faster-whisper. Cada uno mantiene su propia copia
+# del modelo en RAM, así que subir esto multiplica el footprint. Solo tiene
+# sentido si vas a alimentar la cola desde múltiples productores. El pipeline
+# por defecto serializa los chunks, así que dejá esto en 1.
+# Default: 1
+# num_workers = 1
+# ------------------------------------------------------------------------
+
 # Beam size del decoder. Más alto = más calidad y más latencia.
 # Default: 10
 # beam_size = 10
@@ -253,3 +272,10 @@ proper_nouns = [
 # num_speakers = 0
 # min_speakers = 2
 # max_speakers = 8
+
+# Threads de torch al diarizar en CPU. 0 = autodetectar (os.cpu_count()).
+# Si pasás --cpu-threads N por CLI, este valor se sobrescribe para mantener
+# consistencia entre Whisper y pyannote. Subir hasta el #cores físicos da
+# casi escalado lineal en pyannote (mucho de su trabajo es batched conv1d).
+# Default: 0  (auto)
+# cpu_threads = 0

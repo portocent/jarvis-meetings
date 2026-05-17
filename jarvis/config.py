@@ -45,6 +45,14 @@ class WhisperConfig:
     compute_type: str = "auto"     # "auto" | "float16" | "int8_float16" | "int8" | "float32"
     beam_size: int = 10
     language: str = "es"           # "es" | "en" | "auto"
+    # Threading para CPU (sin GPU). 0 = autodetectar todos los cores físicos
+    # (default de CTranslate2). Solo se aplica cuando device se resuelve a "cpu".
+    # Se propaga también a torch (pyannote/diarización) al cargar la pipeline.
+    cpu_threads: int = 0
+    # Workers paralelos de Whisper. Útil para procesar varios chunks a la vez.
+    # Por defecto 1 (un solo worker secuencial) porque nuestro pipeline ya
+    # serializa chunks via cola. Subirlo > 1 multiplica RAM por worker.
+    num_workers: int = 1
     log_prob_threshold: float = -1.5
     compression_ratio_threshold: float = 2.6
     no_speech_threshold: float = 0.6
@@ -108,6 +116,10 @@ class PyannoteConfig:
     num_speakers: int | None = None
     min_speakers: int | None = None
     max_speakers: int | None = None
+    # Threads de torch al diarizar en CPU. 0 = autodetectar (os.cpu_count()).
+    # Solo se aplica si el device efectivo es "cpu". En GPU torch maneja sus
+    # propios streams.
+    cpu_threads: int = 0
 
 
 @dataclass
@@ -173,7 +185,8 @@ def resolve_device(cfg: WhisperConfig) -> tuple[str, str]:
     """Resuelve `auto` a un (device, compute_type) válido para faster-whisper.
 
     - cuda + float16 si hay GPU NVIDIA.
-    - cpu + int8 si no.
+    - cpu + int8 si no (buena performance/calidad en x86 con AVX2/AVX512 y
+      en Apple Silicon — CTranslate2 dispatcha al kernel apropiado).
     Llamar SOLO después de setup_cuda_libs().
     """
     device = cfg.device
@@ -192,3 +205,15 @@ def resolve_device(cfg: WhisperConfig) -> tuple[str, str]:
         compute_type = "float16" if device == "cuda" else "int8"
 
     return device, compute_type
+
+
+def resolve_cpu_threads(cfg: WhisperConfig) -> int:
+    """Devuelve el número de threads a usar en CPU (0 ⇒ os.cpu_count()).
+
+    Útil para imprimir al usuario qué valor efectivo se está usando y para
+    propagar a torch (pyannote) cuando no hay GPU. CTranslate2 acepta 0 como
+    "todos los cores físicos disponibles".
+    """
+    if cfg.cpu_threads and cfg.cpu_threads > 0:
+        return cfg.cpu_threads
+    return os.cpu_count() or 1

@@ -218,6 +218,10 @@ Prioridad alta: bloquea que `summary.md` / `decisions.json` /
       IDs crudos como source of truth
 - [x] Documentación de setup HF + flujo `speakers.toml` en README,
       con secciones de performance esperada
+- [x] Flags `--no-mic` / `--no-system` para tests aislados de
+      diarización (capturar solo el output del sistema sin que el mic
+      añada un "speaker fantasma") — implementado en `DualCapture` con
+      guarda de mutua exclusión
 - [ ] (Pendiente del usuario) Aceptar términos de
       `pyannote/speaker-diarization-3.1` y `pyannote/segmentation-3.0`
       en HF + exportar `HF_TOKEN` + `pip install pyannote.audio>=3.3`

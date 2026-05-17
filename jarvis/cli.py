@@ -77,6 +77,18 @@ def parse_args() -> argparse.Namespace:
         help="Lista los dispositivos de audio disponibles y sale.",
     )
     p.add_argument(
+        "--no-mic", action="store_true",
+        help="No capturar micrófono ('you'). Útil para tests donde solo "
+        "querés grabar el audio del sistema (ej. probar diarización sobre "
+        "un podcast en YouTube sin que tu voz contamine el lado 'others'). "
+        "Mutuamente excluyente con --no-system.",
+    )
+    p.add_argument(
+        "--no-system", action="store_true",
+        help="No capturar audio del sistema ('others'). Útil para dictado "
+        "puro / monólogo grabado. Mutuamente excluyente con --no-mic.",
+    )
+    p.add_argument(
         "--device", choices=["auto", "cuda", "cpu"],
         help="Override del compute device. Default: auto (cuda si hay GPU, si no cpu).",
     )
@@ -224,9 +236,17 @@ def _split_names(raw: str) -> list[str]:
     return parts
 
 
-def _print_sources(sources: AudioSources) -> None:
-    print(f"🎤 Mic:     {sources.mic_device_name}  [{sources.mic_format}]")
-    print(f"🔊 System:  {sources.monitor_device_name}  [{sources.monitor_format}]")
+def _print_sources(
+    sources: AudioSources, enable_mic: bool = True, enable_system: bool = True
+) -> None:
+    if enable_mic:
+        print(f"🎤 Mic:     {sources.mic_device_name}  [{sources.mic_format}]")
+    else:
+        print("🎤 Mic:     (deshabilitado: --no-mic)")
+    if enable_system:
+        print(f"🔊 System:  {sources.monitor_device_name}  [{sources.monitor_format}]")
+    else:
+        print("🔊 System:  (deshabilitado: --no-system)")
 
 
 def _pick_from(label: str, options: list[str], default: str) -> str | None:
@@ -271,7 +291,7 @@ def _pick_from(label: str, options: list[str], default: str) -> str | None:
 def _interactive_pick_devices(args: argparse.Namespace) -> None:
     """Si la plataforma lo permite y faltan flags, muestra defaults y pregunta
     si cambiarlos. Modifica args.mic_source / args.monitor_source si el usuario
-    elige algo distinto al default."""
+    elige algo distinto al default. Saltea el lado deshabilitado por flags."""
     if platform.system() != "Linux":
         return
     try:
@@ -279,15 +299,15 @@ def _interactive_pick_devices(args: argparse.Namespace) -> None:
     except Exception:
         return
 
-    mic_set = bool(args.mic_source)
-    mon_set = bool(args.monitor_source)
-    if mic_set and mon_set:
+    ask_mic = not args.mic_source and not args.no_mic
+    ask_mon = not args.monitor_source and not args.no_system
+    if not ask_mic and not ask_mon:
         return
 
     print()
-    if not mic_set:
+    if ask_mic:
         print(f"🎤 Mic default:   {shorten_pactl_name(default_mic) or '(ninguno)'}")
-    if not mon_set:
+    if ask_mon:
         print(f"🔊 Sink default:  {shorten_pactl_name(default_sink) or '(ninguno)'}")
 
     try:
@@ -297,11 +317,11 @@ def _interactive_pick_devices(args: argparse.Namespace) -> None:
     if raw not in ("s", "si", "sí", "y", "yes"):
         return
 
-    if not mic_set:
+    if ask_mic:
         choice = _pick_from("Mic", mics, default_mic)
         if choice and choice != default_mic:
             args.mic_source = choice
-    if not mon_set:
+    if ask_mon:
         choice = _pick_from("Sink (para monitor)", sinks, default_sink)
         if choice and choice != default_sink:
             args.monitor_source = choice
@@ -309,6 +329,10 @@ def _interactive_pick_devices(args: argparse.Namespace) -> None:
 
 def main() -> None:
     args = parse_args()
+
+    if args.no_mic and args.no_system:
+        print("❌ --no-mic y --no-system son mutuamente excluyentes.")
+        sys.exit(2)
 
     # --list-sources se sirve antes de cualquier inicialización.
     if args.list_sources:
@@ -392,7 +416,11 @@ def main() -> None:
     except RuntimeError as e:
         print(f"❌ {e}")
         sys.exit(1)
-    _print_sources(sources)
+    _print_sources(
+        sources,
+        enable_mic=not args.no_mic,
+        enable_system=not args.no_system,
+    )
 
     cfg.paths.ensure()
     session_id = datetime.datetime.now().strftime("session_%Y%m%d_%H%M%S")
@@ -421,9 +449,13 @@ def main() -> None:
         if cap is not None:
             try:
                 health = cap.audio_health()
-                mic_r = int(health["mic"]["recent_rms"])
-                mon_r = int(health["monitor"]["recent_rms"])
-                levels = f" │ lvl mic={mic_r:>4d} mon={mon_r:>4d}"
+                parts = []
+                if getattr(cap, "enable_mic", True):
+                    parts.append(f"mic={int(health['mic']['recent_rms']):>4d}")
+                if getattr(cap, "enable_system", True):
+                    parts.append(f"mon={int(health['monitor']['recent_rms']):>4d}")
+                if parts:
+                    levels = " │ lvl " + " ".join(parts)
             except Exception:
                 pass
         return (
@@ -460,6 +492,8 @@ def main() -> None:
         proper_nouns=list(cfg.whisper.proper_nouns),
     )
 
+    enable_mic = not args.no_mic
+    enable_system = not args.no_system
     capture = DualCapture(
         sources=sources,
         audio_cfg=cfg.audio,
@@ -468,6 +502,8 @@ def main() -> None:
         temp_dir=cfg.paths.temp_dir,
         on_chunk=transcriber.submit,
         chunking=(args.mode == "batch"),
+        enable_mic=enable_mic,
+        enable_system=enable_system,
     )
 
     state = {"running": True}
@@ -497,6 +533,12 @@ def main() -> None:
     state_stats["capture"] = capture
     print(f"🎚️  Modo:   {args.mode.upper()}")
     print(f"🌐 Idioma: {cfg.whisper.language}")
+    streams = []
+    if enable_mic:
+        streams.append("mic (you)")
+    if enable_system:
+        streams.append("system (others)")
+    print(f"🎛️  Streams: {' + '.join(streams)}")
     if cfg.whisper.proper_nouns:
         preview = ", ".join(cfg.whisper.proper_nouns[:8])
         more = "" if len(cfg.whisper.proper_nouns) <= 8 else f" (+{len(cfg.whisper.proper_nouns) - 8})"
@@ -516,17 +558,25 @@ def main() -> None:
     # Health-check de streams: a los 3 s sólo INFO (los streams pueden estar
     # legítimamente en silencio si la llamada no empezó). A los 60 s, lazy
     # check: si mic ha capturado señal real pero el monitor sigue silente,
-    # eso sí es señal de "sink equivocado".
+    # eso sí es señal de "sink equivocado". La heurística de discrepancia
+    # solo aplica si AMBOS streams están activos.
     def _audio_health_threads() -> None:
         time.sleep(3.0)
         if not state["running"]:
             return
         h = capture.audio_health()
+        parts = []
+        if enable_mic:
+            parts.append(f"mic peak={int(h['mic']['peak_rms'])}")
+        if enable_system:
+            parts.append(f"monitor peak={int(h['monitor']['peak_rms'])}")
         printer(
-            f"🎚️  Streams conectados a los 3s: mic peak={int(h['mic']['peak_rms'])} "
-            f"monitor peak={int(h['monitor']['peak_rms'])} (los niveles cambian; "
-            f"mira la status bar para el valor en vivo)."
+            f"🎚️  Streams conectados a los 3s: {' '.join(parts)} "
+            f"(los niveles cambian; mira la status bar para el valor en vivo)."
         )
+
+        if not (enable_mic and enable_system):
+            return  # Sin discrepancia posible si uno está desactivado.
 
         # Lazy warning: esperamos 60 s totales y verificamos discrepancia real.
         warned = False

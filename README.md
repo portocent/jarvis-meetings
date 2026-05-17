@@ -108,6 +108,34 @@ Los nombres pasados por flag se **acumulan** con los del TOML.
 python jarvis_dual.py --list-sources
 ```
 
+### Deshabilitar uno de los streams (`--no-mic` / `--no-system`)
+
+Por defecto Jarvis abre **dos** pipelines `ffmpeg` paralelos (mic + monitor del sink) y genera dos masters: `*.mic.wav` (tú) y `*.others.wav` (sistema). Hay escenarios en los que querés grabar uno solo:
+
+| Caso | Flag | Qué pasa |
+|---|---|---|
+| Probar diarización sobre un podcast / video de YouTube sin que tu voz contamine el lado `others` | `--no-mic` | No se abre el `ffmpeg` del mic, no se genera `*.mic.wav`, los warnings de "mic activo pero monitor silente" se silencian. |
+| Dictado puro / monólogo grabado con auriculares | `--no-system` | No se abre el `ffmpeg` del monitor, no se genera `*.others.wav`. |
+| Grabación normal de reunión | (ninguno) | Ambos streams activos. |
+
+Ejemplos:
+
+```bash
+# Test de diarización: grabo SOLO la salida del sistema (un video con 2 voces),
+# sin que mi micrófono añada un tercer "speaker" fantasma.
+python jarvis_dual.py --no-mic --diarize pyannote --title "test diarización podcast"
+
+# Dictado: solo mi voz, no quiero capturar nada del sistema.
+python jarvis_dual.py --no-system --title "notas dictadas"
+```
+
+Restricciones y comportamiento:
+
+- `--no-mic` y `--no-system` son **mutuamente excluyentes** (uno de los dos streams debe estar activo; si pasás ambos el CLI sale con código 2).
+- Si deshabilitás un stream, se saltan también su picker interactivo (`--no-confirm` no es necesario para evitar la pregunta del lado deshabilitado) y su línea en `🎤 Mic` / `🔊 System` aparece como `(deshabilitado: --no-mic)`.
+- El JSON de la sesión (`session_*.json`) y los outputs derivados (`.md`, `.txt`, `.srt`) solo contendrán segmentos del lado activo; `session_*.metrics.json` conserva las dos keys (`mic` y `monitor`) por compatibilidad, con `frames_total=0` para el lado desactivado.
+- La diarización (`--diarize pyannote`) corre **solo** sobre el lado `others`, por lo que `--no-mic` es la combinación natural para tests de speaker-diarization sobre audio externo.
+
 ## Bookmarks durante la sesión
 
 Marca momentos importantes para que el LLM los priorice en el resumen.

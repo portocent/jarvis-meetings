@@ -273,7 +273,15 @@ class DualCapture:
         temp_dir: Path,
         on_chunk: Callable[[CaptureChunk], None],
         chunking: bool = True,
+        enable_mic: bool = True,
+        enable_system: bool = True,
     ) -> None:
+        if not enable_mic and not enable_system:
+            raise ValueError(
+                "DualCapture requiere al menos un stream activo "
+                "(enable_mic=False y enable_system=False es inválido)."
+            )
+
         self.sources = sources
         self.audio_cfg = audio_cfg
         self.session_dir = session_dir
@@ -281,6 +289,8 @@ class DualCapture:
         self.temp_dir = temp_dir
         self.on_chunk = on_chunk
         self.chunking = chunking
+        self.enable_mic = enable_mic
+        self.enable_system = enable_system
 
         self.mic_wav = session_dir / f"{session_id}.mic.wav"
         self.monitor_wav = session_dir / f"{session_id}.others.wav"
@@ -294,31 +304,35 @@ class DualCapture:
         self.start_monotonic = 0.0
 
     def start(self) -> None:
-        mic_cmd = build_ffmpeg_command(
-            self.sources.mic_format, self.sources.mic_input, self.mic_wav,
-            self.audio_cfg, self.audio_cfg.mic_gain,
-            self.audio_cfg.afftdn_nf_mic,
-            self.audio_cfg.dynaudnorm_f_mic, self.audio_cfg.dynaudnorm_g_mic,
-            stream_to_stdout=self.chunking,
-        )
-        monitor_cmd = build_ffmpeg_command(
-            self.sources.monitor_format, self.sources.monitor_input, self.monitor_wav,
-            self.audio_cfg, self.audio_cfg.system_gain,
-            self.audio_cfg.afftdn_nf_system,
-            self.audio_cfg.dynaudnorm_f_system, self.audio_cfg.dynaudnorm_g_system,
-            stream_to_stdout=self.chunking,
-        )
-
         self.start_monotonic = time.monotonic()
         stdout_target = subprocess.PIPE if self.chunking else subprocess.DEVNULL
-        self.mic_process = subprocess.Popen(
-            mic_cmd, stdout=stdout_target, stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
-        self.monitor_process = subprocess.Popen(
-            monitor_cmd, stdout=stdout_target, stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+
+        if self.enable_mic:
+            mic_cmd = build_ffmpeg_command(
+                self.sources.mic_format, self.sources.mic_input, self.mic_wav,
+                self.audio_cfg, self.audio_cfg.mic_gain,
+                self.audio_cfg.afftdn_nf_mic,
+                self.audio_cfg.dynaudnorm_f_mic, self.audio_cfg.dynaudnorm_g_mic,
+                stream_to_stdout=self.chunking,
+            )
+            self.mic_process = subprocess.Popen(
+                mic_cmd, stdout=stdout_target, stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
+
+        if self.enable_system:
+            monitor_cmd = build_ffmpeg_command(
+                self.sources.monitor_format, self.sources.monitor_input,
+                self.monitor_wav,
+                self.audio_cfg, self.audio_cfg.system_gain,
+                self.audio_cfg.afftdn_nf_system,
+                self.audio_cfg.dynaudnorm_f_system, self.audio_cfg.dynaudnorm_g_system,
+                stream_to_stdout=self.chunking,
+            )
+            self.monitor_process = subprocess.Popen(
+                monitor_cmd, stdout=stdout_target, stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
 
         # Health check: si ffmpeg muere en los primeros 800 ms (sink/source inválido,
         # dispositivo desconectado, formato no soportado), capturamos el error con
@@ -326,16 +340,18 @@ class DualCapture:
         self._health_check(deadline_ms=800)
 
         if self.chunking:
-            self.mic_capture = _StreamCapture(
-                "mic", "you", self.mic_process, self.on_chunk,
-                self.audio_cfg, self.temp_dir,
-            )
-            self.monitor_capture = _StreamCapture(
-                "monitor", "others", self.monitor_process, self.on_chunk,
-                self.audio_cfg, self.temp_dir,
-            )
-            self.mic_capture.start()
-            self.monitor_capture.start()
+            if self.enable_mic and self.mic_process is not None:
+                self.mic_capture = _StreamCapture(
+                    "mic", "you", self.mic_process, self.on_chunk,
+                    self.audio_cfg, self.temp_dir,
+                )
+                self.mic_capture.start()
+            if self.enable_system and self.monitor_process is not None:
+                self.monitor_capture = _StreamCapture(
+                    "monitor", "others", self.monitor_process, self.on_chunk,
+                    self.audio_cfg, self.temp_dir,
+                )
+                self.monitor_capture.start()
 
     def is_alive(self) -> bool:
         if self.chunking:
@@ -379,7 +395,13 @@ class DualCapture:
 
     @property
     def masters(self) -> dict[str, Path]:
-        return {"you": self.mic_wav, "others": self.monitor_wav}
+        """Mapa speaker→WAV maestro, solo de los streams habilitados."""
+        out: dict[str, Path] = {}
+        if self.enable_mic:
+            out["you"] = self.mic_wav
+        if self.enable_system:
+            out["others"] = self.monitor_wav
+        return out
 
     def audio_health(self) -> dict[str, dict[str, float]]:
         """Reporte por stream: peak histórico, peak reciente (5s) y tiempo activo."""

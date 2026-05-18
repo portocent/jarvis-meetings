@@ -596,6 +596,38 @@ diar_model = "pyannote/speaker-diarization-3.1"
 device = "cuda"
 ```
 
+### Auto-tune "live snappy" cuando WhisperX está activo
+
+Cuando se detecta `--diarize whisperx`, Jarvis aplica automáticamente un preset que prioriza la responsividad de la transcripción live, sabiendo que el `.md` final será regenerado por WhisperX con `large-v3` al cierre. El preset cambia (solo si el usuario NO los overrideó):
+
+| Campo | Default | Auto-tune | Por qué |
+|---|---|---|---|
+| `whisper.model_size` | `large-v3` | **`medium`** | 3× más rápido en GPU; Jaccard 0.953 vs large-v3 (vocab casi idéntico). |
+| `audio.min_silence_ms` | 700 | **400** | Cierra chunks 300 ms más rápido tras pausas. |
+| `audio.max_chunk_ms` | 30000 | **10000** | En monólogos, mostrar líneas cada 10 s en vez de 30 s. |
+| `diarize.whisperx.model` | `auto` (hereda) | **`large-v3`** | Forzar calidad full en el re-pass aunque live haya bajado a medium. |
+
+Resultado típico: líneas en pantalla **~1 s** tras una pausa (vs ~3 s con defaults), mientras el `.md` final mantiene calidad `large-v3` gracias al re-pass.
+
+**Para desactivar el preset** y mantener `large-v3` también en live, basta con setear cualquier campo explícitamente en `~/.config/jarvis/config.toml`:
+
+```toml
+[whisper]
+model_size = "large-v3"   # ← override explícito; el auto-tune lo respeta
+```
+
+O por CLI: `--model large-v3 --diarize whisperx`.
+
+Cuando el preset se aplica, Jarvis lo reporta en stdout al inicio:
+
+```
+⚡ WhisperX auto-tune: preset 'live snappy' (re-pass al cierre restaura calidad).
+   • whisper.model_size: large-v3 → medium
+   • audio.min_silence_ms: 700 → 400
+   • audio.max_chunk_ms: 30000 → 10000
+   • diarize.whisperx.model: auto → large-v3 (re-pass full calidad)
+```
+
 ## Configuración
 
 Jarvis lee opcionalmente `~/.config/jarvis/config.toml` (en Linux/macOS;

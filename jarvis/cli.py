@@ -208,46 +208,123 @@ def _ask_proper_nouns(cfg: Config) -> None:
         cfg.whisper.proper_nouns = names
 
 
+# Defaults oficiales que el auto-tune está dispuesto a sobrescribir CUANDO el
+# usuario NO los override-ó. Si en el futuro cambiamos los defaults del
+# dataclass, actualizar también esta lista para que el preset siga teniendo
+# sentido.
+_WHISPERX_AUTOTUNE_TRIGGERS = {
+    "whisper.model_size": "large-v3",
+    "audio.min_silence_ms": 700,
+    "audio.max_chunk_ms": 30000,
+}
+
+
+def _apply_whisperx_autotune(cfg: Config, printer) -> None:
+    """Aplica preset `live snappy` cuando backend=whisperx Y el usuario no override-ó.
+
+    Justificación: con WhisperX el `.md` final se regenera al cierre usando
+    `large-v3` sobre el WAV completo, así que el pipeline LIVE solo necesita
+    ser "good enough" para feedback en pantalla. Bajamos a `medium` + VAD
+    agresivo para 3× responsiveness, sin afectar la calidad del output final.
+
+    Respeta cualquier override del usuario (config.toml o flags CLI):
+    si pasaste `--model large-v3` con `--diarize whisperx`, no te lo toca.
+    """
+    if cfg.diarize.backend != "whisperx":
+        return
+
+    ov = cfg.user_overrides
+    applied: list[str] = []
+
+    if ("whisper.model_size" not in ov
+            and cfg.whisper.model_size == _WHISPERX_AUTOTUNE_TRIGGERS["whisper.model_size"]):
+        cfg.whisper.model_size = "medium"
+        applied.append("whisper.model_size: large-v3 → medium")
+
+    if ("audio.min_silence_ms" not in ov
+            and cfg.audio.min_silence_ms == _WHISPERX_AUTOTUNE_TRIGGERS["audio.min_silence_ms"]):
+        cfg.audio.min_silence_ms = 400
+        applied.append("audio.min_silence_ms: 700 → 400")
+
+    if ("audio.max_chunk_ms" not in ov
+            and cfg.audio.max_chunk_ms == _WHISPERX_AUTOTUNE_TRIGGERS["audio.max_chunk_ms"]):
+        cfg.audio.max_chunk_ms = 10000
+        applied.append("audio.max_chunk_ms: 30000 → 10000")
+
+    # Asegurar que el re-pass use large-v3 aunque el live haya bajado a medium.
+    # Si `whisperx.model = "auto"` (default), hereda `whisper.model_size`, que
+    # acabamos de bajar a medium → forzar large-v3 explícito para preservar
+    # calidad del re-pass que es justamente el justificativo del preset.
+    if ("diarize.whisperx.model" not in ov
+            and cfg.diarize.whisperx.model in ("auto", "")):
+        cfg.diarize.whisperx.model = "large-v3"
+        applied.append("diarize.whisperx.model: auto → large-v3 (re-pass full calidad)")
+
+    if applied:
+        printer("⚡ WhisperX auto-tune: preset 'live snappy' (re-pass al cierre restaura calidad).")
+        for a in applied:
+            printer(f"   • {a}")
+        printer(
+            "   Para desactivarlo, set explícito en ~/.config/jarvis/config.toml "
+            "o por flag CLI."
+        )
+
+
 def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
+    ov = cfg.user_overrides
     if args.lang:
         cfg.whisper.language = args.lang
+        ov.add("whisper.language")
     if args.device:
         cfg.whisper.device = args.device
+        ov.add("whisper.device")
     # `--cpu` es atajo: solo prevalece si el usuario no pasó --device explícito.
     # Lo propagamos también a pyannote para emular la experiencia "sin GPU"
     # de un Mac/laptop sin NVIDIA (a menos que el usuario fije --diarize-device
     # explícito a algo distinto, en cuyo caso ese gana).
     if args.cpu and not args.device:
         cfg.whisper.device = "cpu"
+        ov.add("whisper.device")
         if not args.diarize_device:
             cfg.diarize.pyannote.device = "cpu"
+            ov.add("diarize.pyannote.device")
         # WhisperX (faster-whisper + wav2vec2 + pyannote) usa MUCHA VRAM con
         # large-v3 + batch_size=8 (~6-8 GB). Si el usuario explícitamente
         # pidió CPU para todo, respetar y no caer a CUDA por descuido.
         if cfg.diarize.whisperx.device == "auto":
             cfg.diarize.whisperx.device = "cpu"
+            ov.add("diarize.whisperx.device")
     if args.compute_type:
         cfg.whisper.compute_type = args.compute_type
+        ov.add("whisper.compute_type")
     if args.cpu_threads is not None:
         if args.cpu_threads < 0:
             print("❌ --cpu-threads debe ser >= 0.")
             sys.exit(2)
         cfg.whisper.cpu_threads = args.cpu_threads
+        ov.add("whisper.cpu_threads")
         # Propagamos también a pyannote para consistencia: si el usuario pide
         # N threads para CPU, lo querrá tanto para Whisper como para diarización.
         cfg.diarize.pyannote.cpu_threads = args.cpu_threads
+        ov.add("diarize.pyannote.cpu_threads")
     if args.model:
         cfg.whisper.model_size = args.model
+        ov.add("whisper.model_size")
     if args.diarize:
         cfg.diarize.backend = args.diarize
+        ov.add("diarize.backend")
     if args.num_speakers is not None and args.num_speakers > 0:
         cfg.diarize.pyannote.num_speakers = args.num_speakers
+        ov.add("diarize.pyannote.num_speakers")
     if args.min_speakers is not None and args.min_speakers > 0:
         cfg.diarize.pyannote.min_speakers = args.min_speakers
+        ov.add("diarize.pyannote.min_speakers")
     if args.max_speakers is not None and args.max_speakers > 0:
         cfg.diarize.pyannote.max_speakers = args.max_speakers
+        ov.add("diarize.pyannote.max_speakers")
     if args.diarize_device:
         cfg.diarize.pyannote.device = args.diarize_device
+        ov.add("diarize.pyannote.device")
 
     names: list[str] = list(cfg.whisper.proper_nouns)
     if args.names:
@@ -433,6 +510,12 @@ def main() -> None:
         print(f"⚠️  Config: {w}")
 
     _apply_args(cfg, args)
+
+    # Auto-tune para WhisperX: si backend=whisperx Y el usuario no override-ó
+    # parámetros live → baja a modelo medium + VAD agresivo para responsiveness,
+    # respaldado por re-pass large-v3 al cierre. Se ejecuta DESPUÉS de
+    # apply_config_data + _apply_args para conocer todos los overrides.
+    _apply_whisperx_autotune(cfg, print)
 
     if not args.no_confirm and not args.lang:
         cfg.whisper.language = _ask_language(cfg.whisper.language)

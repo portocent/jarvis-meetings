@@ -149,11 +149,12 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
     if not data:
         return warnings
 
+    ov = cfg.user_overrides
     _apply_section(
-        cfg.whisper, data.get("whisper"), _WHISPER_KEYS, "whisper", warnings
+        cfg.whisper, data.get("whisper"), _WHISPER_KEYS, "whisper", warnings, overrides=ov
     )
-    _apply_section(cfg.audio, data.get("audio"), _AUDIO_KEYS, "audio", warnings)
-    _apply_section(cfg.paths, data.get("paths"), _PATHS_KEYS, "paths", warnings)
+    _apply_section(cfg.audio, data.get("audio"), _AUDIO_KEYS, "audio", warnings, overrides=ov)
+    _apply_section(cfg.paths, data.get("paths"), _PATHS_KEYS, "paths", warnings, overrides=ov)
 
     diarize_section = data.get("diarize")
     if diarize_section is not None:
@@ -165,7 +166,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
                 if k not in ("pyannote", "whisperx")
             }
             _apply_section(
-                cfg.diarize, scalar_only, _DIARIZE_KEYS, "diarize", warnings
+                cfg.diarize, scalar_only, _DIARIZE_KEYS, "diarize", warnings, overrides=ov
             )
             pyannote_section = diarize_section.get("pyannote")
             if pyannote_section is not None:
@@ -175,6 +176,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
                     _PYANNOTE_KEYS,
                     "diarize.pyannote",
                     warnings,
+                    overrides=ov,
                 )
             whisperx_section = diarize_section.get("whisperx")
             if whisperx_section is not None:
@@ -184,6 +186,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
                     _WHISPERX_KEYS,
                     "diarize.whisperx",
                     warnings,
+                    overrides=ov,
                 )
 
     known_sections = {"whisper", "audio", "paths", "diarize"}
@@ -200,7 +203,14 @@ def _apply_section(
     schema: dict[str, Any],
     label: str,
     warnings: list[str],
+    overrides: set[str] | None = None,
 ) -> None:
+    """Aplica `section` (dict del TOML) sobre `target`.
+
+    Si `overrides` está provisto, cada campo aplicado se registra como
+    `"<label>.<key>"` en el set. Esto permite que presets posteriores
+    (auto-tuning) sepan qué tocar y qué respetar.
+    """
     if section is None:
         return
     if not isinstance(section, dict):
@@ -217,6 +227,8 @@ def _apply_section(
             warnings.append(f"`{label}.{key}` inválido ({e}); ignorado")
             continue
         setattr(target, key, casted)
+        if overrides is not None:
+            overrides.add(f"{label}.{key}")
 
 
 def _cast(value: Any, caster: Any) -> Any:

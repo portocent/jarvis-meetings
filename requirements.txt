@@ -24,5 +24,12 @@ pyannote.audio>=3.3,<5
 # torch viene como dep transitiva de faster-whisper / pyannote, pero lo
 # fijamos para que `uv pip install` resuelva la versión correcta y no la
 # 2.8.x que pide WhisperX (incompatible con nuestro stack).
+#
+# IMPORTANTE: torch 2.12+ migró sus deps de NVIDIA al nuevo esquema
+# `nvidia-*-cu13` (CUDA 13), que NO es compatible con la versión de
+# faster-whisper/CTranslate2 actual (que aún busca CUDA 12). Si querés
+# usar torch 2.12+, instalá también requirements-cuda.txt para tener
+# las libs CUDA 12 en paralelo. El helper jarvis.config.setup_cuda_libs
+# resuelve ambos sets de paths automáticamente.
 torch>=2.4
 torchaudio>=2.4

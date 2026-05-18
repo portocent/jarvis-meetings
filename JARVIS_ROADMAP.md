@@ -793,6 +793,14 @@ debate.
 - [x] CLI `--diarize whisperx`, config `[diarize.whisperx]` con override
       de modelo, device, diar_model
 - [x] Fallback no-fatal: si el subprocess falla, transcripción live se preserva
+- [x] Auto-tune "live snappy" cuando backend=whisperx: baja a `medium` +
+      `min_silence_ms=400` + `max_chunk_ms=10000` automáticamente para
+      reducir latencia live ~3×, respaldado por re-pass `large-v3` al
+      cierre. Respeta overrides explícitos del usuario (config.toml o CLI)
+      via tracking de `cfg.user_overrides`. Justificación empírica:
+      Jaccard medium vs large-v3 = 0.953 sobre podcast técnico en inglés,
+      −2 palabras únicas en vocabulario (validado en RTX 4070 con
+      `tools/compare_models.py`)
 - [ ] Segundo spike con audio que SÍ tenga overlap real (retrospectiva,
       backchannels, interrupciones), para cuantificar el beneficio de
       word-level vs segment-level attribution

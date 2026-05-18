@@ -178,6 +178,11 @@ class Config:
     paths: PathsConfig = field(default_factory=PathsConfig)
     diarize: DiarizeConfig = field(default_factory=DiarizeConfig)
     system: str = SYSTEM
+    # Tracking de campos seteados EXPLÍCITAMENTE por el usuario (config.toml o
+    # CLI), usando paths con punto: "whisper.model_size", "audio.min_silence_ms".
+    # No se serializa (init=False, no aparece en repr). Usado por presets
+    # auto-tuning (ej. WhisperX live snappy) para respetar overrides del usuario.
+    user_overrides: set[str] = field(default_factory=set, repr=False)
 
 
 def setup_cuda_libs() -> list[str]:
@@ -186,6 +191,17 @@ def setup_cuda_libs() -> list[str]:
     Esto debe llamarse ANTES de importar faster_whisper / ctranslate2.
     Devuelve la lista de paths añadidos (puede estar vacía si no hay GPU/libs).
     En macOS/Windows no hace nada.
+
+    Soporta dos estructuras de directorios:
+    - **Vieja** (torch ≤2.11, nvidia-*-cu12 standalone):
+      `nvidia/cublas/lib/libcublas.so.12`, `nvidia/cudnn/lib/libcudnn.so.9`
+    - **Nueva** (torch ≥2.12, agrupado por major):
+      `nvidia/cu13/lib/libcublas.so.13`, etc.
+
+    Ambas estructuras pueden coexistir (ej: torch 2.12 instaló cu13 + el
+    usuario instaló cu12 standalone para faster-whisper). En ese caso se
+    agregan ambos paths y el linker resuelve por nombre exacto (`.so.12`
+    vs `.so.13`).
     """
     if SYSTEM != "Linux":
         return []
@@ -209,15 +225,33 @@ def setup_cuda_libs() -> list[str]:
         nvidia_root = Path(root) / "nvidia"
         if not nvidia_root.exists():
             continue
+        # Estructura vieja (cu12 standalone).
         for sub in ("cublas/lib", "cudnn/lib"):
             p = nvidia_root / sub
             if p.exists():
                 candidates.append(p)
+        # Estructura nueva (torch ≥2.12 agrupa por major version: cu13, cu14, ...).
+        # Iteramos para no hardcodear "cu13": si en el futuro torch usa cu14, lo agarra.
+        for sub in nvidia_root.iterdir():
+            if sub.is_dir() and sub.name.startswith("cu") and sub.name[2:].isdigit():
+                lib = sub / "lib"
+                if lib.exists():
+                    candidates.append(lib)
 
     if not candidates:
         return []
 
-    new_paths = [str(p) for p in candidates]
+    # Dedupe preservando orden (cu12 standalone primero si existe, así gana
+    # para CT2 que busca .so.12 explícito; cu13 se agrega también para torch).
+    seen_paths: set[str] = set()
+    deduped: list[Path] = []
+    for c in candidates:
+        s = str(c)
+        if s not in seen_paths:
+            seen_paths.add(s)
+            deduped.append(c)
+
+    new_paths = [str(p) for p in deduped]
     current = os.environ.get("LD_LIBRARY_PATH", "")
     parts = new_paths + ([current] if current else [])
     os.environ["LD_LIBRARY_PATH"] = ":".join(parts)

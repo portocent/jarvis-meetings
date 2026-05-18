@@ -121,10 +121,13 @@ def parse_args() -> argparse.Namespace:
         help="Archivo con un nombre/término por línea. Se acumula con --names.",
     )
     p.add_argument(
-        "--diarize", choices=["noop", "pyannote"],
+        "--diarize", choices=["noop", "pyannote", "whisperx"],
         help="Backend de diarización al cerrar sesión. Default: el del config "
         "TOML (diarize.backend) o 'noop' si no está definido. "
-        "'pyannote' requiere `pip install pyannote.audio` + HF token.",
+        "'pyannote' requiere `pip install pyannote.audio` + HF token. "
+        "'whisperx' es un re-pass al cierre con word-level alignment + "
+        "diarización integrada (mejor para overlap, ~1.5-2× duración audio "
+        "en CPU; requiere `.venv-whisperx/` aparte, ver README).",
     )
     p.add_argument(
         "--num-speakers", type=int, default=None,
@@ -218,6 +221,11 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
         cfg.whisper.device = "cpu"
         if not args.diarize_device:
             cfg.diarize.pyannote.device = "cpu"
+        # WhisperX (faster-whisper + wav2vec2 + pyannote) usa MUCHA VRAM con
+        # large-v3 + batch_size=8 (~6-8 GB). Si el usuario explícitamente
+        # pidió CPU para todo, respetar y no caer a CUDA por descuido.
+        if cfg.diarize.whisperx.device == "auto":
+            cfg.diarize.whisperx.device = "cpu"
     if args.compute_type:
         cfg.whisper.compute_type = args.compute_type
     if args.cpu_threads is not None:
@@ -671,9 +679,23 @@ def main() -> None:
         # rellena writer.speakers. Hoy NoopDiarizer no hace nada.
         try:
             diarizer = make_diarizer(
-                cfg.diarize.backend, pyannote_cfg=cfg.diarize.pyannote
+                cfg.diarize.backend,
+                pyannote_cfg=cfg.diarize.pyannote,
+                whisperx_cfg=cfg.diarize.whisperx,
+                whisper_cfg=cfg.whisper,
             )
-            if diarizer.enabled and capture.masters["others"].exists():
+            if diarizer.enabled and "others" in capture.masters and capture.masters["others"].exists():
+                # Liberar VRAM del modelo live ANTES de que el diarizer cargue lo
+                # suyo. Crítico para WhisperX en CUDA: large-v3 live (~3 GB) +
+                # large-v3 WhisperX (~6 GB) + pyannote (~1 GB) no caben en una
+                # 4070 (12 GB) si no descargamos primero.
+                if cfg.diarize.backend in ("whisperx", "pyannote"):
+                    freed = transcriber.unload()
+                    if freed.get("freed_mb", 0) > 50:
+                        printer(
+                            f"🧹 Modelo Whisper live descargado "
+                            f"({freed['freed_mb']:.0f} MB de VRAM liberados)."
+                        )
                 printer(f"🗣️  Diarizando con backend '{cfg.diarize.backend}'...")
                 speakers = diarizer.diarize(
                     audio_path=capture.masters["others"],

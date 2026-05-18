@@ -26,6 +26,7 @@ from .config import (
     PathsConfig,
     PyannoteConfig,
     WhisperConfig,
+    WhisperXConfig,
 )
 
 CONFIG_FILENAME = "config.toml"
@@ -89,6 +90,18 @@ _PYANNOTE_KEYS: dict[str, Any] = {
     "cpu_threads": int,
 }
 
+_WHISPERX_KEYS: dict[str, Any] = {
+    "python_bin": str,
+    "runner_script": str,
+    "model": str,
+    "device": str,
+    "compute_type": str,
+    "batch_size": int,
+    "diar_model": "optional_str",
+    "hf_token_env": str,
+    "timeout_s": int,
+}
+
 
 def default_config_path() -> Path:
     """Ruta canónica del config, respetando XDG / APPDATA."""
@@ -148,7 +161,8 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
             warnings.append("`[diarize]` debe ser tabla; se ignora")
         else:
             scalar_only = {
-                k: v for k, v in diarize_section.items() if k != "pyannote"
+                k: v for k, v in diarize_section.items()
+                if k not in ("pyannote", "whisperx")
             }
             _apply_section(
                 cfg.diarize, scalar_only, _DIARIZE_KEYS, "diarize", warnings
@@ -162,6 +176,15 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
                     "diarize.pyannote",
                     warnings,
                 )
+            whisperx_section = diarize_section.get("whisperx")
+            if whisperx_section is not None:
+                _apply_section(
+                    cfg.diarize.whisperx,
+                    whisperx_section,
+                    _WHISPERX_KEYS,
+                    "diarize.whisperx",
+                    warnings,
+                )
 
     known_sections = {"whisper", "audio", "paths", "diarize"}
     for key in data.keys():
@@ -172,7 +195,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
 
 
 def _apply_section(
-    target: AudioConfig | WhisperConfig | PathsConfig | DiarizeConfig | PyannoteConfig,
+    target: AudioConfig | WhisperConfig | PathsConfig | DiarizeConfig | PyannoteConfig | WhisperXConfig,
     section: Any,
     schema: dict[str, Any],
     label: str,
@@ -227,6 +250,15 @@ def _cast(value: Any, caster: Any) -> Any:
         if isinstance(value, int) and value <= 0:
             return None
         return int(value)
+    if caster == "optional_str":
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.lower() in ("", "none", "null", "auto"):
+                return None
+            return stripped
+        raise ValueError("debe ser string o null")
     return caster(value)  # int / float / str / bool
 
 
@@ -324,6 +356,20 @@ proper_nouns = [
 # Threads de torch para diarizar en CPU. 0 = autodetectar (os.cpu_count()).
 # Compartido con [whisper].cpu_threads si pasás --cpu-threads por CLI.
 # cpu_threads = 0
+
+[diarize.whisperx]
+# Backend opcional `whisperx`: re-procesa el WAV de others al cierre con
+# alignment word-level + diarización integrada. Mejor para overlap.
+# REQUIERE venv aislado:
+#   uv venv --python 3.13 .venv-whisperx
+#   uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt
+# Activá con --diarize whisperx o backend = "whisperx" arriba.
+
+# python_bin = ".venv-whisperx/bin/python"
+# model = "auto"               # "auto" hereda whisper.model_size
+# device = "auto"              # "auto" → cuda si hay GPU, si no cpu (mps no soportado)
+# diar_model = "pyannote/speaker-diarization-3.1"   # opcional, override del modelo
+# timeout_s = 1800
 """
 
 

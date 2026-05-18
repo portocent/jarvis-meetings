@@ -101,14 +101,19 @@ class NoopDiarizer(Diarizer):
 def make_diarizer(
     backend: str = "noop",
     pyannote_cfg: "PyannoteConfig | None" = None,
+    whisperx_cfg: "WhisperXConfig | None" = None,
+    whisper_cfg: "WhisperConfig | None" = None,
 ) -> Diarizer:
     """Factory que selecciona el backend.
 
     Backends soportados:
       - "noop": no-op (default), no carga ningún modelo.
       - "pyannote": requiere `pyannote.audio` instalado + HF token.
-
-    Backends futuros: "whisperx", "nemo".
+      - "whisperx": pasada extra al cierre con WhisperX (alignment word-level +
+        diarización integrada). Vive en venv aislado (`.venv-whisperx/`) e
+        invocada por subprocess. Mejora la atribución de speakers en overlap
+        y produce transcripciones más coherentes (menos repeticiones de Whisper).
+        Tarda ~1.5-2× la duración del audio en CPU al cierre de la sesión.
     """
     if backend in ("noop", "off", "none", "false"):
         return NoopDiarizer()
@@ -121,9 +126,14 @@ def make_diarizer(
                 "pyannote.audio>=3.3` y volvé a intentar."
             ) from e
         return PyannoteDiarizer(cfg=pyannote_cfg)
+    if backend == "whisperx":
+        from .diarize_whisperx import WhisperXDiarizer  # type: ignore
+        return WhisperXDiarizer(
+            cfg=whisperx_cfg, whisper_cfg=whisper_cfg, pyannote_cfg=pyannote_cfg,
+        )
     raise ValueError(f"Backend de diarización desconocido: {backend}")
 
 
 # Forward reference para type hints sin import circular en runtime.
 if TYPE_CHECKING:
-    from .config import PyannoteConfig  # noqa: F401
+    from .config import PyannoteConfig, WhisperConfig, WhisperXConfig  # noqa: F401

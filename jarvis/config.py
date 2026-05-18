@@ -123,9 +123,52 @@ class PyannoteConfig:
 
 
 @dataclass
+class WhisperXConfig:
+    """Configuración del backend `whisperx` (subprocess en venv aislado).
+
+    WhisperX (faster-whisper + wav2vec2 alignment + pyannote) tiene deps
+    incompatibles con el venv principal de Jarvis (pinea torch~=2.8 y
+    requires_python<3.14). Por eso vive en `.venv-whisperx/` y se invoca
+    como subprocess al cerrar la sesión.
+    """
+    # Path al python del venv aislado. Relativo al cwd de Jarvis o absoluto.
+    # Override por env: JARVIS_WHISPERX_PYTHON.
+    python_bin: str = ".venv-whisperx/bin/python"
+    # Path al script runner (relativo al repo o absoluto).
+    runner_script: str = "tools/run_whisperx.py"
+    # Modelo de Whisper a usar dentro de WhisperX. Si "auto" (default),
+    # toma `cfg.whisper.model_size`. Override permite usar uno más liviano
+    # solo para el re-pass de WhisperX sin tocar la transcripción live.
+    model: str = "auto"
+    # Device para la pasada WhisperX. "auto" toma `cfg.diarize.pyannote.device`
+    # (o cuda si está disponible). En CPU el rerun añade ~1-2× duración del
+    # audio al cierre de la sesión.
+    device: str = "auto"
+    # compute_type CTranslate2 para WhisperX. "auto" → int8 en CPU, float16 en GPU.
+    compute_type: str = "auto"
+    # Batch size del batched inference de WhisperX. 16 es el default oficial
+    # de WhisperX y funciona bien para `large-v3` en GPUs de 10+ GB libres
+    # (típico: RTX 3060/4070/4080 con browser/IDE abiertos, gracias a que
+    # Jarvis llama `transcriber.unload()` antes del subprocess para liberar
+    # el modelo live). Si tu GPU es chica (<6 GB libres) bajalo a 4-8. Si
+    # ocurre CUDA OOM, el runner reintenta automáticamente con batch_size//2
+    # hasta 2 antes de abortar.
+    batch_size: int = 16
+    # Override del pipeline de diarización (None = default de WhisperX,
+    # actualmente `pyannote/speaker-diarization-community-1`). Setear a
+    # `pyannote/speaker-diarization-3.1` para alinear con el de pyannote backend.
+    diar_model: str | None = None
+    # Variable de entorno con el token de HF (idem pyannote).
+    hf_token_env: str = "HF_TOKEN"
+    # Timeout (segundos) para el subprocess. Audios >2h podrían necesitar más.
+    timeout_s: int = 1800
+
+
+@dataclass
 class DiarizeConfig:
     backend: str = "noop"
     pyannote: PyannoteConfig = field(default_factory=PyannoteConfig)
+    whisperx: WhisperXConfig = field(default_factory=WhisperXConfig)
 
 
 @dataclass

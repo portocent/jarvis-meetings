@@ -1,0 +1,10 @@
+# Dependencias opcionales para acelerar Whisper en GPU NVIDIA (Linux/Windows).
+# En Mac y en PCs sin GPU NVIDIA NO instales este archivo (no se usa).
+#
+# Tamaño aproximado del download: ~2-3 GB. Por eso queda separado.
+#
+# Uso:
+#     uv pip install -r requirements-cuda.txt
+
+nvidia-cublas-cu12
+nvidia-cudnn-cu12

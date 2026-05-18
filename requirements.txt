@@ -1,0 +1,28 @@
+# Dependencias core de Jarvis.
+#
+# Pensado para Python 3.11+ (usa tomllib estándar). En el repo el venv
+# canónico se crea con `uv venv --python 3.13 .venv` y se sincroniza con
+# `uv pip install -r requirements.txt`.
+#
+# Las deps GPU (NVIDIA cuBLAS/cuDNN) van en requirements-cuda.txt aparte
+# para no forzar su descarga (~3 GB) en setups CPU-only (MacBook,
+# laptops sin GPU).
+
+# --- Captura / audio ---
+numpy>=2.0
+
+# --- Transcripción (Whisper vía CTranslate2) ---
+faster-whisper>=1.2
+
+# --- Diarización ---
+# Pinneo a una banda 3.3-4.x porque la API cambió de Annotation a
+# DiarizeOutput entre versiones y el código en jarvis/diarize_pyannote.py
+# soporta ambos. Si pinneás >=5, vas a tener que revisar la fase
+# "extracción de intervalos".
+pyannote.audio>=3.3,<5
+
+# torch viene como dep transitiva de faster-whisper / pyannote, pero lo
+# fijamos para que `uv pip install` resuelva la versión correcta y no la
+# 2.8.x que pide WhisperX (incompatible con nuestro stack).
+torch>=2.4
+torchaudio>=2.4

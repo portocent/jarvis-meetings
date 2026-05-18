@@ -1,0 +1,17 @@
+# Dependencias del venv aislado para WhisperX (post-processing opcional).
+#
+# WhisperX 3.8.5 pinea torch~=2.8 y requires_python <3.14, incompatible con
+# el venv principal de Jarvis (que usa torch ≥2.10 y aprovecha pyannote 4.x
+# con la API DiarizeOutput). Por eso vive en su propio venv:
+#
+#     uv venv --python 3.13 .venv-whisperx
+#     uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt
+#
+# Y se invoca como SUBPROCESO desde Jarvis cuando el usuario pasa
+# `--diarize whisperx` (o se corre directamente con tools/spike_whisperx.py).
+
+whisperx>=3.8,<4
+
+# pyannote es dep transitiva de whisperx pero la fijamos a la misma banda
+# que Jarvis para que ambos venvs usen los mismos modelos del cache HF.
+pyannote.audio>=3.3,<5

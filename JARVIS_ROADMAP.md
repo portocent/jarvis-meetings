@@ -761,6 +761,45 @@ local. Objetivo: 30-40% de queries resueltas 100% local; el resto con
 - [ ] Toggle en config: `[pipeline] cascade = "off" | "rerank_only"
       | "full"` para activar gradualmente
 
+### 7.5 Backend WhisperX para diarización word-level — **✅ implementado 2026-05-17**
+
+Re-pass opcional al cierre con [WhisperX](https://github.com/m-bain/whisperX)
+(faster-whisper + wav2vec2 alignment + diarización integrada). Mejora la
+atribución de speakers en overlap / turn-taking rápido al asignar speaker
+a nivel de PALABRA en lugar de segmento entero. Aislado en `.venv-whisperx/`
+porque pinea `torch~=2.8` y `requires_python<3.14`, incompatible con el venv
+principal de Jarvis.
+
+Activación spike comparativo (2026-05-17, audio de podcast con 3 speakers,
+turn-taking limpio sin overlap real):
+
+| Pipeline | Speakers | Turnos | Coincidencia attribution | Wall-time |
+|---|---|---|---|---|
+| pyannote (default) | 3 | 76 | baseline | live (0 s extra) |
+| WhisperX (re-pass) | 3 | 73 | 100% en transiciones | +192.7 s (1.68× realtime CPU) |
+
+WhisperX ganó en agrupación de segments (menos fragmentación) y menos
+repeticiones espurias de Whisper. La mejora en overlap no se pudo validar
+con ese audio; queda pendiente segundo spike con audio de retrospectiva /
+debate.
+
+- [x] Spike `tools/spike_whisperx.py` que procesa WAV y emite `.whisperx.md`
+      con turnos por speaker
+- [x] Setup de venv aislado con `uv venv --python 3.13 .venv-whisperx`
+- [x] Backend `whisperx` en `make_diarizer` que invoca subprocess y
+      reemplaza segmentos `others` con los enriquecidos word-level
+- [x] Re-segmentación por cambio de speaker dentro de un mismo turno de
+      Whisper (caso `"yeah no that is right"` → 2 turnos separados)
+- [x] CLI `--diarize whisperx`, config `[diarize.whisperx]` con override
+      de modelo, device, diar_model
+- [x] Fallback no-fatal: si el subprocess falla, transcripción live se preserva
+- [ ] Segundo spike con audio que SÍ tenga overlap real (retrospectiva,
+      backchannels, interrupciones), para cuantificar el beneficio de
+      word-level vs segment-level attribution
+- [ ] Bench en GPU NVIDIA: con cuda el re-pass debería bajar de minutos a
+      segundos, lo que lo convertiría en default candidato en lugar de
+      opt-in
+
 ### 7.4 Backend MLX-Whisper para Apple Silicon (GPU del Mac)
 
 Hoy faster-whisper / CTranslate2 NO soporta MPS, así que en Mac la

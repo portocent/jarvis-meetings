@@ -279,3 +279,67 @@ proper_nouns = [
 # casi escalado lineal en pyannote (mucho de su trabajo es batched conv1d).
 # Default: 0  (auto)
 # cpu_threads = 0
+
+[diarize.whisperx]
+# Backend opcional `whisperx`. Re-procesa el WAV de `others` al cierre con
+# WhisperX (faster-whisper + wav2vec2 alignment + diarización pyannote
+# integrada) para obtener atribución de speakers a NIVEL DE PALABRA.
+# Útil principalmente cuando hay overlap / interrupciones / backchannels.
+#
+# REQUIERE venv aislado (incompatible con el venv principal):
+#   uv venv --python 3.13 .venv-whisperx
+#   uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt
+#
+# Activá con `--diarize whisperx` por CLI o `backend = "whisperx"` arriba.
+# El re-pass añade ~1.5-2× la duración del audio en CPU (en GPU es casi
+# instantáneo). La transcripción live de Jarvis se preserva durante la
+# grabación; WhisperX la reemplaza solo al cierre.
+
+# Path al python del venv aislado. Relativo al repo o absoluto.
+# Override via env: JARVIS_WHISPERX_PYTHON=/path/to/python
+# Default: ".venv-whisperx/bin/python"
+# python_bin = ".venv-whisperx/bin/python"
+
+# Path al script runner.
+# Default: "tools/run_whisperx.py"
+# runner_script = "tools/run_whisperx.py"
+
+# Modelo de Whisper para el re-pass. "auto" hereda whisper.model_size.
+# Si querés usar `large-v3` en vivo pero algo más liviano en el re-pass
+# (porque el alignment + diar ya consumen tiempo), poné aquí "medium".
+# Default: "auto"
+# model = "auto"
+
+# Device del re-pass. "auto" → cuda si está disponible, si no cpu.
+# WhisperX (faster-whisper) NO soporta mps; en Mac cae siempre a cpu.
+# Default: "auto"
+# device = "auto"
+
+# compute_type para CTranslate2 dentro de WhisperX.
+# Default: "auto" (float16 en cuda, int8 en cpu)
+# compute_type = "auto"
+
+# Batch size de la inferencia batched de WhisperX (acelera mucho en GPU).
+# Default 16 (oficial de WhisperX) funciona bien en GPUs de 10+ GB libres
+# (RTX 3060/4070/4080) gracias a que Jarvis descarga el modelo live antes
+# del subprocess. En GPUs chicas (<6 GB) bajalo a 4-8. El runner hace
+# retry-on-OOM automático bajando a batch//2 (16→8→4→2) si CUDA OOM.
+# Default: 16
+# batch_size = 16
+
+# Override del pipeline de diarización dentro de WhisperX. None = el default
+# de WhisperX (actualmente `pyannote/speaker-diarization-community-1`).
+# Setealo a "pyannote/speaker-diarization-3.1" si querés alinear con el
+# pipeline del backend pyannote standalone (más rápido, calidad similar).
+# Default: None
+# diar_model = "pyannote/speaker-diarization-3.1"
+
+# Variable de entorno desde la que WhisperX lee el HF token.
+# Default: "HF_TOKEN" (misma que pyannote)
+# hf_token_env = "HF_TOKEN"
+
+# Timeout del subprocess en segundos. Audios muy largos (>2h) podrían
+# necesitar subirlo. Si se excede, Jarvis NO aborta la sesión: loguea y
+# preserva los outputs del pipeline live.
+# Default: 1800  (30 min)
+# timeout_s = 1800

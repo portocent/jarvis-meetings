@@ -37,6 +37,56 @@ def _normalize_text(text: str) -> str:
     return _COLLAPSE_RX.sub(" ", cleaned).strip()
 
 
+def _proc_vram_mb() -> float:
+    """Devuelve VRAM usada por ESTE proceso en MB (suma de todas las GPUs).
+
+    Usa pynvml (vía nvidia-ml-py3) si está, sino cae a `nvidia-smi`. Si nada
+    está disponible devuelve 0.0 sin lanzar excepción.
+
+    Es necesario porque faster-whisper usa CTranslate2 y NO torch, así que
+    `torch.cuda.memory_allocated()` reporta 0 aunque el modelo ocupe varios GB.
+    `nvidia-smi --query-compute-apps` sí ve la VRAM real del proceso.
+    """
+    import os
+
+    pid = os.getpid()
+    try:
+        import pynvml  # type: ignore
+
+        pynvml.nvmlInit()
+        total_bytes = 0
+        for i in range(pynvml.nvmlDeviceGetCount()):
+            handle = pynvml.nvmlDeviceGetHandleByIndex(i)
+            for proc in pynvml.nvmlDeviceGetComputeRunningProcesses(handle):
+                if proc.pid == pid:
+                    total_bytes += proc.usedGpuMemory or 0
+        pynvml.nvmlShutdown()
+        return total_bytes / (1024 * 1024)
+    except Exception:
+        pass
+
+    # Fallback: nvidia-smi.
+    try:
+        import subprocess
+
+        out = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,used_memory",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+        total_mb = 0.0
+        for line in out.stdout.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) == pid:
+                try:
+                    total_mb += float(parts[1])
+                except ValueError:
+                    pass
+        return total_mb
+    except Exception:
+        return 0.0
+
+
 @dataclass
 class TranscribedSegment:
     speaker: str            # rol respecto al usuario: "you" | "others"
@@ -99,6 +149,42 @@ class Transcriber:
     def shutdown(self, timeout: float = 60.0) -> None:
         self.queue.put(None)
         self.worker.join(timeout=timeout)
+
+    def unload(self) -> dict:
+        """Libera el modelo y VRAM/RAM asociadas.
+
+        Llamarlo después de `shutdown()` y antes de la diarización (especialmente
+        si esta usa CUDA, como WhisperX) para evitar que dos modelos peleen por
+        la misma VRAM.
+
+        faster-whisper usa CTranslate2 (no torch directamente), así que para medir
+        VRAM real del proceso usamos `pynvml` o `nvidia-smi`. Si ninguno está
+        disponible, devuelve `freed_mb=0.0` pero el descargo sigue ocurriendo.
+
+        Returns:
+            Diccionario con estadísticas: `{"freed_mb": float, "device": str}`.
+        """
+        import gc
+
+        stats = {"freed_mb": 0.0, "device": self.device or "unknown"}
+        before_mb = _proc_vram_mb() if self.device == "cuda" else 0.0
+
+        self.model = None
+        gc.collect()
+
+        if self.device == "cuda":
+            try:
+                import torch  # type: ignore
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                    torch.cuda.synchronize()
+            except Exception:
+                pass
+            after_mb = _proc_vram_mb()
+            if before_mb > 0 and after_mb >= 0:
+                stats["freed_mb"] = max(0.0, before_mb - after_mb)
+        return stats
 
     # ----- Interno -----
 

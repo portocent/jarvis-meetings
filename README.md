@@ -506,6 +506,96 @@ Cosa importante si planeás correr esto en MacBook:
 > (`pip install 'pyannote.audio>=3.3,<5'`). El primer `--diarize pyannote`
 > descarga ~500 MB de modelos a `~/.cache/huggingface/`.
 
+## Diarización avanzada con WhisperX (`--diarize whisperx`)
+
+Backend opcional que **re-procesa** el WAV maestro de `others` al cierre de la sesión usando [WhisperX](https://github.com/m-bain/whisperX). A diferencia del pipeline default (faster-whisper + pyannote por máximo overlap), WhisperX:
+
+- Hace **forced alignment word-level** con wav2vec2 (timestamps a sub-100 ms por palabra).
+- Asigna speaker a cada **palabra individual**, no al segmento entero. Eso evita el "winner takes all" del backend pyannote estándar en casos de overlap o turn-taking rápido.
+- Produce transcripciones con **menos repeticiones espurias** que Whisper (porque usa VAD pre-processing antes del batched inference).
+
+Caso de ejemplo donde se nota la diferencia:
+
+- **Pipeline pyannote (default)**: Whisper produce un segmento `[10s-15s] "yeah no that's right exactly"` y pyannote ve `[10s-12s]=SPEAKER_00`, `[12s-15s]=SPEAKER_01`. Por mayoría temporal todo se atribuye a SPEAKER_01: `SPEAKER_01: "yeah no that's right exactly"`. El "yeah no" de SPEAKER_00 se pierde.
+- **WhisperX**: el mismo audio queda como dos turnos separados: `SPEAKER_00: "yeah no"` + `SPEAKER_01: "that's right exactly"`.
+
+### Trade-offs
+
+| | Default (pyannote) | WhisperX |
+|---|---|---|
+| Costo al cierre (CPU) | ~10-30 s | **+~1.5-2× duración del audio** (sesión 10 min → +20 min en CPU) |
+| Costo al cierre (GPU) | ~2 s | ~30 s |
+| Soporte Mac (MPS) | Sí, opt-in | No (cae a CPU) |
+| Mejora overlap | Limitada | Sustancial |
+| Calidad transcripción | Buena | Marginalmente mejor (menos repeticiones, agrupación más natural) |
+| Deps | `pyannote.audio` | venv aparte (incompatible con Jarvis core) |
+| Live feedback | Idéntico | Idéntico (la sustitución es solo al cierre) |
+
+### Setup (una vez)
+
+Requiere [`uv`](https://github.com/astral-sh/uv) (gestor de Python/venvs). Si no lo tenés:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Después, desde la raíz del repo:
+
+```bash
+# Crear el venv aislado de WhisperX.
+uv venv --python 3.13 .venv-whisperx
+
+# Instalar WhisperX dentro de ese venv.
+uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt
+```
+
+El primer `--diarize whisperx` además descarga el modelo de alineación wav2vec2 (~400 MB para inglés, modelos distintos por idioma) a `~/.cache/torch/`.
+
+> **¿Por qué un venv aparte?** WhisperX 3.x pinea `torch~=2.8` y `requires_python<3.14`, incompatible con las deps del venv principal (torch ≥2.10 + Python 3.13/3.14 + pyannote 4.x con su nueva API). Aislarlo evita conflictos y permite que cada subsistema evolucione a su ritmo.
+
+### Uso
+
+```bash
+# Reemplaza al pipeline pyannote default. Mismos flags de hints.
+python jarvis_dual.py --diarize whisperx --max-speakers 3
+
+# Combinable con CPU-only.
+python jarvis_dual.py --cpu --diarize whisperx --max-speakers 3 --no-mic
+```
+
+Al cerrar la sesión vas a ver:
+
+```
+🗣️  Diarizando con backend 'whisperx'...
+🔁 WhisperX: ejecutando re-pass (large-v3, cpu, int8) sobre session_*.others.wav ...
+[whisperx-runner] audio=session_*.others.wav  model=large-v3  device=cpu
+[whisperx-runner] audio_duration=324.6s
+[whisperx-runner] transcribed in 73.0s (28 raw segs)
+[whisperx-runner] aligned in 11.5s (878 words)
+[whisperx-runner] diarized in 108.2s
+[whisperx-runner] DONE total=192.7s
+✓ WhisperX: 324.6s audio en 192.7s (whisper=73.0s align=11.5s diarize=108.2s).
+```
+
+Si el subprocess falla (venv no creado, HF_TOKEN no exportado, OOM, etc.), Jarvis **NO aborta la sesión**: loguea un warning y preserva los outputs del pipeline live. El backend whisperx es siempre una **mejora opcional al cierre**, nunca un punto crítico.
+
+### Configuración fina
+
+Bloque `[diarize.whisperx]` en el TOML. Lo más útil:
+
+```toml
+[diarize.whisperx]
+# Si tu CPU está justo, usá modelo más liviano solo para el re-pass.
+model = "medium"
+
+# Para alinear con el modelo de diarización del backend pyannote estándar
+# (más rápido que el default community-1).
+diar_model = "pyannote/speaker-diarization-3.1"
+
+# Si tenés GPU NVIDIA, esto baja el re-pass de minutos a segundos.
+device = "cuda"
+```
+
 ## Configuración
 
 Jarvis lee opcionalmente `~/.config/jarvis/config.toml` (en Linux/macOS;

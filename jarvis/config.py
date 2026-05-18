@@ -298,3 +298,51 @@ def resolve_cpu_threads(cfg: WhisperConfig) -> int:
     if cfg.cpu_threads and cfg.cpu_threads > 0:
         return cfg.cpu_threads
     return os.cpu_count() or 1
+
+
+def detect_gpu_info() -> tuple[str | None, int | None]:
+    """Devuelve `(gpu_name, vram_mb)` para la primera GPU NVIDIA, o (None, None).
+
+    Usa `pynvml` (vía nvidia-ml-py instalado en base.lock) si está disponible.
+    Cae a `nvidia-smi` por subprocess si no. Nunca lanza excepción: si nada
+    detecta una GPU, devuelve (None, None).
+
+    Llamar SOLO después de `setup_cuda_libs()` (las libs CUDA deben estar
+    en LD_LIBRARY_PATH para que pynvml funcione).
+    """
+    try:
+        import pynvml  # type: ignore
+
+        pynvml.nvmlInit()
+        if pynvml.nvmlDeviceGetCount() > 0:
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            name_raw = pynvml.nvmlDeviceGetName(handle)
+            name = name_raw.decode() if isinstance(name_raw, bytes) else name_raw
+            mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            vram_mb = int(mem.total / (1024 * 1024))
+            pynvml.nvmlShutdown()
+            return name, vram_mb
+        pynvml.nvmlShutdown()
+    except Exception:
+        pass
+
+    try:
+        import subprocess
+
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3, check=False,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            first = r.stdout.strip().splitlines()[0]
+            parts = [p.strip() for p in first.split(",")]
+            if len(parts) >= 2:
+                try:
+                    return parts[0], int(parts[1])
+                except ValueError:
+                    return parts[0], None
+    except Exception:
+        pass
+
+    return None, None

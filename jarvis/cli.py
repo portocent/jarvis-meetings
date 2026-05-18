@@ -20,7 +20,13 @@ import time
 from pathlib import Path
 from threading import Thread
 
-from .config import Config, resolve_device, setup_cuda_libs
+from .config import (
+    Config,
+    detect_gpu_info,
+    resolve_cpu_threads,
+    resolve_device,
+    setup_cuda_libs,
+)
 from .configfile import (
     apply_config_data,
     default_config_path,
@@ -371,6 +377,33 @@ def _print_sources(
         print("🔊 System:  (deshabilitado: --no-system)")
 
 
+def _print_device_banner(cfg: Config) -> None:
+    """Imprime una línea informativa con el device efectivo y por qué se eligió.
+
+    Llamar DESPUÉS de `setup_cuda_libs()` para que la detección de GPU pueda
+    encontrar las libs CUDA. La razón ayuda al usuario a entender cuando
+    "auto" cayó a CPU (sin GPU) vs cuando él forzó algo.
+    """
+    device, ctype = resolve_device(cfg.whisper)
+    requested = cfg.whisper.device  # "auto" | "cuda" | "cpu"
+
+    if device == "cuda":
+        gpu_name, vram_mb = detect_gpu_info()
+        gpu_desc = gpu_name or "GPU NVIDIA"
+        vram_desc = f", {vram_mb // 1024} GB" if vram_mb else ""
+        reason = "auto-detectada" if requested == "auto" else "forzada por --device cuda"
+        print(f"⚙️  Device:  cuda · {gpu_desc}{vram_desc} · compute={ctype} ({reason})")
+    else:
+        threads = resolve_cpu_threads(cfg.whisper)
+        if requested == "auto":
+            reason = "sin GPU NVIDIA disponible"
+        elif requested == "cpu":
+            reason = "forzado por --cpu / --device cpu"
+        else:
+            reason = f"resolución de '{requested}'"
+        print(f"⚙️  Device:  cpu · {threads} threads · compute={ctype} ({reason})")
+
+
 def _pick_from(label: str, options: list[str], default: str) -> str | None:
     """Picker numerado para un dispositivo. Retorna el nombre seleccionado o None
     si el usuario eligió el default."""
@@ -549,6 +582,7 @@ def main() -> None:
         enable_mic=not args.no_mic,
         enable_system=not args.no_system,
     )
+    _print_device_banner(cfg)
 
     cfg.paths.ensure()
     session_id = datetime.datetime.now().strftime("session_%Y%m%d_%H%M%S")

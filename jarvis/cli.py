@@ -127,7 +127,7 @@ def parse_args() -> argparse.Namespace:
         "'pyannote' requiere `pip install pyannote.audio` + HF token. "
         "'whisperx' es un re-pass al cierre con word-level alignment + "
         "diarización integrada (mejor para overlap, ~1.5-2× duración audio "
-        "en CPU; requiere `.venv-whisperx/` aparte, ver README).",
+        "en CPU; se instala con el mismo `./scripts/setup.sh`).",
     )
     p.add_argument(
         "--num-speakers", type=int, default=None,

@@ -1,0 +1,84 @@
+# Dockerfile.test-gpu — valida reproducibilidad en Linux CON GPU NVIDIA.
+#
+# Requiere NVIDIA Container Toolkit instalado en el host:
+#   Arch: sudo pacman -S nvidia-container-toolkit
+#   Debian/Ubuntu: ver https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/
+#
+# Build:
+#     docker build -f docker/Dockerfile.test-gpu -t jarvis-test:gpu .
+#
+# Run (necesita --gpus all para exponer la GPU al container):
+#     docker run --rm -it --gpus all \
+#         -v "$PWD":/workspace \
+#         -e HF_TOKEN="$HF_TOKEN" \
+#         jarvis-test:gpu
+#
+# Lo que valida:
+#   1. setup.sh detecta nvidia-smi disponible.
+#   2. .venv termina con libcublas.so.12 accesible vía torch >=2.7,<2.9
+#      (CUDA 12 nativo bundled, sin duplicación CU13).
+#   3. doctor.py reporta GPU correctamente y modelos accesibles si HF_TOKEN OK.
+#   4. Smoke test: cargar large-v3 en CUDA y transcribir 5s sintéticos sin OOM.
+
+# Imagen base con runtime CUDA 12 (matchea las libs que pyannote/faster-whisper esperan).
+# nvidia/cuda:12.6.x-base trae solo el runtime mínimo; las libs CUDA reales
+# las trae torch via pip (CUDA 12 nativo gracias al pin torch<2.12).
+FROM nvidia/cuda:12.6.3-base-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/opt/uv/python \
+    PATH="/root/.local/bin:$PATH" \
+    # Necesario para que nvidia-smi corra dentro del container.
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        ffmpeg \
+        pulseaudio-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+
+WORKDIR /workspace
+
+CMD ["/bin/bash", "-c", "\
+    echo '═══════════════════════════════════════════════════════' && \
+    echo '  Test reproducibilidad Jarvis — Linux CON GPU NVIDIA  ' && \
+    echo '═══════════════════════════════════════════════════════' && \
+    echo && \
+    echo '▶ nvidia-smi (debería ver la GPU del host):' && \
+    nvidia-smi --query-gpu=name,memory.total --format=csv,noheader && \
+    echo && \
+    if [ ! -f requirements/base.lock ]; then \
+        echo '✗ Falta requirements/base.lock. Generalo primero en tu host:' && \
+        echo '    uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock' && \
+        exit 1; \
+    fi && \
+    echo '▶ Ejecutando ./scripts/setup.sh' && \
+    ./scripts/setup.sh && \
+    echo && \
+    echo '▶ Ejecutando tools/doctor.py --no-color' && \
+    .venv/bin/python tools/doctor.py --no-color || true && \
+    echo && \
+    echo '▶ Smoke test: cargar large-v3 en CUDA y transcribir 5s sintéticos' && \
+    .venv/bin/python -c \"\
+import time, numpy as np, sys; \
+from jarvis.config import setup_cuda_libs; \
+setup_cuda_libs(); \
+from faster_whisper import WhisperModel; \
+t0=time.monotonic(); \
+m = WhisperModel('large-v3', device='cuda', compute_type='float16'); \
+print(f'  ✓ Modelo cargado en CUDA ({time.monotonic()-t0:.1f}s)'); \
+audio = np.zeros(16000*5, dtype=np.float32); \
+t1=time.monotonic(); \
+segs, _info = m.transcribe(audio, beam_size=1); \
+list(segs); \
+print(f'  ✓ Transcribió 5s de silencio sin OOM ({time.monotonic()-t1:.1f}s)'); \
+print('  → CUDA pipeline OK'); \
+\" \
+"]

@@ -1,0 +1,69 @@
+# Dockerfile.test-cpu — valida reproducibilidad de Jarvis en Linux SIN GPU.
+#
+# Simula: "colega con laptop Linux sin GPU NVIDIA clona el repo y corre setup".
+# Cubre el escenario más común (cualquier laptop/desktop sin GPU dedicada).
+#
+# Build:
+#     docker build -f docker/Dockerfile.test-cpu -t jarvis-test:cpu .
+#
+# Run (desde la raíz del repo):
+#     docker run --rm -it \
+#         -v "$PWD":/workspace \
+#         -e HF_TOKEN="$HF_TOKEN" \
+#         jarvis-test:cpu
+#
+# Lo que valida:
+#   1. setup.sh detecta correctamente "linux sin GPU" y skipea cuda.lock.
+#   2. uv pip sync funciona desde el base.lock commiteado.
+#   3. .venv queda funcional (WhisperX unificado adentro desde 2026-05-17).
+#   4. tools/doctor.py pasa todos los checks aplicables (los de GPU saldrán "skip").
+#
+# Lo que NO valida (intencional):
+#   - Audio capture en vivo (containers no tienen pulseaudio típicamente).
+#   - GPU inference (es el path "CPU only" por diseño).
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_INSTALL_DIR=/opt/uv/python \
+    PATH="/root/.local/bin:$PATH"
+
+# Mínimo del sistema: lo mismo que un Linux limpio debería tener
+# (uv + ffmpeg + audio backend stub + git para clonar si fuera el caso).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        git \
+        ffmpeg \
+        pulseaudio-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Instalación de uv (gestor canónico, mismo método que el README sugiere).
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+
+WORKDIR /workspace
+
+# Por defecto: bootstrap + doctor con output legible. Si querés interactivo,
+# `docker run -it ... bash`.
+CMD ["/bin/bash", "-c", "\
+    echo '═══════════════════════════════════════════════════════' && \
+    echo '  Test reproducibilidad Jarvis — Linux SIN GPU         ' && \
+    echo '═══════════════════════════════════════════════════════' && \
+    echo && \
+    echo '▶ uname / cpu / memory:' && \
+    uname -srm && \
+    nproc && \
+    echo && \
+    if [ ! -f requirements/base.lock ]; then \
+        echo '✗ Falta requirements/base.lock — generalo primero en tu host:' && \
+        echo '    uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock' && \
+        exit 1; \
+    fi && \
+    echo '▶ Ejecutando ./scripts/setup.sh' && \
+    ./scripts/setup.sh && \
+    echo && \
+    echo '▶ Ejecutando tools/doctor.py --no-color' && \
+    .venv/bin/python tools/doctor.py --no-color || true \
+"]

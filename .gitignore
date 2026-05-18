@@ -70,3 +70,7 @@ models/
 *.pid
 .coverage
 htmlcov/
+
+# --- Docker reproducibility test ---
+# config.toml.proposed: snapshot generado para diffear contra ~/.config/jarvis/config.toml
+config.toml.proposed

@@ -124,16 +124,20 @@ class PyannoteConfig:
 
 @dataclass
 class WhisperXConfig:
-    """Configuración del backend `whisperx` (subprocess en venv aislado).
+    """Configuración del backend `whisperx` (subprocess al mismo venv).
 
-    WhisperX (faster-whisper + wav2vec2 alignment + pyannote) tiene deps
-    incompatibles con el venv principal de Jarvis (pinea torch~=2.8 y
-    requires_python<3.14). Por eso vive en `.venv-whisperx/` y se invoca
-    como subprocess al cerrar la sesión.
+    WhisperX (faster-whisper + wav2vec2 alignment + pyannote) vive en el
+    mismo venv principal de Jarvis desde el 2026-05-17 (antes había
+    `.venv-whisperx/` aparte por incompatibilidad de torch).
+
+    Sigue ejecutándose como subprocess para aislar el modelo pesado durante
+    el re-pass: Jarvis libera VRAM con `transcriber.unload()` ANTES de
+    invocarlo. Esto evita OOM en GPUs medianas.
     """
-    # Path al python del venv aislado. Relativo al cwd de Jarvis o absoluto.
-    # Override por env: JARVIS_WHISPERX_PYTHON.
-    python_bin: str = ".venv-whisperx/bin/python"
+    # Path al python a usar para el subprocess. Vacío (default) = mismo
+    # intérprete que corre Jarvis (sys.executable). Override útil si tenés
+    # un venv aislado opcional (legado). Override por env: JARVIS_WHISPERX_PYTHON.
+    python_bin: str = ""
     # Path al script runner (relativo al repo o absoluto).
     runner_script: str = "tools/run_whisperx.py"
     # Modelo de Whisper a usar dentro de WhisperX. Si "auto" (default),

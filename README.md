@@ -52,17 +52,98 @@ assistant/
 └── README.md
 ```
 
-## Requisitos
+## Quick Start
 
-- Python ≥ 3.10 (probado en 3.14)
-- `ffmpeg` en `PATH`
-- `faster-whisper` + `numpy`
-- Linux: PipeWire o PulseAudio (`pactl`)
-- macOS: [BlackHole](https://github.com/ExistentialAudio/BlackHole) o similar
-  para capturar el audio del sistema
-- Windows: dispositivo de captura con loopback (Stereo Mix, etc.)
-- GPU NVIDIA (opcional): autodetecta CUDA y usa `float16`; si no hay GPU,
-  cae a CPU `int8`.
+```bash
+# 1. Instalar uv (gestor de Python/venvs).
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# 2. Clonar el repo.
+git clone <repo-url> && cd assistant
+
+# 3. Bootstrap automático (detecta OS + GPU; idempotente).
+./scripts/setup.sh
+
+# 4. Exportar token de Hugging Face para la diarización.
+export HF_TOKEN=hf_xxx   # generar en https://hf.co/settings/tokens
+
+# 5. Validar que todo esté OK (debería decir "Todo verde").
+.venv/bin/python tools/doctor.py
+
+# 6. Correr.
+.venv/bin/python jarvis_dual.py --diarize whisperx
+```
+
+### Antes de correr la primera diarización
+
+Hay que aceptar los términos de uso (gratis, 1 click cada uno) de los modelos
+de `pyannote.audio` en Hugging Face. **El doctor te dice cuáles faltan**, pero
+la lista completa es:
+
+- https://hf.co/pyannote/segmentation-3.0
+- https://hf.co/pyannote/speaker-diarization-3.1
+- https://hf.co/pyannote/speaker-diarization-community-1
+
+## Compatibilidad
+
+| OS | Arquitectura | GPU | Estado | Notas |
+|---|---|---|---|---|
+| Linux | x86_64 | NVIDIA 8 GB+ | ✅ Probado | Setup óptimo. RTX 4070: WhisperX re-pass en ~5-6 s para 1 min de audio. |
+| Linux | x86_64 | Sin GPU | ✅ Compatible | CPU-only con `medium`: live a ~3× tiempo real. `setup.sh` skipea CUDA libs. |
+| macOS | Apple Silicon (M1-M4) | Integrada (MPS) | ⚠️ CPU-only | `faster-whisper` no soporta MPS; CT2 corre kernels ARM/NEON. Captura de audio del sistema requiere [BlackHole](https://github.com/ExistentialAudio/BlackHole). |
+| macOS | Intel | — | ⚠️ Sin probar | Debería funcionar con BlackHole; sin validación end-to-end. |
+| Linux | ARM | — | ⚠️ Sin probar | Compatible en teoría; sin validación. |
+| Windows | * | * | ❌ No soportado | Usar [WSL2](https://docs.microsoft.com/windows/wsl/) con setup Linux. |
+
+## Requisitos del sistema (manual, antes de `setup.sh`)
+
+`setup.sh` instala todas las deps de Python automáticamente, pero hay algunos
+binarios del sistema que dependen del package manager de tu OS:
+
+- **`ffmpeg`** en `PATH` (audio capture + resampling).
+  - Linux Arch: `sudo pacman -S ffmpeg`
+  - Linux Debian/Ubuntu: `sudo apt install ffmpeg`
+  - macOS: `brew install ffmpeg`
+- **Audio backend** para captura del sistema:
+  - Linux: PipeWire o PulseAudio (`pactl`) — viene en todos los desktops modernos.
+  - macOS: [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) (`brew install blackhole-2ch`) o Loopback.
+- **`uv`** ≥ 0.4 para crear los venvs (paso 1 de Quick Start).
+
+Si algo falta, `tools/doctor.py` te lo va a decir con la línea de comando exacta para fixearlo.
+
+## Validar reproducibilidad antes de compartir (opcional)
+
+Si vas a pasarle el repo a otra persona o subirlo, conviene validar que el
+setup funcione en una máquina virgen. El proyecto incluye un orquestador
+Docker que simula exactamente eso:
+
+```bash
+# Pre-requisito: lockfile generado (una sola vez).
+# WhisperX vive dentro del mismo venv que Jarvis, así que un solo lock alcanza.
+uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock
+# cuda.lock es OPCIONAL (override de cublas/cudnn a versiones >12.9). Default: skip.
+# uv pip compile --python-version 3.13 requirements/cuda.in -o requirements/cuda.lock
+
+# Test "Linux sin GPU" (Ubuntu 24.04 limpia).
+./docker/test-reproducibility.sh cpu
+
+# Test "Linux + NVIDIA" (requiere nvidia-container-toolkit en host).
+./docker/test-reproducibility.sh gpu
+
+# Ambos.
+./docker/test-reproducibility.sh both
+```
+
+El script copia el repo a `/tmp/jarvis-reproducibility-test` excluyendo
+`.venv*` y `__pycache__/`, buildea la imagen, monta la copia y corre
+`setup.sh` + `doctor.py` adentro. Si pasa, podés compartir con confianza.
+
+Limitaciones del test Docker:
+- No valida audio capture en vivo (containers no exponen PulseAudio).
+- No valida macOS (Docker no provee imágenes Darwin). Para Mac, el colega
+  corre `./scripts/setup.sh` nativo y `python tools/doctor.py`.
+
+Ver `docker/Dockerfile.test-cpu` y `Dockerfile.test-gpu` para detalles.
 
 ## Uso rápido
 
@@ -528,30 +609,27 @@ Caso de ejemplo donde se nota la diferencia:
 | Soporte Mac (MPS) | Sí, opt-in | No (cae a CPU) |
 | Mejora overlap | Limitada | Sustancial |
 | Calidad transcripción | Buena | Marginalmente mejor (menos repeticiones, agrupación más natural) |
-| Deps | `pyannote.audio` | venv aparte (incompatible con Jarvis core) |
+| Deps | `pyannote.audio` | `whisperx + transformers + torchvision` (todo en el mismo venv) |
 | Live feedback | Idéntico | Idéntico (la sustitución es solo al cierre) |
 
 ### Setup (una vez)
 
-Requiere [`uv`](https://github.com/astral-sh/uv) (gestor de Python/venvs). Si no lo tenés:
+WhisperX se instala automáticamente con `./scripts/setup.sh` desde el 2026-05-17.
+Antes vivía en un venv aislado (`.venv-whisperx/`); ahora todo unifica en `.venv`
+gracias al pin `torch>=2.7,<2.9` que matchea el requirement de WhisperX 3.8.
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
+# Si ya corriste setup.sh, WhisperX ya está instalado. Verificá:
+.venv/bin/python -c "import whisperx; print(whisperx.__version__)"
 ```
 
-Después, desde la raíz del repo:
+El primer `--diarize whisperx` descarga el modelo de alineación wav2vec2
+(~400 MB para inglés, modelos distintos por idioma) a `~/.cache/torch/`.
 
-```bash
-# Crear el venv aislado de WhisperX.
-uv venv --python 3.13 .venv-whisperx
-
-# Instalar WhisperX dentro de ese venv.
-uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt
-```
-
-El primer `--diarize whisperx` además descarga el modelo de alineación wav2vec2 (~400 MB para inglés, modelos distintos por idioma) a `~/.cache/torch/`.
-
-> **¿Por qué un venv aparte?** WhisperX 3.x pinea `torch~=2.8` y `requires_python<3.14`, incompatible con las deps del venv principal (torch ≥2.10 + Python 3.13/3.14 + pyannote 4.x con su nueva API). Aislarlo evita conflictos y permite que cada subsistema evolucione a su ritmo.
+> **Histórico**: hasta 2026-05-17 WhisperX vivía en `.venv-whisperx/` aparte
+> porque pineaba `torch~=2.8` y Jarvis usaba `torch>=2.10`. Al re-pinear
+> Jarvis a torch 2.8 (compatible con CTranslate2/faster-whisper y unificable
+> con WhisperX), eliminamos el venv duplicado y ahorramos ~7 GB.
 
 ### Uso
 

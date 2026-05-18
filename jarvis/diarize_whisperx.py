@@ -15,10 +15,12 @@ en la lista que recibe `diarize()`. Los segmentos `speaker == "you"` (mic)
 quedan intactos.
 
 Diseño subprocess:
-    Jarvis (venv principal Python 3.13 + torch 2.12) NO puede importar
-    WhisperX directamente porque pinea torch~=2.8 y `requires_python<3.14`.
-    Por eso `.venv-whisperx/` vive aparte y este módulo invoca
-    `tools/run_whisperx.py` con un contrato JSON estable.
+    WhisperX ahora vive en el mismo venv que Jarvis (torch unificado en 2.8).
+    Lo seguimos ejecutando como subprocess para aislar el modelo pesado
+    durante el re-pass: Jarvis libera VRAM con `transcriber.unload()` ANTES
+    de invocarlo. Esto evita CUDA OOM en GPUs medianas (8-12 GB) al cargar
+    large-v3 + alignment + diar en simultáneo.
+    El contrato es un JSON estable vía `tools/run_whisperx.py`.
 
 Errores:
     - Si el subprocess falla, este backend **NO aborta la sesión**: loguea
@@ -30,7 +32,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,11 +86,9 @@ class WhisperXDiarizer(Diarizer):
         runner = self._resolve_runner_script()
         if python_bin is None or runner is None:
             print(
-                "⚠️  WhisperX: no se encontró el venv aislado o el script runner. "
-                "Crealo con:\n"
-                "    uv venv --python 3.13 .venv-whisperx\n"
-                "    uv pip install --python .venv-whisperx/bin/python -r "
-                "requirements-whisperx.txt\n"
+                "⚠️  WhisperX: no se encontró el intérprete Python o el script runner. "
+                "Reinstalá con:\n"
+                "    ./scripts/setup.sh --recreate\n"
                 "Skip WhisperX, transcripción live preservada.",
                 file=sys.stderr,
             )
@@ -210,23 +209,30 @@ class WhisperXDiarizer(Diarizer):
     # ----- Internals -----
 
     def _resolve_python_bin(self) -> Path | None:
+        """Resuelve el intérprete Python a usar para el subprocess.
+
+        Prioridad:
+            1. $JARVIS_WHISPERX_PYTHON (env override).
+            2. cfg.python_bin si está seteado (legacy: usuarios con
+               .venv-whisperx aislado).
+            3. sys.executable (default desde 2026-05-17: mismo venv que Jarvis).
+        """
         env_override = os.environ.get("JARVIS_WHISPERX_PYTHON")
-        candidates = []
         if env_override:
-            candidates.append(Path(env_override))
-        # Relativo al repo (cwd) y a este archivo (más robusto si se invoca
-        # con cwd distinto).
-        candidates.append(Path(self.cfg.python_bin))
-        repo_root = Path(__file__).resolve().parent.parent
-        candidates.append(repo_root / self.cfg.python_bin)
-        for c in candidates:
-            if c.exists() and os.access(c, os.X_OK):
-                return c
-        # Fallback: `python` en PATH si el usuario instaló whisperx global.
-        which = shutil.which("python3")
-        if which:
-            return Path(which)
-        return None
+            p = Path(env_override)
+            if p.exists() and os.access(p, os.X_OK):
+                return p
+        # Legacy: cfg.python_bin con path explícito (venv aislado opcional).
+        if self.cfg.python_bin:
+            candidates = [
+                Path(self.cfg.python_bin),
+                Path(__file__).resolve().parent.parent / self.cfg.python_bin,
+            ]
+            for c in candidates:
+                if c.exists() and os.access(c, os.X_OK):
+                    return c
+        # Default: mismo intérprete que corre Jarvis (venv unificado).
+        return Path(sys.executable)
 
     def _resolve_runner_script(self) -> Path | None:
         candidates = [
@@ -260,9 +266,9 @@ class WhisperXDiarizer(Diarizer):
             )
         if "no module" in low or "modulenotfound" in low:
             return (
-                "\n   → Causa probable: venv aislado incompleto.\n"
+                "\n   → Causa probable: venv incompleto (falta whisperx u otra dep).\n"
                 "     Reinstalá con:\n"
-                "       uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt"
+                "       ./scripts/setup.sh --recreate"
             )
         if "timeout" in low or "timed out" in low:
             return (

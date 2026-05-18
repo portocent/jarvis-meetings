@@ -1,12 +1,13 @@
 """Runner subprocess de WhisperX, llamado por Jarvis cuando `--diarize whisperx`.
 
-Este script vive en el venv aislado `.venv-whisperx/` (no en el venv principal
-de Jarvis) porque WhisperX 3.x pinea `torch~=2.8` y `requires_python<3.14`,
-incompatible con las versiones que necesitamos en Jarvis.
+Desde 2026-05-17 vive en el mismo venv que Jarvis (antes había uno aislado).
+Lo seguimos ejecutando como subprocess para aislar VRAM: Jarvis libera el
+modelo live con `transcriber.unload()` antes de invocarlo, evitando CUDA OOM
+en GPUs medianas (8-12 GB).
 
 Contract de invocación (Jarvis → este script):
 
-    .venv-whisperx/bin/python tools/run_whisperx.py \\
+    .venv/bin/python tools/run_whisperx.py \\
         --audio <path.wav> \\
         --output-json <path.json> \\
         --model large-v3 \\
@@ -15,9 +16,9 @@ Contract de invocación (Jarvis → este script):
         --max-speakers 3 \\
         --hf-token-env HF_TOKEN
 
-El output es un JSON con structure estable que Jarvis (el venv principal)
-sabe leer. Cualquier error fatal va a stderr con prefijo `[whisperx-runner]`
-y el script sale con exit code != 0.
+El output es un JSON con structure estable que Jarvis sabe leer. Cualquier
+error fatal va a stderr con prefijo `[whisperx-runner]` y el script sale
+con exit code != 0.
 
 JSON schema:
 {

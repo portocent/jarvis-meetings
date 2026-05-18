@@ -286,19 +286,18 @@ proper_nouns = [
 # integrada) para obtener atribución de speakers a NIVEL DE PALABRA.
 # Útil principalmente cuando hay overlap / interrupciones / backchannels.
 #
-# REQUIERE venv aislado (incompatible con el venv principal):
-#   uv venv --python 3.13 .venv-whisperx
-#   uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt
-#
-# Activá con `--diarize whisperx` por CLI o `backend = "whisperx"` arriba.
+# Desde 2026-05-17 WhisperX vive en el mismo .venv que Jarvis (antes había
+# un .venv-whisperx aparte). `./scripts/setup.sh` ya lo instala. Activá con
+# `--diarize whisperx` por CLI o `backend = "whisperx"` arriba.
 # El re-pass añade ~1.5-2× la duración del audio en CPU (en GPU es casi
 # instantáneo). La transcripción live de Jarvis se preserva durante la
 # grabación; WhisperX la reemplaza solo al cierre.
 
-# Path al python del venv aislado. Relativo al repo o absoluto.
+# Path al python a usar para el subprocess de WhisperX. Default vacío =
+# mismo intérprete que corre Jarvis (sys.executable). Solo setealo si
+# tenés un .venv-whisperx/ legacy o un venv alternativo.
 # Override via env: JARVIS_WHISPERX_PYTHON=/path/to/python
-# Default: ".venv-whisperx/bin/python"
-# python_bin = ".venv-whisperx/bin/python"
+# python_bin = ""
 
 # Path al script runner.
 # Default: "tools/run_whisperx.py"

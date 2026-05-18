@@ -2,11 +2,11 @@
 
 Objetivo: validar empíricamente si WhisperX mejora la atribución de speakers en
 overlap respecto al pipeline actual (faster-whisper segments + pyannote por
-máximo overlap). Esto vive en un VENV APARTE (`.venv-whisperx`) porque WhisperX
-pinea `torch~=2.8` y `requires_python<3.14`, incompatible con `.venv` principal.
+máximo overlap). Desde 2026-05-17 corre en el mismo `.venv` que Jarvis (antes
+había un `.venv-whisperx` aparte).
 
 Uso:
-    .venv-whisperx/bin/python tools/spike_whisperx.py \\
+    .venv/bin/python tools/spike_whisperx.py \\
         ~/Jarvis_Logs/sessions/session_20260517_181556.others.wav \\
         --model large-v3 --lang en --max-speakers 3
 

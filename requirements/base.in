@@ -1,0 +1,54 @@
+# Jarvis core dependencies (high-level inputs).
+#
+# Este archivo lista las deps de alto nivel. NO se instala directamente con
+# `uv pip install -r`. Para setup, usá los lockfiles generados con:
+#     uv pip compile requirements/base.in -o requirements/base.lock
+# Y luego sincronizá el venv con:
+#     uv pip sync --python .venv/bin/python requirements/base.lock
+#
+# O simplemente corré: ./scripts/setup.sh
+#
+# IMPORTANTE - PIN DE TORCH:
+# Pineamos torch >=2.7,<2.9 deliberadamente. Razón:
+#   - torch 2.9+ (incluído 2.10, 2.11) migró sus wheels default a CUDA 13
+#     (deps nvidia-* sin sufijo, ej. nvidia-cublas==13.x). CTranslate2 (motor
+#     de faster-whisper) busca libcublas.so.12 explícitamente y NO encuentra
+#     la lib si solo está CU13.
+#   - Con torch <2.9 las deps CUDA vienen bundled como CUDA 12 nativo
+#     (nvidia-cublas-cu12, etc.) → faster-whisper las encuentra solo.
+#   - Bonus: cuda.in se vuelve redundante (torch ya trae cublas/cudnn CU12).
+#   - Bonus 2: WhisperX 3.8+ TAMBIÉN requiere torch~=2.8, lo que nos permite
+#     unificar ambos en un solo venv (antes había .venv-whisperx aparte).
+# Revisar este pin cuando CTranslate2 publique release con soporte CUDA 13.
+#
+# VENV UNIFICADO (2026-05-17):
+# Hasta esta fecha teníamos `.venv-whisperx/` aparte por incompatibilidad
+# de versiones. Ahora todo entra en `.venv`: WhisperX 3.8.5 + faster-whisper
+# 1.2.1 + pyannote 4.0.4 conviven con torch 2.8 + Python 3.13.
+# Ganancia: ~7 GB de disco y un setup más simple (un solo lockfile).
+
+# --- Audio / numerics ---
+numpy>=2.0
+
+# --- Transcripción (Whisper vía CTranslate2) ---
+faster-whisper>=1.2,<2
+
+# --- Diarización ---
+# Pinneo a una banda 3.3-4.x porque la API cambió de Annotation a
+# DiarizeOutput entre versiones y el código en jarvis/diarize_pyannote.py
+# soporta ambos.
+pyannote.audio>=3.3,<5
+
+# --- PyTorch (ver IMPORTANTE arriba sobre el pin <2.9) ---
+torch>=2.7,<2.9
+torchaudio>=2.7,<2.9
+
+# --- Diarización avanzada con word-level alignment ---
+# WhisperX = faster-whisper + wav2vec2 alignment + pyannote integrado.
+# Antes vivía en .venv-whisperx aparte; ahora unificado acá (mismo torch 2.8).
+# Activar con CLI: jarvis_dual.py --diarize whisperx
+whisperx>=3.8,<4
+
+# --- GPU monitoring (opcional pero recomendado para unload() de Whisper) ---
+# Si no está, transcribe.py cae a `nvidia-smi` subprocess sin errores.
+nvidia-ml-py>=12

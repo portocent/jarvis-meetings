@@ -1,17 +1,9 @@
-# Dependencias opcionales para acelerar Whisper en GPU NVIDIA (Linux/Windows).
-# En Mac y en PCs sin GPU NVIDIA NO instales este archivo (no se usa).
+# ⚠️ DEPRECATED — usar nuevo layout.
 #
-# Tamaño aproximado del download: ~600 MB. Por eso queda separado.
+# Movido a `requirements/cuda.in` + `requirements/cuda.lock` (2026-05).
+# Para instalar Jarvis con CUDA, ejecutá:
 #
-# Uso:
-#     uv pip install -r requirements-cuda.txt
+#     ./scripts/setup.sh
 #
-# IMPORTANTE: estas libs son CUDA 12, requeridas explícitamente por
-# CTranslate2/faster-whisper. Aunque torch ≥2.12 instala su propio set
-# CUDA 13 (`nvidia-cublas` sin sufijo), no se pisan: conviven en el venv
-# y faster-whisper carga las CU12 vía LD_LIBRARY_PATH (resuelto por
-# jarvis.config.setup_cuda_libs). NO removerlas aunque torch ya tenga
-# las CU13.
-
-nvidia-cublas-cu12
-nvidia-cudnn-cu12
+# El script detecta automáticamente si tenés GPU NVIDIA e instala las libs
+# CUDA correspondientes. Para más info: ver `requirements/README.md`.

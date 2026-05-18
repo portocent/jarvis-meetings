@@ -1,0 +1,16 @@
+# DEPRECATED (2026-05-17): WhisperX se mergeó al venv principal.
+#
+# Histórico:
+#   Hasta esta fecha, WhisperX vivía en un venv aislado (.venv-whisperx/)
+#   porque pineaba torch~=2.8 mientras Jarvis usaba torch ~2.11. Con el fix
+#   de pineo torch >=2.7,<2.9 en base.in, las dos stacks convergieron y
+#   pudimos unificar. Ahorro: ~7 GB de disco y un setup más simple.
+#
+# Hoy:
+#   whisperx>=3.8,<4 está en requirements/base.in. Se instala con `.venv`
+#   normal. No se necesita venv aislado.
+#
+# Si ves este archivo en una rama vieja o un clone antiguo:
+#   - Borrá .venv-whisperx/ (si existe).
+#   - Regenerá base.lock con: ./scripts/setup.sh --recreate
+#   - Borrá este archivo y requirements/whisperx.lock.

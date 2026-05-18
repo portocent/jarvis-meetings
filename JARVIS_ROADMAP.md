@@ -766,9 +766,17 @@ local. Objetivo: 30-40% de queries resueltas 100% local; el resto con
 Re-pass opcional al cierre con [WhisperX](https://github.com/m-bain/whisperX)
 (faster-whisper + wav2vec2 alignment + diarización integrada). Mejora la
 atribución de speakers en overlap / turn-taking rápido al asignar speaker
-a nivel de PALABRA en lugar de segmento entero. Aislado en `.venv-whisperx/`
-porque pinea `torch~=2.8` y `requires_python<3.14`, incompatible con el venv
-principal de Jarvis.
+a nivel de PALABRA en lugar de segmento entero.
+
+**Histórico — venv unificado (2026-05-17 tarde)**: inicialmente WhisperX vivía
+en un `.venv-whisperx/` aparte porque pineaba `torch~=2.8` y requería
+`requires_python<3.14`, incompatible con torch ≥2.10 del venv principal.
+Al diagnosticar problemas de duplicación CUDA (CU12 vs CU13), re-pineamos
+Jarvis a `torch>=2.7,<2.9` (que sí trae CU12 nativo y es compatible con
+CTranslate2). Esto permitió MERGEAR WhisperX al mismo venv. Resultado:
+~7 GB de disco ahorrados, un solo lockfile, setup más simple. Se conserva
+el subprocess para aislar VRAM (Jarvis libera el modelo live antes del
+re-pass) pero ya NO requiere venv aparte.
 
 Activación spike comparativo (2026-05-17, audio de podcast con 3 speakers,
 turn-taking limpio sin overlap real):
@@ -786,6 +794,7 @@ debate.
 - [x] Spike `tools/spike_whisperx.py` que procesa WAV y emite `.whisperx.md`
       con turnos por speaker
 - [x] Setup de venv aislado con `uv venv --python 3.13 .venv-whisperx`
+      (deprecado más tarde: WhisperX ahora vive en `.venv` unificado)
 - [x] Backend `whisperx` en `make_diarizer` que invoca subprocess y
       reemplaza segmentos `others` con los enriquecidos word-level
 - [x] Re-segmentación por cambio de speaker dentro de un mismo turno de

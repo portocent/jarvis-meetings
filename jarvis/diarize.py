@@ -110,10 +110,11 @@ def make_diarizer(
       - "noop": no-op (default), no carga ningún modelo.
       - "pyannote": requiere `pyannote.audio` instalado + HF token.
       - "whisperx": pasada extra al cierre con WhisperX (alignment word-level +
-        diarización integrada). Vive en venv aislado (`.venv-whisperx/`) e
-        invocada por subprocess. Mejora la atribución de speakers en overlap
-        y produce transcripciones más coherentes (menos repeticiones de Whisper).
-        Tarda ~1.5-2× la duración del audio en CPU al cierre de la sesión.
+        diarización integrada). Vive en el mismo venv que Jarvis (unificado el
+        2026-05-17) e invocada por subprocess para aislar VRAM. Mejora la
+        atribución de speakers en overlap y produce transcripciones más
+        coherentes (menos repeticiones de Whisper). Tarda ~1.5-2× la duración
+        del audio en CPU al cierre de la sesión.
     """
     if backend in ("noop", "off", "none", "false"):
         return NoopDiarizer()

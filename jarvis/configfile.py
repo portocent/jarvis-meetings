@@ -372,12 +372,10 @@ proper_nouns = [
 [diarize.whisperx]
 # Backend opcional `whisperx`: re-procesa el WAV de others al cierre con
 # alignment word-level + diarización integrada. Mejor para overlap.
-# REQUIERE venv aislado:
-#   uv venv --python 3.13 .venv-whisperx
-#   uv pip install --python .venv-whisperx/bin/python -r requirements-whisperx.txt
+# Se instala con `./scripts/setup.sh` (mismo venv que Jarvis desde 2026-05-17).
 # Activá con --diarize whisperx o backend = "whisperx" arriba.
 
-# python_bin = ".venv-whisperx/bin/python"
+# python_bin = ""               # vacío = sys.executable (mismo venv)
 # model = "auto"               # "auto" hereda whisper.model_size
 # device = "auto"              # "auto" → cuda si hay GPU, si no cpu (mps no soportado)
 # diar_model = "pyannote/speaker-diarization-3.1"   # opcional, override del modelo

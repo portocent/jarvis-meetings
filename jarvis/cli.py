@@ -17,6 +17,7 @@ import platform
 import signal
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 from threading import Thread
 
@@ -167,6 +168,20 @@ def parse_args() -> argparse.Namespace:
             "Modo standalone: regenerá MD/TXT/SRT de una sesión existente "
             "aplicando el mapping de `<session>.speakers.toml` (si lo "
             "editaste). No re-transcribe ni re-diariza."
+        ),
+    )
+    p.add_argument(
+        "--reprocess-whisperx", metavar="SESSION_ID",
+        help=(
+            "Modo standalone: re-transcribe `<session>.mic.wav` + "
+            "`<session>.others.wav` con WhisperX (word-level alignment + "
+            "diarización integrada), los mergea por timestamp y regenera "
+            "todos los outputs (.md/.txt/.srt/.json/.metrics.json). "
+            "Útil si la sesión original corrió sin --diarize whisperx o "
+            "si la diarización falló y querés volver a intentarla con "
+            "más calidad sin perder los WAVs. "
+            "Usa hints --num-speakers/--min-speakers/--max-speakers para "
+            "guiar a pyannote sobre el `others.wav`."
         ),
     )
     p.add_argument(
@@ -529,6 +544,38 @@ def main() -> None:
             print(f"   • {kind}: {path}")
         sys.exit(0)
 
+    # --reprocess-whisperx: re-transcribe ambos WAVs desde cero y regenera
+    # todos los outputs. Aplica los mismos flags de hints de speakers que
+    # el flujo live (--max-speakers, --num-speakers, --min-speakers).
+    if args.reprocess_whisperx:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        # Aplicar args CLI ANTES de reprocess: --max-speakers / --cpu / etc.
+        # son relevantes para el reproceso.
+        _apply_args(cfg, args)
+        cuda_paths = setup_cuda_libs()
+        if cuda_paths:
+            print(f"🔧 CUDA libs añadidos a LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
+
+        from .reprocess import reprocess_session_with_whisperx
+
+        try:
+            reprocess_session_with_whisperx(
+                cfg=cfg,
+                session_id=args.reprocess_whisperx,
+                lang_override=args.lang,  # None si no se pasó --lang
+                printer=print,
+            )
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        sys.exit(0)
+
     # Prioridad: defaults < archivo TOML < flags CLI.
     config_path = Path(args.config).expanduser() if args.config else None
     try:
@@ -794,6 +841,16 @@ def main() -> None:
 
         # Hook de diarización: muta `writer.segments` añadiendo speaker_id y
         # rellena writer.speakers. Hoy NoopDiarizer no hace nada.
+        #
+        # Para backend=whisperx: re-transcribe AMBOS WAVs (mic + others) con
+        # WhisperX y reemplaza completamente writer.segments. El streaming
+        # live fue solo feedback visual durante la grabación; el output final
+        # siempre lo produce WhisperX. Esto unifica el comportamiento con
+        # `--reprocess-whisperx` (genera output equivalente).
+        #
+        # Para backend=pyannote: mantiene los segments del pipeline live y
+        # solo reemplaza los `others` con la diarización pyannote (comportamiento
+        # legacy: pyannote no re-transcribe, solo asigna speaker_id).
         try:
             diarizer = make_diarizer(
                 cfg.diarize.backend,
@@ -801,7 +858,12 @@ def main() -> None:
                 whisperx_cfg=cfg.diarize.whisperx,
                 whisper_cfg=cfg.whisper,
             )
-            if diarizer.enabled and "others" in capture.masters and capture.masters["others"].exists():
+            others_path = capture.masters.get("others")
+            mic_path = capture.masters.get("you")
+            has_audio = (others_path is not None and others_path.exists()) or (
+                mic_path is not None and mic_path.exists()
+            )
+            if diarizer.enabled and has_audio:
                 # Liberar VRAM del modelo live ANTES de que el diarizer cargue lo
                 # suyo. Crítico para WhisperX en CUDA: large-v3 live (~3 GB) +
                 # large-v3 WhisperX (~6 GB) + pyannote (~1 GB) no caben en una
@@ -813,25 +875,79 @@ def main() -> None:
                             f"🧹 Modelo Whisper live descargado "
                             f"({freed['freed_mb']:.0f} MB de VRAM liberados)."
                         )
-                printer(f"🗣️  Diarizando con backend '{cfg.diarize.backend}'...")
-                speakers = diarizer.diarize(
-                    audio_path=capture.masters["others"],
-                    segments=writer.segments,
-                    speaker_role="others",
-                )
-                writer.set_speakers(speakers)
-                named = sum(1 for s in speakers if s.name)
-                if named:
+
+                if cfg.diarize.backend == "whisperx":
+                    # Determinar idioma: mayoría del corpus live, fallback al config.
+                    lang_counts = Counter(s.lang for s in writer.segments if s.lang)
+                    if lang_counts:
+                        lang, _ = lang_counts.most_common(1)[0]
+                    else:
+                        lang = cfg.whisper.language or "en"
+                    if lang == "auto":
+                        lang = "en"
                     printer(
-                        f"✓ Diarización completa: {len(speakers)} hablante(s) "
-                        f"detectado(s), {named} con nombre desde speakers.toml."
+                        f"🗣️  WhisperX: re-procesando sesión completa "
+                        f"(mic + others) con lang='{lang}'..."
                     )
+                    from .reprocess import run_whisperx_on_session_wavs
+
+                    result = run_whisperx_on_session_wavs(
+                        diarizer=diarizer,  # type: ignore[arg-type]
+                        mic_wav=mic_path,
+                        others_wav=others_path,
+                        lang=lang,
+                        printer=printer,
+                    )
+                    if result is not None:
+                        new_segments, new_profiles = result
+                        # Reemplazar TODO: el live era solo feedback visual; el
+                        # output final lo produce WhisperX sobre los WAVs.
+                        writer.segments = new_segments
+                        writer.set_speakers(new_profiles)
+                        # Escribir speakers.toml template (no pisa si existe).
+                        from .diarize import write_speakers_template
+                        write_speakers_template(
+                            cfg.paths.sessions_dir, session_id, new_profiles,
+                        )
+                        named = sum(1 for s in new_profiles if s.name)
+                        if named:
+                            printer(
+                                f"✓ WhisperX completo: {len(new_profiles)} hablante(s), "
+                                f"{named} con nombre desde speakers.toml."
+                            )
+                        else:
+                            printer(
+                                f"✓ WhisperX completo: {len(new_profiles)} hablante(s) "
+                                f"detectado(s). Template `<session>.speakers.toml` "
+                                f"creado para que asignes nombres."
+                            )
+                    else:
+                        printer(
+                            "⚠️  WhisperX falló sobre ambos WAVs; preservo segmentos "
+                            "del pipeline live como fallback."
+                        )
                 else:
-                    printer(
-                        f"✓ Diarización completa: {len(speakers)} hablante(s) "
-                        f"detectado(s). Template `<session>.speakers.toml` "
-                        f"creado para que asignes nombres."
+                    # Backend pyannote (o cualquier otro legacy): solo diariza
+                    # `others`, mantiene segments del live como source de texto.
+                    printer(f"🗣️  Diarizando con backend '{cfg.diarize.backend}'...")
+                    speakers = diarizer.diarize(
+                        audio_path=others_path,
+                        segments=writer.segments,
+                        speaker_role="others",
                     )
+                    writer.set_speakers(speakers)
+                    named = sum(1 for s in speakers if s.name)
+                    if named:
+                        printer(
+                            f"✓ Diarización completa: {len(speakers)} hablante(s) "
+                            f"detectado(s), {named} con nombre desde speakers.toml."
+                        )
+                    else:
+                        printer(
+                            f"✓ Diarización completa: {len(speakers)} hablante(s) "
+                            f"detectado(s). Template `<session>.speakers.toml` "
+                            f"creado para que asignes nombres."
+                        )
         except Exception as e:
             printer(f"⚠️  Diarización falló (continuando sin ella): {e}")
 

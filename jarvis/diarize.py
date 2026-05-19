@@ -44,6 +44,52 @@ if TYPE_CHECKING:
 SPEAKERS_TOML_SUFFIX = ".speakers.toml"
 
 
+def write_speakers_template(
+    session_dir: Path,
+    session_id: str,
+    profiles: "list[SpeakerProfile]",
+    overwrite: bool = False,
+) -> Path | None:
+    """Escribe `<session_id>.speakers.toml` con el listado de speakers a nombrar.
+
+    Es la "interfaz semi-manual" para que el usuario asocie SPEAKER_XX → nombre
+    real. Skipea perfiles con `role == "you"` (el usuario es siempre `you`,
+    no necesita ID).
+
+    Si `overwrite=False` y el archivo ya existe, no hace nada (devuelve None)
+    para no pisar mappings ya editados.
+    """
+    if not profiles:
+        return None
+    path = session_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}"
+    if path.exists() and not overwrite:
+        return None
+    # Filtrar `you` antes de evaluar lista vacía (caso: solo había YOU detectado).
+    others = [p for p in profiles if p.role != "you"]
+    if not others:
+        return None
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(
+                "# Mapping de SPEAKER_XX → nombre real para esta sesión.\n"
+                "# Editá los valores y volvé a generar los outputs con:\n"
+                f"#     jarvis --re-finalize {session_id}\n"
+                "# El JSON conserva los IDs crudos como source of truth;\n"
+                "# este mapping se aplica al MD/TXT/SRT al regenerar.\n"
+                "\n"
+                "[speakers]\n"
+            )
+            for sp in sorted(others, key=lambda p: -p.talk_time_s):
+                talk_min = sp.talk_time_s / 60.0
+                f.write(
+                    f'{sp.id} = ""  # {sp.n_segments} segmentos, '
+                    f"{talk_min:.1f} min hablados\n"
+                )
+    except OSError:
+        return None
+    return path
+
+
 @dataclass
 class SpeakerProfile:
     """Perfil de un hablante detectado en una sesión.

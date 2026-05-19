@@ -810,12 +810,34 @@ debate.
       Jaccard medium vs large-v3 = 0.953 sobre podcast técnico en inglés,
       −2 palabras únicas en vocabulario (validado en RTX 4070 con
       `tools/compare_models.py`)
+- [x] Reproceso completo offline `--reprocess-whisperx <SESSION_ID>` que
+      re-transcribe `mic.wav` + `others.wav` desde cero, mergea por
+      timestamp y regenera todos los outputs (`.json/.txt/.srt/.md/.metrics`).
+      Útil para sesiones grabadas sin `--diarize whisperx` o donde la
+      diarización falló por OOM / HF_TOKEN ausente. Hace backup defensivo
+      del JSON original como `.json.bak.<timestamp>`. Refactor reusable:
+      extrajo `WhisperXDiarizer.run_on_wav()` (no-merge) y movió
+      `write_speakers_template()` de `PyannoteDiarizer` a `jarvis/diarize.py`
+      como función libre. Bonus: fix bug donde el backend WhisperX live
+      anunciaba "template creado" pero no lo escribía
+- [x] Unificación live ↔ reprocess: el flujo live con `--diarize whisperx`
+      ahora también re-procesa el `mic.wav` con WhisperX (antes mantenía
+      los segments del pipeline live de faster-whisper, lo que daba output
+      inconsistente entre live y reprocess sobre el mismo audio). El
+      streaming live queda como feedback visual puro; el output final
+      siempre lo produce WhisperX vía el helper compartido
+      `run_whisperx_on_session_wavs()`. Garantiza que
+      `jarvis_dual --diarize whisperx` y `jarvis_dual --reprocess-whisperx`
+      produzcan outputs equivalentes sobre el mismo audio (módulo backups
+      y métricas de capture/VAD que solo existen en live). Fallback
+      preservado: si WhisperX falla sobre ambos WAVs en live, se conservan
+      los segments del pipeline live como respaldo
+- [x] Bench en GPU NVIDIA: con cuda el re-pass baja de ~3 min a ~100 s
+      sobre audio de 57 min (33× realtime). Suficiente para hacerlo
+      candidato como default en GPUs ≥8 GB VRAM en una fase futura
 - [ ] Segundo spike con audio que SÍ tenga overlap real (retrospectiva,
       backchannels, interrupciones), para cuantificar el beneficio de
       word-level vs segment-level attribution
-- [ ] Bench en GPU NVIDIA: con cuda el re-pass debería bajar de minutos a
-      segundos, lo que lo convertiría en default candidato en lugar de
-      opt-in
 
 ### 7.4 Backend MLX-Whisper para Apple Silicon (GPU del Mac)
 

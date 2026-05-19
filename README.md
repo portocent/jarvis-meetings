@@ -537,6 +537,66 @@ source of truth, por si querés rehacer el mapping más adelante.
 > `speakers.toml` cada vez) está planificado para una fase posterior.
 > Por ahora, con cada cara nueva editás el toml una vez y listo.
 
+### Reproceso completo con WhisperX (`--reprocess-whisperx`)
+
+Re-procesa una sesión ya grabada usando exactamente el **mismo pipeline**
+que el flujo live `--diarize whisperx`. La única diferencia: no captura
+audio nuevo (usa los WAVs ya guardados) y hace backup defensivo del JSON
+original. Output **equivalente** al que hubieras obtenido si la sesión
+original hubiera corrido con `--diarize whisperx` desde el principio.
+
+Casos típicos:
+
+- Corriste la sesión sin `--diarize whisperx` y querés word-level
+  alignment + diarización integrada (lo más común).
+- La diarización original falló (HF_TOKEN faltante, OOM, etc.) y querés
+  reintentarla sobre los WAVs que sí quedaron en disco.
+- Estás iterando sobre los hints de speakers (`--max-speakers`,
+  `--num-speakers`) y querés probar varios sin re-grabar la reunión.
+
+```bash
+./jarvis_dual --reprocess-whisperx session_20260519_093222 \
+    --max-speakers 10 \
+    --lang en
+```
+
+Qué hace (paso a paso):
+
+1. Localiza `<session>.mic.wav` y `<session>.others.wav` en el
+   `sessions_dir`.
+2. Hace **backup defensivo** del JSON original como
+   `<session>.json.bak.<timestamp>` (la source of truth de los segments
+   live, por si querés revertir).
+3. Corre WhisperX sobre cada WAV usando el helper compartido con el
+   flujo live (`run_whisperx_on_session_wavs`):
+   - `mic.wav` con `num_speakers=1` → segmentos con rol `you`, sin
+     `speaker_id` (no se necesita; el rol ya identifica al usuario).
+   - `others.wav` con los hints `--num-speakers/--min-speakers/--max-speakers`.
+4. Mergea los segmentos por timestamp.
+5. Regenera todos los outputs (`.json/.txt/.srt/.md/.metrics.json`).
+6. Crea `<session>.speakers.toml` con los SPEAKER_XX detectados (solo
+   si no existe ya, para no pisar nombres editados).
+
+Diferencias con el flujo live `--diarize whisperx`:
+
+| | Live | Reprocess |
+|---|---|---|
+| Captura audio | Sí | No (usa WAVs existentes) |
+| Streaming feedback en pantalla | Sí | No |
+| Output final (md/txt/srt/json) | **Idéntico** | **Idéntico** |
+| `metrics.json` con VAD + RMS | Sí | No (capture_metrics vacío) |
+| Backup del JSON anterior | No | Sí (`.json.bak.<ts>`) |
+| `metadata.reprocessed_at` | Ausente | Presente |
+
+Performance esperada (GPU NVIDIA RTX 4070):
+
+- Sesión de 30 min × 2 WAVs ≈ ~3-5 min totales.
+- En CPU multiplicá por 8-12× (~30-60 min).
+
+El reproceso respeta los mismos flags que el flujo live: `--cpu`,
+`--cpu-threads`, `--max-speakers`, `--num-speakers`, `--lang`. Si no
+pasás `--lang`, lo infiere del `metadata.language` del JSON original.
+
 ### Performance esperada
 
 - **NVIDIA (Linux/Windows, p.ej. 4070)**: ~50× tiempo real
@@ -592,11 +652,14 @@ Cosa importante si planeás correr esto en MacBook:
 
 ## Diarización avanzada con WhisperX (`--diarize whisperx`)
 
-Backend opcional que **re-procesa** el WAV maestro de `others` al cierre de la sesión usando [WhisperX](https://github.com/m-bain/whisperX). A diferencia del pipeline default (faster-whisper + pyannote por máximo overlap), WhisperX:
+Backend opcional que **re-procesa la sesión completa** (mic + others) al cierre usando [WhisperX](https://github.com/m-bain/whisperX). El streaming live durante la grabación es solo feedback visual; el output final siempre lo produce WhisperX sobre los WAVs maestros. Esto garantiza output **equivalente** entre `--diarize whisperx` (live) y `--reprocess-whisperx <session>` (offline) sobre el mismo audio.
+
+A diferencia del pipeline default (faster-whisper + pyannote por máximo overlap), WhisperX:
 
 - Hace **forced alignment word-level** con wav2vec2 (timestamps a sub-100 ms por palabra).
 - Asigna speaker a cada **palabra individual**, no al segmento entero. Eso evita el "winner takes all" del backend pyannote estándar en casos de overlap o turn-taking rápido.
 - Produce transcripciones con **menos repeticiones espurias** que Whisper (porque usa VAD pre-processing antes del batched inference).
+- Procesa **ambos WAVs** (mic y others): tu lado con `num_speakers=1` (sos vos), el otro con diarización completa. Mergeados por timestamp en un solo documento.
 
 Caso de ejemplo donde se nota la diferencia:
 

@@ -39,7 +39,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .diarize import Diarizer, SpeakerProfile
+from .diarize import Diarizer, SpeakerProfile, write_speakers_template
 
 if TYPE_CHECKING:
     from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
@@ -75,13 +75,105 @@ class WhisperXDiarizer(Diarizer):
         segments: "list[TranscribedSegment]",
         speaker_role: str = "others",
     ) -> list[SpeakerProfile]:
+        """Live flow: re-transcribe `audio_path` con WhisperX y mergea con `segments`.
+
+        Mantiene el comportamiento histórico: reemplaza in-place los segmentos
+        con `speaker == speaker_role` por los frescos de WhisperX, conserva el
+        resto (típicamente 'you' del mic).
+        """
+        # Idioma del corpus de segments: mayoritario.
+        lang_counts = Counter(s.lang for s in segments if s.speaker == speaker_role and s.lang)
+        if not lang_counts:
+            print(
+                f"⚠️  WhisperX: no hay segmentos con speaker='{speaker_role}' "
+                f"para inferir idioma; skip.",
+                file=sys.stderr,
+            )
+            return []
+        lang, _ = lang_counts.most_common(1)[0]
+
+        result = self.run_on_wav(audio_path, speaker_role=speaker_role, lang=lang)
+        if result is None:
+            return []
+        new_segments, profiles = result
+
+        # Reemplazar in-place los segmentos de `speaker_role` por los nuevos.
+        # Mantener todo lo demás (típicamente 'you' del mic).
+        segments[:] = [s for s in segments if s.speaker != speaker_role] + new_segments
+        segments.sort(key=lambda s: s.start)
+
+        # Escribir el template `speakers.toml` para que el usuario nombre los
+        # SPEAKER_XX. PyannoteDiarizer lo hacía hace tiempo; el backend WhisperX
+        # se había quedado atrás (el CLI mentía: anunciaba "template creado"
+        # pero el archivo no se escribía).
+        session_dir = audio_path.parent
+        session_id = audio_path.stem.split(".")[0]  # session_YYYYMMDD_HHMMSS
+        write_speakers_template(session_dir, session_id, profiles)
+
+        return profiles
+
+    def run_on_wav(
+        self,
+        audio_path: Path,
+        speaker_role: str,
+        lang: str,
+        num_speakers_override: int | None = None,
+    ) -> "tuple[list[TranscribedSegment], list[SpeakerProfile]] | None":
+        """Corre WhisperX sobre un WAV y devuelve segmentos + perfiles frescos.
+
+        A diferencia de `diarize()`, NO mergea con segmentos previos. Pensado
+        para reproceso de sesiones completas (ver `jarvis.reprocess`) donde
+        queremos regenerar todo desde cero.
+
+        Args:
+            audio_path: WAV a procesar (mono 16 kHz ideal).
+            speaker_role: rol que llevarán los segmentos devueltos ("you" |
+                "others"). Solo afecta el campo `.speaker`; el `.speaker_id`
+                viene de pyannote como SPEAKER_XX.
+            lang: código de idioma forzado (en/es/...). Requerido porque
+                este método no infiere del corpus previo.
+            num_speakers_override: si se provee, fuerza ese N exacto y
+                ignora los hints min/max del config. Útil para `mic.wav`
+                donde sabemos que hay 1 solo speaker.
+
+        Returns:
+            `(segments, profiles)` en éxito, `None` si el subprocess falla
+            (loguea al stderr y deja la decisión de continuar al caller).
+        """
         if not audio_path.exists() or audio_path.stat().st_size <= 44:
             print(
                 f"⚠️  WhisperX: WAV vacío o inexistente ({audio_path}); skip.",
                 file=sys.stderr,
             )
-            return []
+            return None
 
+        payload = self._run_subprocess(
+            audio_path=audio_path,
+            lang=lang,
+            num_speakers_override=num_speakers_override,
+        )
+        if payload is None:
+            return None
+
+        self._log_timings(payload, audio_path)
+        new_segments = self._segments_from_payload(payload, speaker_role)
+        profiles = self._build_profiles(new_segments, speaker_role)
+        return new_segments, profiles
+
+    # ----- Internals -----
+
+    def _run_subprocess(
+        self,
+        audio_path: Path,
+        lang: str,
+        num_speakers_override: int | None = None,
+    ) -> dict | None:
+        """Lanza `tools/run_whisperx.py` y devuelve el payload parseado.
+
+        Encapsula resolución de python/runner, device/compute_type, hints
+        de speakers, manejo de stderr y errores. Compartido entre el flujo
+        live (`diarize()`) y el reproceso (`run_on_wav()`).
+        """
         python_bin = self._resolve_python_bin()
         runner = self._resolve_runner_script()
         if python_bin is None:
@@ -90,13 +182,13 @@ class WhisperXDiarizer(Diarizer):
                 f"   sys.executable: {sys.executable}\n"
                 "   Verificá uno de estos:\n"
                 "     a) Arrancá Jarvis con `.venv/bin/python jarvis_dual.py ...`\n"
-                "        (o usá el wrapper `./jarvis ...`)\n"
+                "        (o usá el wrapper `./jarvis_dual ...`)\n"
                 "     b) Reinstalá deps: `./scripts/setup.sh --recreate`\n"
                 "     c) Si usás un venv custom, exportá: JARVIS_WHISPERX_PYTHON=/path/to/python\n"
                 "Skip WhisperX, transcripción live preservada.",
                 file=sys.stderr,
             )
-            return []
+            return None
         if runner is None:
             print(
                 "⚠️  WhisperX: no se encontró el script runner `tools/run_whisperx.py`. "
@@ -104,7 +196,7 @@ class WhisperXDiarizer(Diarizer):
                 "Skip WhisperX, transcripción live preservada.",
                 file=sys.stderr,
             )
-            return []
+            return None
 
         # Resolver model / device / compute_type efectivos.
         model = self.cfg.model if self.cfg.model not in ("auto", "") else self.whisper_cfg.model_size
@@ -122,21 +214,13 @@ class WhisperXDiarizer(Diarizer):
             else ("float16" if device == "cuda" else "int8")
         )
 
-        # Idioma del corpus de segments: mayoritario.
-        lang_counts = Counter(s.lang for s in segments if s.speaker == speaker_role and s.lang)
-        if not lang_counts:
-            print(
-                f"⚠️  WhisperX: no hay segmentos con speaker='{speaker_role}' "
-                f"para inferir idioma; skip.",
-                file=sys.stderr,
-            )
-            return []
-        lang, _ = lang_counts.most_common(1)[0]
-
-        # Inferir hints de speakers desde pyannote.* del config (compartidos).
-        # Esto permite reusar `--max-speakers 3` que el usuario pasó por CLI sin
-        # tener que duplicar el flag para WhisperX.
-        num_sp, min_sp, max_sp = self._speaker_hints()
+        # Resolver hints de speakers: override > pyannote_cfg.
+        if num_speakers_override is not None:
+            num_sp: int | None = num_speakers_override
+            min_sp: int | None = None
+            max_sp: int | None = None
+        else:
+            num_sp, min_sp, max_sp = self._speaker_hints()
 
         out_json = Path(tempfile.gettempdir()) / f"jarvis-whisperx-{os.getpid()}.json"
         cmd = [
@@ -182,10 +266,10 @@ class WhisperXDiarizer(Diarizer):
                 f"⚠️  WhisperX: subprocess excedió el timeout de {self.cfg.timeout_s}s; skip.",
                 file=sys.stderr,
             )
-            return []
+            return None
         except FileNotFoundError as e:
             print(f"⚠️  WhisperX: no se pudo lanzar el subprocess: {e}", file=sys.stderr)
-            return []
+            return None
 
         # Reenviar stderr del runner para que el usuario vea los logs `[whisperx-runner] ...`
         stderr_text = result.stderr.decode(errors="replace")
@@ -199,30 +283,41 @@ class WhisperXDiarizer(Diarizer):
                 f"(transcripción live preservada).{hint}",
                 file=sys.stderr,
             )
-            return []
+            return None
 
         if not out_json.exists():
             print(
                 f"⚠️  WhisperX: subprocess terminó OK pero no escribió {out_json}; skip.",
                 file=sys.stderr,
             )
-            return []
+            return None
 
         try:
             payload = json.loads(out_json.read_text(encoding="utf-8"))
         except Exception as e:
             print(f"⚠️  WhisperX: JSON inválido ({e}); skip.", file=sys.stderr)
-            return []
+            return None
         finally:
             try:
                 out_json.unlink()
             except OSError:
                 pass
 
-        # Reemplazar segmentos de `speaker_role` con los de WhisperX.
-        return self._apply_payload(payload, segments, speaker_role)
+        return payload
 
-    # ----- Internals -----
+    @staticmethod
+    def _log_timings(payload: dict, audio_path: Path) -> None:
+        """Imprime el resumen `whisper/align/diarize` del re-pass al stderr."""
+        timings = payload.get("timings", {})
+        print(
+            f"✓ WhisperX ({audio_path.name}): "
+            f"{payload.get('audio_duration_s', 0):.1f}s audio en "
+            f"{timings.get('total', 0):.1f}s "
+            f"(whisper={timings.get('whisper', 0):.1f}s "
+            f"align={timings.get('align', 0):.1f}s "
+            f"diarize={timings.get('diarize', 0):.1f}s).",
+            file=sys.stderr,
+        )
 
     def _resolve_python_bin(self) -> Path | None:
         """Resuelve el intérprete Python a usar para el subprocess.
@@ -331,36 +426,15 @@ class WhisperXDiarizer(Diarizer):
         p = self.pyannote_cfg
         return (p.num_speakers, p.min_speakers, p.max_speakers)
 
-    def _apply_payload(
-        self,
-        payload: dict,
-        segments: "list[TranscribedSegment]",
-        speaker_role: str,
-    ) -> list[SpeakerProfile]:
-        from .transcribe import TranscribedSegment
+    # Label estable para segments donde pyannote no pudo asignar speaker
+    # (overlaps muy cortos, audio borderline, etc.). Aparece como una "voz"
+    # más en el speakers.toml; el usuario puede ignorarla o mapearla a un
+    # nombre real si la inspección manual identifica de quién era.
+    UNKNOWN_SPEAKER_ID = "SPEAKER_UNKNOWN"
 
-        # Loggear timings para que el usuario vea costo del re-pass.
-        timings = payload.get("timings", {})
-        print(
-            f"✓ WhisperX: {payload.get('audio_duration_s', 0):.1f}s audio en "
-            f"{timings.get('total', 0):.1f}s "
-            f"(whisper={timings.get('whisper', 0):.1f}s "
-            f"align={timings.get('align', 0):.1f}s "
-            f"diarize={timings.get('diarize', 0):.1f}s).",
-            file=sys.stderr,
-        )
-
-        new_segments = self._segments_from_payload(payload, speaker_role)
-
-        # Reemplazar in-place los segmentos de `speaker_role` por los nuevos.
-        # Mantener todo lo demás (típicamente 'you' del mic).
-        segments[:] = [s for s in segments if s.speaker != speaker_role] + new_segments
-        segments.sort(key=lambda s: s.start)
-
-        return self._build_profiles(new_segments, speaker_role)
-
-    @staticmethod
+    @classmethod
     def _segments_from_payload(
+        cls,
         payload: dict,
         speaker_role: str,
     ) -> "list[TranscribedSegment]":
@@ -370,6 +444,11 @@ class WhisperXDiarizer(Diarizer):
         si una oración tiene words asignadas a 2 speakers distintos, emite 2
         TranscribedSegments separados (uno por speaker). Eso preserva la
         ventaja word-level del backend WhisperX.
+
+        Words/segments sin `speaker` (caso raro: pyannote no logró asignar)
+        reciben `SPEAKER_UNKNOWN` para no contaminar el display name con el
+        rol genérico `others`. El usuario puede ignorar esa entrada o
+        renombrarla en `speakers.toml`.
         """
         from datetime import datetime
 
@@ -382,7 +461,7 @@ class WhisperXDiarizer(Diarizer):
             words = seg.get("words") or []
             if not words:
                 # Sin alignment para este seg: emitir uno solo con el speaker
-                # del segmento (puede ser None si pyannote no asignó).
+                # del segmento (puede ser SPEAKER_UNKNOWN si pyannote no asignó).
                 txt = (seg.get("text") or "").strip()
                 if not txt:
                     continue
@@ -395,10 +474,13 @@ class WhisperXDiarizer(Diarizer):
                     timestamp=now_ts,
                     no_speech_prob=0.0,
                     avg_logprob=0.0,
-                    speaker_id=seg.get("speaker"),
+                    speaker_id=seg.get("speaker") or cls.UNKNOWN_SPEAKER_ID,
                 ))
                 continue
             # Agrupar palabras consecutivas del mismo speaker en un sub-segmento.
+            # Words sin speaker asignado quedan como SPEAKER_UNKNOWN para que
+            # NO se mezclen con words que sí tienen speaker (las separamos en
+            # turnos distintos, igual que con cualquier otra transición).
             cur_sp: str | None = None
             cur_words: list[str] = []
             cur_start: float | None = None
@@ -407,7 +489,7 @@ class WhisperXDiarizer(Diarizer):
                 txt = (w.get("word") or "").strip()
                 if not txt:
                     continue
-                sp = w.get("speaker")
+                sp = w.get("speaker") or cls.UNKNOWN_SPEAKER_ID
                 ws = float(w.get("start", cur_end or 0.0) or 0.0)
                 we = float(w.get("end", ws) or ws)
                 if cur_sp is None:

@@ -33,22 +33,41 @@ genere reportes, resúmenes y responda preguntas sobre tus reuniones.
 
 ```
 assistant/
-├── jarvis_dual.py        # entry point (shim que llama al paquete)
+├── jarvis_dual.py            # entry point (shim que llama al paquete)
+├── jarvis_dual               # wrapper shell: siempre usa .venv/bin/python
 ├── jarvis/
 │   ├── __init__.py
-│   ├── config.py         # dataclasses de configuración + autodetect de device
-│   ├── configfile.py     # loader TOML (~/.config/jarvis/config.toml)
-│   ├── detect.py         # detección de dispositivos y ventana activa
-│   ├── capture.py        # dos ffmpeg paralelos + VAD por stream
-│   ├── transcribe.py     # worker faster-whisper + filtros (alucinaciones)
-│   ├── storage.py        # JSON / TXT / SRT / MD por sesión
-│   ├── display.py        # status bar en terminal
-│   ├── bookmarks.py      # SIGUSR1 + FIFO listener
-│   ├── diarize.py        # interfaz diarización + NoopDiarizer
-│   ├── diarize_pyannote.py # backend real con pyannote-audio (lazy)
-│   └── cli.py            # argparse + orquestación
-├── config.example.toml   # referencia exhaustiva de todos los campos
-├── JARVIS_ROADMAP.md     # checklist de mejoras
+│   ├── config.py             # dataclasses + autodetect device + paths
+│   ├── configfile.py         # loader TOML (~/.config/jarvis/config.toml)
+│   ├── detect.py             # dispositivos + ventana activa (cross-platform)
+│   ├── capture.py            # dos ffmpeg paralelos + VAD por stream
+│   ├── transcribe.py         # worker faster-whisper + filtros + unload()
+│   ├── storage.py            # JSON/TXT/SRT/MD + resolve_session_dir + migrate
+│   ├── display.py            # status bar en terminal
+│   ├── bookmarks.py          # SIGUSR1 + FIFO listener
+│   ├── diarize.py            # interfaz Diarizer + write_speakers_template
+│   ├── diarize_pyannote.py   # backend pyannote-audio (lazy)
+│   ├── diarize_whisperx.py   # backend WhisperX (subprocess + run_on_wav)
+│   ├── reprocess.py          # --reprocess-whisperx + helper compartido
+│   ├── label_speakers.py     # TUI interactiva --label-speakers
+│   └── cli.py                # argparse + orquestación
+├── tools/
+│   ├── doctor.py             # diagnóstico de entorno (Python/CUDA/deps)
+│   ├── run_whisperx.py       # subprocess oficial usado por diarize_whisperx
+│   ├── spike_whisperx.py     # runner standalone para spikes
+│   └── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
+├── requirements/
+│   ├── base.in / base.lock   # deps Python + WhisperX (versionado en git)
+│   ├── cuda.in / cuda.lock   # CUDA libs (opcional, override)
+│   └── README.md             # workflow compile → sync
+├── scripts/
+│   └── setup.sh              # bootstrap cross-platform idempotente
+├── docker/
+│   ├── Dockerfile.test-cpu   # validar reproducibilidad sin GPU
+│   ├── Dockerfile.test-gpu   # validar con NVIDIA
+│   └── test-reproducibility.sh
+├── config.example.toml       # referencia exhaustiva de todos los campos
+├── JARVIS_ROADMAP.md         # checklist de mejoras
 └── README.md
 ```
 
@@ -67,14 +86,11 @@ git clone <repo-url> && cd assistant
 # 4. Exportar token de Hugging Face para la diarización.
 export HF_TOKEN=hf_xxx   # generar en https://hf.co/settings/tokens
 
-# 5. Validar que todo esté OK (debería decir "Todo verde").
+# 5. Validar que todo esté OK.
 .venv/bin/python tools/doctor.py
 
-# 6. Correr (usá el wrapper `./jarvis_dual` para que SIEMPRE use .venv).
+# 6. Correr (usá el wrapper `./jarvis_dual` que SIEMPRE invoca .venv).
 ./jarvis_dual --diarize whisperx
-
-# Alternativa explícita (equivalente):
-.venv/bin/python jarvis_dual.py --diarize whisperx
 ```
 
 ### Antes de correr la primera diarización
@@ -86,6 +102,17 @@ la lista completa es:
 - https://hf.co/pyannote/segmentation-3.0
 - https://hf.co/pyannote/speaker-diarization-3.1
 - https://hf.co/pyannote/speaker-diarization-community-1
+
+### Comandos clave de un día normal
+
+| Acción | Comando |
+|---|---|
+| Grabar reunión con diarización word-level | `./jarvis_dual --diarize whisperx` |
+| Re-procesar una sesión vieja con WhisperX | `./jarvis_dual --reprocess-whisperx <id>` |
+| Etiquetar speakers escuchando audio (TUI) | `./jarvis_dual --label-speakers <id>` |
+| Regenerar MD/TXT/SRT tras editar el `.speakers.toml` | `./jarvis_dual --re-finalize <id>` |
+| Migrar sesiones viejas al layout por carpeta | `./jarvis_dual --migrate-sessions` |
+| Diagnosticar entorno (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
 
 ## Compatibilidad
 
@@ -114,6 +141,58 @@ binarios del sistema que dependen del package manager de tu OS:
 
 Si algo falta, `tools/doctor.py` te lo va a decir con la línea de comando exacta para fixearlo.
 
+## Diagnóstico (`tools/doctor.py`)
+
+Antes de la primera grabación, después de un cambio de máquina o cuando algo
+falla "raro", corré:
+
+```bash
+.venv/bin/python tools/doctor.py
+```
+
+Imprime un resumen accionable de:
+
+- Versión de Python y si hay `uv` instalado.
+- Binarios del sistema (`ffmpeg`, `ffplay`, `pactl`).
+- GPU detectada (CUDA + versión de libs) o fallback CPU + razón.
+- Presencia de `whisperx`, `pyannote.audio`, `faster_whisper` en el venv activo.
+- Token HF en env (`HF_TOKEN`).
+- Comando exacto para arreglar cada cosa que falte.
+
+Es el primer comando a correr cuando alguien reporta que "no anda".
+
+## Tooling de análisis (`tools/`)
+
+| Tool | Para qué |
+|---|---|
+| `tools/doctor.py` | Diagnóstico de entorno (ver arriba). |
+| `tools/compare_models.py` | Bench `large-v3` vs `medium` vs `small` sobre el mismo WAV: load time, realtime factor, Jaccard de vocabulario vs baseline. Útil para decidir si bajar de modelo vale la pena en tu hardware. |
+| `tools/spike_whisperx.py` | Runner standalone de WhisperX sobre un WAV cualquiera (sin Jarvis). Útil para spikes de calidad o comparativas con audio externo. Auto-detecta GPU; soporta `--cpu-threads`. |
+| `tools/run_whisperx.py` | Subprocess oficial invocado por `WhisperXDiarizer` (contract JSON, retry-on-OOM, CPU threading). No se llama directo a mano. |
+
+Ejemplo de comparativa de modelos sobre un WAV de podcast (RTX 4070):
+
+```bash
+.venv/bin/python tools/compare_models.py \
+    --audio ~/Jarvis_Logs/sessions/session_20260517_181556/session_20260517_181556.others.wav \
+    --lang en --device cuda \
+    --models large-v3 medium small
+```
+
+Output típico:
+
+```
+[large-v3] transcribe: 18.0 s  (18.0× realtime)  segments: 98  words: 900
+[medium]   transcribe:  5.9 s  (54.6× realtime)  segments: 85  words: 865
+[small]    transcribe:  3.4 s  (94.5× realtime)  segments: 89  words: 931
+
+[medium vs large-v3]  speedup 3.01×  Jaccard vocab 0.953
+[small  vs large-v3]  speedup 5.22×  Jaccard vocab 0.894
+```
+
+→ Confirma datamente cuándo conviene bajar de modelo. El auto-tune "live snappy"
+de WhisperX (medium en live, large-v3 en el re-pass) se sustenta en estos números.
+
 ## Validar reproducibilidad antes de compartir (opcional)
 
 Si vas a pasarle el repo a otra persona o subirlo, conviene validar que el
@@ -121,10 +200,12 @@ setup funcione en una máquina virgen. El proyecto incluye un orquestador
 Docker que simula exactamente eso:
 
 ```bash
-# Pre-requisito: lockfile generado (una sola vez).
-# WhisperX vive dentro del mismo venv que Jarvis, así que un solo lock alcanza.
+# Pre-requisito: lockfile generado (ya commiteado en el repo; solo recompilá
+# si cambiaste base.in). WhisperX vive en el mismo venv que Jarvis.
 uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock
-# cuda.lock es OPCIONAL (override de cublas/cudnn a versiones >12.9). Default: skip.
+
+# cuda.lock es OPCIONAL (override de cublas/cudnn a versiones distintas a
+# las que trae torch). Default: skip.
 # uv pip compile --python-version 3.13 requirements/cuda.in -o requirements/cuda.lock
 
 # Test "Linux sin GPU" (Ubuntu 24.04 limpia).
@@ -153,7 +234,7 @@ Ver `docker/Dockerfile.test-cpu` y `Dockerfile.test-gpu` para detalles.
 ### Interactivo (default)
 
 ```bash
-python jarvis_dual.py
+./jarvis_dual
 # Pregunta idioma (es/en/auto) → modo → empieza a grabar.
 # Ctrl+C para terminar.
 ```
@@ -161,7 +242,7 @@ python jarvis_dual.py
 ### Con flags (sin prompts)
 
 ```bash
-python jarvis_dual.py --lang en --mode batch --title "Sprint Retro" --no-confirm
+./jarvis_dual --lang en --mode batch --title "Sprint Retro" --no-confirm
 ```
 
 ### Forzar CPU (MacBooks y PCs sin GPU)
@@ -172,7 +253,7 @@ Atajo recomendado:
 
 ```bash
 # Usa el modelo más liviano y todos los cores disponibles.
-python jarvis_dual.py --cpu --model medium
+./jarvis_dual --cpu --model medium
 ```
 
 Equivale a `--device cpu` + `cpu_threads = os.cpu_count()` + `compute_type = int8`.
@@ -190,14 +271,14 @@ Combos típicos:
 
 ```bash
 # MacBook M2 (10 cores), sesión normal: medium + int8 + todos los cores.
-python jarvis_dual.py --cpu --model medium
+./jarvis_dual --cpu --model medium
 
 # PC sin GPU con CPU potente (ej. Ryzen 5800X, 8c/16t): limitar a cores
 # físicos para evitar contención de caché.
-python jarvis_dual.py --cpu --cpu-threads 8 --model medium
+./jarvis_dual --cpu --cpu-threads 8 --model medium
 
 # Laptop débil (4 cores): bajar a small y dejar 1 core libre para el OS.
-python jarvis_dual.py --cpu --cpu-threads 3 --model small
+./jarvis_dual --cpu --cpu-threads 3 --model small
 ```
 
 Notas de performance:
@@ -219,18 +300,16 @@ Notas de performance:
 
 ### Cambiar modelo
 
-### Cambiar modelo
-
 ```bash
-python jarvis_dual.py --model large-v3-turbo --compute-type float16
+./jarvis_dual --model large-v3-turbo --compute-type float16
 ```
 
 ### Vocabulario propio para una sola sesión
 
 ```bash
-python jarvis_dual.py --names "Jacobo, María, BIZSYS"
+./jarvis_dual --names "Jacobo, María, BIZSYS"
 # o desde archivo (un nombre por línea, '#' para comentar):
-python jarvis_dual.py --names-file ~/equipo.txt
+./jarvis_dual --names-file ~/equipo.txt
 ```
 
 Los nombres pasados por flag se **acumulan** con los del TOML.
@@ -238,7 +317,7 @@ Los nombres pasados por flag se **acumulan** con los del TOML.
 ### Listar dispositivos de audio detectados
 
 ```bash
-python jarvis_dual.py --list-sources
+./jarvis_dual --list-sources
 ```
 
 ### Deshabilitar uno de los streams (`--no-mic` / `--no-system`)
@@ -256,10 +335,10 @@ Ejemplos:
 ```bash
 # Test de diarización: grabo SOLO la salida del sistema (un video con 2 voces),
 # sin que mi micrófono añada un tercer "speaker" fantasma.
-python jarvis_dual.py --no-mic --diarize pyannote --title "test diarización podcast"
+./jarvis_dual --no-mic --diarize pyannote --title "test diarización podcast"
 
 # Dictado: solo mi voz, no quiero capturar nada del sistema.
-python jarvis_dual.py --no-system --title "notas dictadas"
+./jarvis_dual --no-system --title "notas dictadas"
 ```
 
 Restricciones y comportamiento:
@@ -475,11 +554,8 @@ distinguir quién dijo qué (María vs Carlos vs …), activá el backend
    Si preferís otra variable, cambialo en el config:
    `diarize.pyannote.hf_token_env = "MY_HF_TOKEN"`.
 
-4. **Instalar la dependencia**:
-
-   ```bash
-   pip install --user 'pyannote.audio>=3.3'
-   ```
+> **Nota**: `pyannote.audio` ya viene instalado en `.venv` vía `./scripts/setup.sh`
+> (forma parte de `requirements/base.lock`). No hace falta `pip install` manual.
 
 ### Activar por sesión
 
@@ -487,7 +563,7 @@ distinguir quién dijo qué (María vs Carlos vs …), activá el backend
 
 ```bash
 # Auto-detect, no necesitás configurar nada del número.
-python jarvis_dual.py --diarize pyannote
+./jarvis_dual --diarize pyannote
 ```
 
 **Para acotar el rango si tenés alguna pista** (mejora accuracy sin
@@ -496,13 +572,13 @@ fijar exacto):
 ```bash
 # Sabés que el equipo es de máx 8 personas (pero no sabés cuántas
 # atenderán hoy). Esta es la mejor palanca cuando no querés fijar.
-python jarvis_dual.py --diarize pyannote --max-speakers 8
+./jarvis_dual --diarize pyannote --max-speakers 8
 
 # Sabés que serán al menos 2 (vos + cliente, pero podrían sumarse más).
-python jarvis_dual.py --diarize pyannote --min-speakers 2
+./jarvis_dual --diarize pyannote --min-speakers 2
 
 # Banda completa.
-python jarvis_dual.py --diarize pyannote --min-speakers 2 --max-speakers 5
+./jarvis_dual --diarize pyannote --min-speakers 2 --max-speakers 5
 ```
 
 **Solo cuando lo sabés con certeza** (daily 1:1, standup recurrente):
@@ -510,10 +586,10 @@ python jarvis_dual.py --diarize pyannote --min-speakers 2 --max-speakers 5
 ```bash
 # 1:1 → 2 hablantes exactos del lado 'others'... espera, vos hablás
 # por el mic (lado 'you'), así que del lado 'others' hay 1 sola voz.
-python jarvis_dual.py --diarize pyannote --num-speakers 1
+./jarvis_dual --diarize pyannote --num-speakers 1
 
 # Standup donde sabés que conectarán 4 personas (sin contarte a vos).
-python jarvis_dual.py --diarize pyannote --num-speakers 4
+./jarvis_dual --diarize pyannote --num-speakers 4
 ```
 
 O dejarlo por default en el config (vale lo mismo: si dejás todo en
@@ -560,7 +636,7 @@ derivados (no re-transcribe ni re-diariza, solo reescribe MD/TXT/SRT
 con los nombres):
 
 ```bash
-./jarvis_dual --re-finalize session_2026-05-17_16-00-00
+./jarvis_dual --re-finalize session_20260517_160000
 ```
 
 #### Opción B: TUI interactivo con audio (`--label-speakers`)
@@ -569,18 +645,35 @@ Si la reunión tuvo muchos speakers o no estás seguro de quién es quién
 solo leyendo, abrí la herramienta interactiva:
 
 ```bash
-./jarvis_dual --label-speakers session_2026-05-17_16-00-00
+./jarvis_dual --label-speakers session_20260517_160000
 ```
 
 Te muestra una tabla con los SPEAKER_XX detectados (stats: segs, talk
-time, sample text), seleccionás uno, y para cada speaker te lista los
-top-10 fragmentos por duración (los más largos suelen ser monólogos
-limpios, ideales para identificar voz). Reproducís cada fragmento con
-`<N>` (lo toca con `ffplay` sobre el WAV maestro, sin temp files), y
-cuando lo identificás escribís `name Juan` para guardarlo en el toml.
+time, sample text). Speakers ya asignados aparecen marcados con `✓` y
+fila verde; los pendientes con `·` gris. El título incluye un contador
+de progreso (`3/8 con nombre`) para que veas el avance de un vistazo.
+
+Seleccionás uno con su número y entra al detalle: top-10 fragmentos por
+duración (los más largos suelen ser monólogos limpios, ideales para
+identificar voz). Reproducís cada fragmento con `<N>` (`ffplay` sobre
+el WAV maestro, sin temp files); **Enter durante la reproducción la
+corta** para que no tengas que escuchar todo el fragmento si ya lo
+identificaste. Cuando estés seguro, escribís `name Juan` para guardarlo
+en el toml.
 
 ```
-🎤 SPEAKER_02  (114 segs, 06:43 talk, 1067 words)
+📂 session_20260519_093222  (29:22, lang=en, 3/8 con nombre)
+┏━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━┳━━━━━━━┳────────────┳──────────────┓
+┃ N ┃ Speaker         ┃  Talk ┃ Segs ┃ Words ┃ Estado     ┃ Sample text  ┃
+┡━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━╇━━━━━━╇━━━━━━━╇────────────╇──────────────┩
+│ ✓ │ SPEAKER_02      │ 06:43 │  114 │  1067 │ → Juan     │ I thought... │
+│ · │ SPEAKER_01      │ 05:39 │   69 │   793 │ —          │ hi guys...   │
+│ ✓ │ SPEAKER_06      │ 02:22 │   27 │   308 │ → María    │ Okay, so...  │
+└───┴─────────────────┴───────┴──────┴───────┴────────────┴──────────────┘
+
+> 2
+
+🎤 SPEAKER_01  (69 segs, 05:39 talk, 793 words)
    WAV: session_20260519_093222.others.wav
 
   ┌───┬─────────────────┬──────┬─────────────────────────────────┐
@@ -591,22 +684,24 @@ cuando lo identificás escribís `name Juan` para guardarlo en el toml.
   │ … │                 │      │                                 │
   └───┴─────────────────┴──────┴─────────────────────────────────┘
 
-Comandos: <N> reproducir · name <X> asignar · clear · skip · back
+Comandos: <N> reproducir · name <X> asignar · clear · back · ? ayuda
 > 1
 ▶ 17:04 → 17:25  "do whatever she wants to the board..."
-  (Ctrl+C para cortar)
+  (Enter para cortar)
 
-> name Juan
-✓ SPEAKER_02 → "Juan" guardado.
+> name Fabian
+✓ SPEAKER_01 → "Fabian" guardado.
 ```
 
 Cada `name` se guarda al instante en el `.speakers.toml` (nunca perdés
-trabajo si te interrumpen). Al salir te ofrece correr `--re-finalize`
-automáticamente para aplicar el mapping.
+trabajo si te interrumpen con Ctrl+C). Al salir te ofrece correr
+`--re-finalize` automáticamente para aplicar el mapping.
 
 **Requisitos**: `ffplay` (viene con `ffmpeg`, ya dep transitiva del
 proyecto) y un terminal con soporte de input (no funciona sobre `ssh`
-sin TTY ni si lo redirigís a un pipe).
+sin TTY ni si lo redirigís a un pipe). El TUI fuerza modo cooked en la
+terminal y restaura el estado al salir, así que es robusto a librerías
+(sounddevice, torch) que dejan stdin en raw mode.
 
 #### Source of truth
 
@@ -782,10 +877,10 @@ El primer `--diarize whisperx` descarga el modelo de alineación wav2vec2
 
 ```bash
 # Reemplaza al pipeline pyannote default. Mismos flags de hints.
-python jarvis_dual.py --diarize whisperx --max-speakers 3
+./jarvis_dual --diarize whisperx --max-speakers 3
 
 # Combinable con CPU-only.
-python jarvis_dual.py --cpu --diarize whisperx --max-speakers 3 --no-mic
+./jarvis_dual --cpu --diarize whisperx --max-speakers 3 --no-mic
 ```
 
 Al cerrar la sesión vas a ver:
@@ -873,14 +968,14 @@ $EDITOR ~/.config/jarvis/config.toml
 O dejá que Jarvis te genere un template más breve:
 
 ```bash
-python jarvis_dual.py --init-config       # crea ~/.config/jarvis/config.toml
-python jarvis_dual.py --init-config --force   # sobrescribe si ya existe
+./jarvis_dual --init-config       # crea ~/.config/jarvis/config.toml
+./jarvis_dual --init-config --force   # sobrescribe si ya existe
 ```
 
 Y para usar un TOML fuera de la ubicación canónica:
 
 ```bash
-python jarvis_dual.py --config /ruta/a/mi-config.toml
+./jarvis_dual --config /ruta/a/mi-config.toml
 ```
 
 Cuando Jarvis carga un archivo te lo confirma al arrancar con
@@ -925,7 +1020,7 @@ enrutar el audio del sistema a él (multi-output en Audio MIDI Setup).
 ffmpeg -f avfoundation -list_devices true -i ""   # listar índices
 export JARVIS_MIC=":0"        # default mic
 export JARVIS_MONITOR=":2"    # BlackHole 2ch (ajustar índice)
-python jarvis_dual.py
+./jarvis_dual
 ```
 
 ### Windows
@@ -934,12 +1029,10 @@ python jarvis_dual.py
 ffmpeg -f dshow -list_devices true -i dummy
 set JARVIS_MIC=audio=Microphone (Realtek)
 set JARVIS_MONITOR=audio=Stereo Mix (Realtek)
-python jarvis_dual.py
+.venv\Scripts\python.exe jarvis_dual.py
 ```
 
 ## Roadmap
 
 Ver [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) para el plan completo, incluyendo
 la integración con Claude (resúmenes, Q&A histórico via embeddings, etc.).
-
-# REDACTED

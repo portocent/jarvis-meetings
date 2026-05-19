@@ -7,7 +7,7 @@ Tick each checkbox as the item is implemented.
 
 ---
 
-## 0. Foundation already implemented in `jarvis_dual.py`
+## 0. Foundation already implemented in `python -m jarvis` (`./jarvis-cli`)
 
 Status of the improvements applied in previous iterations on top of the
 original script.
@@ -443,9 +443,9 @@ debugging a CUDA OOM took hours of yak-shaving.
 - [x] `scripts/setup.sh` idempotent: detects OS/arch, installs `uv` if
       missing, creates venv, syncs lock, validates ffmpeg/portaudio.
       Supports `--recreate` for nuke + rebuild
-- [x] Shell wrapper `./jarvis_dual` that ALWAYS invokes
-      `.venv/bin/python jarvis_dual.py` — eliminates the bug class where
-      the user runs `python jarvis_dual.py` against the system Python
+- [x] Shell wrapper `./jarvis-cli` that ALWAYS invokes
+      `.venv/bin/python -m jarvis` — eliminates the bug class where
+      the user runs `python -m jarvis` against the system Python
       and WhisperX is not found (problem reported by the user on
       2026-05-19)
 
@@ -595,7 +595,7 @@ in a small registry in `jarvis/llm/__init__.py`.
       scripted list of `str | Response`, records every call in
       `self.calls`. For manual iteration on §5.18 prompts without
       hitting any provider
-- [x] **End-to-end smoke test**: `./jarvis_dual --llm-smoke [PROMPT]`
+- [x] **End-to-end smoke test**: `./jarvis-cli --llm-smoke [PROMPT]`
       sends a short prompt, prints response + token/cost/latency stats
       including provider/model/URL banner, and exits. Acceptance test of
       the full stack (auth → SDK → HTTP → provider → audit)
@@ -696,8 +696,8 @@ call. The map-reduce variant for very long transcripts stays in §7.2.
       `<session>.summary.hash`. Subsequent calls skip when the hash
       matches. `--re-summarize <id>` bypasses the check
 - [x] Standalone CLI:
-      - `./jarvis_dual --summarize <session_id>` — honors idempotency
-      - `./jarvis_dual --re-summarize <session_id>` — forces a re-run
+      - `./jarvis-cli --summarize <session_id>` — honors idempotency
+      - `./jarvis-cli --re-summarize <session_id>` — forces a re-run
       - Both also accept `--llm-preset <name>` to override the model
 - [x] **Atomic writes**: each output is written via a sibling `.tmp`
       file + rename, so a crash mid-write never leaves a half-flushed
@@ -1028,7 +1028,7 @@ pending.
       Live streaming stays as pure visual feedback; the final output is
       always produced by WhisperX via the shared helper
       `run_whisperx_on_session_wavs()`. Guarantees that
-      `jarvis_dual --diarize whisperx` and `jarvis_dual --reprocess-whisperx`
+      `./jarvis-cli --diarize whisperx` and `./jarvis-cli --reprocess-whisperx`
       produce equivalent outputs on the same audio (modulo backups and
       capture/VAD metrics that only exist in live). Fallback preserved:
       if WhisperX fails on both WAVs in live, the segments from the live
@@ -1062,7 +1062,7 @@ pending.
       `JARVIS_WHISPERX_PYTHON` env var → `cfg.python_bin` → checks
       whether `sys.executable` has WhisperX importable → falls back to
       `REPO_ROOT/.venv/bin/python`. Eliminated the bug class where the
-      user invoked `python jarvis_dual.py` against the system without
+      user invoked `python -m jarvis` against the system without
       WhisperX and the subprocess failed with `ModuleNotFoundError`
 - [x] **Actionable error parsing** in `WhisperXDiarizer`: detects
       common patterns in the subprocess stderr (CUDA OOM, missing
@@ -1149,7 +1149,7 @@ shared cache with faster-whisper).
    - `uv` + lockfiles (`base.in/.lock`) versioned; setup on a clean
      machine ~3 min
    - Venv unification (Jarvis + WhisperX in a single one, −7 GB)
-   - `scripts/setup.sh` cross-platform + `./jarvis_dual` wrapper
+   - `scripts/setup.sh` cross-platform + `./jarvis-cli` wrapper
    - `tools/doctor.py` to diagnose the environment
    - `setup_cuda_libs()` with dual CU12/CU13 detection +
      `_print_device_banner` at startup

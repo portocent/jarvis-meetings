@@ -4,14 +4,14 @@ A preset is a tiny dataclass that pins `base_url`, `api_key_env`, `model`
 (and optionally `extra_headers`) so you can switch backends with a single
 flag instead of editing the TOML:
 
-    ./jarvis_dual --llm-preset gemini-flash --llm-smoke
+    ./jarvis-cli --llm-preset gemini-flash --llm-smoke
 
 Built-in presets live in `BUILTIN_PRESETS`. Users can define their own
 under `[llm.presets.<name>]` in `~/.config/jarvis/config.toml`, and those
 override (or extend) the built-in registry — useful for pinning your own
 OpenRouter `HTTP-Referer`, a niche model name, or a self-hosted endpoint.
 
-Listing:    ./jarvis_dual --list-llm-presets
+Listing:    ./jarvis-cli --list-llm-presets
 """
 
 from __future__ import annotations

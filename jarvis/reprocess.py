@@ -307,9 +307,9 @@ def reprocess_session_with_whisperx(
         printer(
             f"     ✏️  Assign real names to the SPEAKER_XX entries. Two options:\n"
             f"        A) interactive (recommended; play audio fragments):\n"
-            f"             ./jarvis_dual --label-speakers {session_id}\n"
+            f"             ./jarvis-cli --label-speakers {session_id}\n"
             f"        B) edit the .toml by hand, then regenerate outputs:\n"
-            f"             ./jarvis_dual --re-finalize {session_id}"
+            f"             ./jarvis-cli --re-finalize {session_id}"
         )
     elif others_profiles:
         printer(

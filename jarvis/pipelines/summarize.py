@@ -12,7 +12,7 @@ a JSON schema, and writes back to the same session folder:
 
 Triggered automatically at the end of a normal session (unless
 `auto = false` or `--no-summarize` is passed) and on demand via
-`jarvis_dual --summarize <session_id>`.
+`./jarvis-cli --summarize <session_id>`.
 
 The LLM response is expected to be split by a literal `---JSON---`
 separator line into the prose summary (first part) and a JSON payload

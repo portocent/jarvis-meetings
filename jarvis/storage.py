@@ -21,7 +21,7 @@ inside `sessions_dir`:
 Legacy: older sessions remained in a flat layout (all files directly inside
 `sessions_dir`). `resolve_session_dir()` detects both cases to preserve
 backward compatibility. To migrate legacy sessions to nested, use
-`./jarvis_dual --migrate-sessions`.
+`./jarvis-cli --migrate-sessions`.
 """
 
 from __future__ import annotations

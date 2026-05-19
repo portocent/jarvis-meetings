@@ -1,7 +1,7 @@
 """Interactive speaker labeling via CLI with `rich` + `ffplay`.
 
 Usage flow:
-    ./jarvis_dual --label-speakers session_20260519_093222
+    ./jarvis-cli --label-speakers session_20260519_093222
 
     1. Lists the detected SPEAKER_XX with stats (segs, talk time, sample text).
     2. You select one → see the top-10 fragments by duration (the longest
@@ -681,7 +681,7 @@ class Labeler:
         if answer not in ("y", "yes"):
             self.console.print(
                 f"[dim]When you want to apply it: "
-                f"./jarvis_dual --re-finalize {self.session_id}[/]"
+                f"./jarvis-cli --re-finalize {self.session_id}[/]"
             )
             return
         self._run_refinalize()
@@ -695,11 +695,11 @@ class Labeler:
             # not importable).
             self.console.print(
                 "[yellow]Could not import storage; falling back to "
-                "subprocess ./jarvis_dual --re-finalize[/]"
+                "subprocess ./jarvis-cli --re-finalize[/]"
             )
             repo_root = Path(__file__).resolve().parent.parent
             subprocess.run(
-                [str(repo_root / "jarvis_dual"), "--re-finalize", self.session_id],
+                [str(repo_root / "jarvis-cli"), "--re-finalize", self.session_id],
                 check=False,
             )
             return

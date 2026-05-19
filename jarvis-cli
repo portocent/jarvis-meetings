@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# jarvis-cli — wrapper that runs `python -m jarvis` with the right interpreter.
+#
+# Why a wrapper instead of just `python -m jarvis`? It resolves the
+# ambiguity of which Python to use. Without it, users who run from a
+# shell whose `python` points to the system interpreter (e.g. Python 3.14
+# on Arch) would end up executing Jarvis outside of the project `.venv`,
+# and the WhisperX subprocess would fail to import `whisperx` (which
+# only lives in `.venv` because it requires Python < 3.14).
+#
+# The name has a `-cli` suffix because the Python package is already
+# called `jarvis/`, and POSIX does not allow a file and a directory with
+# the same base name to coexist in the same folder.
+#
+# Usage:
+#   ./jarvis-cli                              # equivalent to `python -m jarvis`
+#   ./jarvis-cli --diarize whisperx --no-mic  # forwards every arg to the CLI
+#   ./jarvis-cli --list-sources
+#
+# Interpreter lookup order:
+#   1. $JARVIS_PYTHON (env override, for unusual setups)
+#   2. .venv/bin/python (created by ./scripts/setup.sh)
+#   3. python3 on PATH (fallback; will fail loudly if deps are missing)
+
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+pick_python() {
+    if [[ -n "${JARVIS_PYTHON:-}" ]] && [[ -x "$JARVIS_PYTHON" ]]; then
+        echo "$JARVIS_PYTHON"
+        return
+    fi
+    local venv_py="$REPO_ROOT/.venv/bin/python"
+    if [[ -x "$venv_py" ]]; then
+        echo "$venv_py"
+        return
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        command -v python3
+        return
+    fi
+    printf "Error: no Python interpreter found.\n" >&2
+    printf "       Run: ./scripts/setup.sh\n" >&2
+    exit 1
+}
+
+PY="$(pick_python)"
+cd "$REPO_ROOT"
+exec "$PY" -m jarvis "$@"

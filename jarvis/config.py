@@ -255,7 +255,7 @@ class LLMConfig:
     `[llm.presets.<name>]` in the TOML. They are merged with the built-in
     set (`jarvis.llm.presets.BUILTIN_PRESETS`) at resolve time, with
     custom presets winning on name collision. Use them with
-    `./jarvis_dual --llm-preset <name>`.
+    `./jarvis-cli --llm-preset <name>`.
     """
 
     provider: str = "openai_compat"     # registry key; only one in the MVP

@@ -157,4 +157,4 @@ echo "  3. Validate the install:"
 echo "       .venv/bin/python tools/doctor.py"
 echo
 echo "  4. Run Jarvis:"
-echo "       .venv/bin/python jarvis_dual.py --diarize whisperx"
+echo "       ./jarvis-cli --diarize whisperx"

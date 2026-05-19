@@ -651,7 +651,7 @@ def main() -> None:
             print(f"  {' ' * max_name}   {' ' * (max_src+2)}    url: {preset.base_url}")
             print(f"  {' ' * max_name}   {' ' * (max_src+2)}    key: ${preset.api_key_env}")
             print()
-        print("Use:  ./jarvis_dual --llm-preset <name> --llm-smoke")
+        print("Use:  ./jarvis-cli --llm-preset <name> --llm-smoke")
         print("Custom presets live under [llm.presets.<name>] in ~/.config/jarvis/config.toml.")
         sys.exit(0)
 
@@ -1277,10 +1277,10 @@ def main() -> None:
                                 f"✓ WhisperX complete: {len(new_profiles)} speaker(s) "
                                 f"detected. Template `<session>.speakers.toml` "
                                 f"created so you can assign names. Run:\n"
-                                f"    ./jarvis_dual --label-speakers {session_id}   "
+                                f"    ./jarvis-cli --label-speakers {session_id}   "
                                 f"(interactive, recommended)\n"
                                 f"  or edit the .toml by hand and run:\n"
-                                f"    ./jarvis_dual --re-finalize {session_id}"
+                                f"    ./jarvis-cli --re-finalize {session_id}"
                             )
                     else:
                         printer(
@@ -1308,10 +1308,10 @@ def main() -> None:
                             f"✓ Diarization complete: {len(speakers)} speaker(s) "
                             f"detected. Template `<session>.speakers.toml` "
                             f"created so you can assign names. Run:\n"
-                            f"    ./jarvis_dual --label-speakers {session_id}   "
+                            f"    ./jarvis-cli --label-speakers {session_id}   "
                             f"(interactive, recommended)\n"
                             f"  or edit the .toml by hand and run:\n"
-                            f"    ./jarvis_dual --re-finalize {session_id}"
+                            f"    ./jarvis-cli --re-finalize {session_id}"
                         )
         except Exception as e:
             printer(f"⚠️  Diarization failed (continuing without it): {e}")
@@ -1359,11 +1359,11 @@ def main() -> None:
             printer("")
             printer("➡️  Next steps (manual):")
             printer(f"   1) Label speakers (interactive, recommended):")
-            printer(f"        ./jarvis_dual --label-speakers {session_id}")
+            printer(f"        ./jarvis-cli --label-speakers {session_id}")
             printer(f"   2) Regenerate transcript with real names:")
-            printer(f"        ./jarvis_dual --re-finalize {session_id}")
+            printer(f"        ./jarvis-cli --re-finalize {session_id}")
             printer(f"   3) Run AI summary (decisions + action items):")
-            printer(f"        ./jarvis_dual --summarize {session_id}")
+            printer(f"        ./jarvis-cli --summarize {session_id}")
             printer(f"   (To auto-run the summary at session close, set "
                     f"`[summarize] auto = true` in ~/.config/jarvis/config.toml)")
         if will_auto_summarize:
@@ -1393,14 +1393,14 @@ def main() -> None:
             except LLMAuthError as e:
                 printer(
                     f"⚠️  Skip summarize (no LLM credentials): {e}\n"
-                    f"   Run later with: ./jarvis_dual --summarize {session_id}"
+                    f"   Run later with: ./jarvis-cli --summarize {session_id}"
                 )
             except LLMConfigError as e:
                 printer(f"⚠️  Skip summarize (config): {e}")
             except (LLMRateLimitError, LLMTransportError) as e:
                 printer(
                     f"⚠️  Skip summarize (provider): {e}\n"
-                    f"   Re-run later with: ./jarvis_dual --summarize {session_id}"
+                    f"   Re-run later with: ./jarvis-cli --summarize {session_id}"
                 )
             except LLMError as e:
                 printer(f"⚠️  Skip summarize: {e}")

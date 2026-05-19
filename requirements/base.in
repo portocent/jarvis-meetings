@@ -46,7 +46,7 @@ torchaudio>=2.7,<2.9
 # --- Diarización avanzada con word-level alignment ---
 # WhisperX = faster-whisper + wav2vec2 alignment + pyannote integrado.
 # Antes vivía en .venv-whisperx aparte; ahora unificado acá (mismo torch 2.8).
-# Activar con CLI: jarvis_dual.py --diarize whisperx
+# Enable with CLI: ./jarvis-cli --diarize whisperx
 whisperx>=3.8,<4
 
 # --- GPU monitoring (opcional pero recomendado para unload() de Whisper) ---

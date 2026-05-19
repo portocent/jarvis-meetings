@@ -1,14 +1,14 @@
 # ============================================================================
 # Jarvis — config.example.toml
 # ============================================================================
-# Copy it to ~/.config/jarvis/config.toml (or use `jarvis_dual.py --init-config`
+# Copy it to ~/.config/jarvis/config.toml (or use `./jarvis-cli --init-config`
 # to generate a shorter template). Every field is optional: if you don't set
 # it, Jarvis uses the code defaults (jarvis/config.py).
 #
 # Resolution priority (final winner → loser):
 #     CLI flags  >  this TOML  >  code defaults
 #
-# If you want the file in a different location: `jarvis_dual.py --config /path/mine.toml`.
+# If you want the file in a different location: `./jarvis-cli --config /path/mine.toml`.
 # To see which file got loaded, watch the "📄 Config: …" line at startup.
 # ============================================================================
 
@@ -455,7 +455,7 @@ proper_nouns = [
 # A preset is a named bundle of overrides (base_url + api_key_env + model
 # + optional extra_headers) that you activate with `--llm-preset <name>`.
 # Jarvis ships ~16 built-in presets covering OpenRouter/OpenAI/Gemini/
-# Ollama/vLLM/LM Studio. See `./jarvis_dual --list-llm-presets`.
+# Ollama/vLLM/LM Studio. See `./jarvis-cli --list-llm-presets`.
 #
 # Define your own here when you want to pin attribution headers, override
 # a built-in for your own routing proxy, or remember a niche model name.

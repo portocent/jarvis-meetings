@@ -577,7 +577,7 @@ proper_nouns = [
 # Custom LLM presets. Each [llm.presets.<name>] becomes selectable via
 # `--llm-preset <name>`. Required: base_url, api_key_env, model.
 # Optional: description, extra_headers. Shadows built-ins with the same
-# name. List all with `./jarvis_dual --list-llm-presets`.
+# name. List all with `./jarvis-cli --list-llm-presets`.
 #
 # [llm.presets.my-jarvis]
 # description = "OpenRouter Sonnet with my fork attribution"

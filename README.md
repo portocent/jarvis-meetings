@@ -35,10 +35,10 @@ meetings.
 
 ```
 assistant/
-├── jarvis_dual.py            # entry point (shim that calls the package)
-├── jarvis_dual               # shell wrapper: always uses .venv/bin/python
+├── jarvis-cli                # shell wrapper: always uses .venv/bin/python
 ├── jarvis/
 │   ├── __init__.py
+│   ├── __main__.py           # entry point: `python -m jarvis`
 │   ├── config.py             # dataclasses + autodetect device + paths
 │   ├── configfile.py         # TOML loader (~/.config/jarvis/config.toml)
 │   ├── detect.py             # devices + active window (cross-platform)
@@ -100,8 +100,8 @@ export HF_TOKEN=hf_xxx   # generate one at https://hf.co/settings/tokens
 # 5. Validate that everything is OK.
 .venv/bin/python tools/doctor.py
 
-# 6. Run (use the `./jarvis_dual` wrapper, which ALWAYS invokes .venv).
-./jarvis_dual --diarize whisperx
+# 6. Run (use the `./jarvis-cli` wrapper, which ALWAYS invokes .venv).
+./jarvis-cli --diarize whisperx
 ```
 
 ### Before your first diarization
@@ -118,19 +118,19 @@ are missing**, but the full list is:
 
 | Action | Command |
 |---|---|
-| Record a meeting with word-level diarization | `./jarvis_dual --diarize whisperx` |
-| Re-process an old session with WhisperX | `./jarvis_dual --reprocess-whisperx <id>` |
-| Label speakers while listening to audio (TUI) | `./jarvis_dual --label-speakers <id>` |
-| Regenerate MD/TXT/SRT after editing the `.speakers.toml` | `./jarvis_dual --re-finalize <id>` |
-| Migrate old sessions to the per-folder layout | `./jarvis_dual --migrate-sessions` |
+| Record a meeting with word-level diarization | `./jarvis-cli --diarize whisperx` |
+| Re-process an old session with WhisperX | `./jarvis-cli --reprocess-whisperx <id>` |
+| Label speakers while listening to audio (TUI) | `./jarvis-cli --label-speakers <id>` |
+| Regenerate MD/TXT/SRT after editing the `.speakers.toml` | `./jarvis-cli --re-finalize <id>` |
+| Migrate old sessions to the per-folder layout | `./jarvis-cli --migrate-sessions` |
 | Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
-| Smoke test the configured LLM provider | `./jarvis_dual --llm-smoke` |
-| List all LLM presets (built-in + your custom) | `./jarvis_dual --list-llm-presets` |
-| Smoke test with a specific preset | `./jarvis_dual --llm-preset gemini-flash --llm-smoke` |
-| Summarize a session (skip if unchanged) | `./jarvis_dual --summarize <id>` |
-| Force re-summarize even if unchanged | `./jarvis_dual --re-summarize <id>` |
-| Opt IN to auto-summarize for ONE run | `./jarvis_dual --auto-summarize ...` |
-| Opt OUT of auto-summarize for ONE run | `./jarvis_dual --no-summarize ...` |
+| Smoke test the configured LLM provider | `./jarvis-cli --llm-smoke` |
+| List all LLM presets (built-in + your custom) | `./jarvis-cli --list-llm-presets` |
+| Smoke test with a specific preset | `./jarvis-cli --llm-preset gemini-flash --llm-smoke` |
+| Summarize a session (skip if unchanged) | `./jarvis-cli --summarize <id>` |
+| Force re-summarize even if unchanged | `./jarvis-cli --re-summarize <id>` |
+| Opt IN to auto-summarize for ONE run | `./jarvis-cli --auto-summarize ...` |
+| Opt OUT of auto-summarize for ONE run | `./jarvis-cli --no-summarize ...` |
 
 ## Compatibility
 
@@ -255,7 +255,7 @@ See `docker/Dockerfile.test-cpu` and `Dockerfile.test-gpu` for details.
 ### Interactive (default)
 
 ```bash
-./jarvis_dual
+./jarvis-cli
 # Asks for language (es/en/auto) → mode → starts recording.
 # Ctrl+C to stop.
 ```
@@ -263,7 +263,7 @@ See `docker/Dockerfile.test-cpu` and `Dockerfile.test-gpu` for details.
 ### With flags (no prompts)
 
 ```bash
-./jarvis_dual --lang en --mode batch --title "Sprint Retro" --no-confirm
+./jarvis-cli --lang en --mode batch --title "Sprint Retro" --no-confirm
 ```
 
 ### Force CPU (MacBooks and GPU-less PCs)
@@ -278,7 +278,7 @@ Recommended shortcut:
 
 ```bash
 # Uses the lightest model and all available cores.
-./jarvis_dual --cpu --model medium
+./jarvis-cli --cpu --model medium
 ```
 
 Equivalent to `--device cpu` + `cpu_threads = os.cpu_count()` +
@@ -297,14 +297,14 @@ Typical combos:
 
 ```bash
 # MacBook M2 (10 cores), normal session: medium + int8 + all cores.
-./jarvis_dual --cpu --model medium
+./jarvis-cli --cpu --model medium
 
 # GPU-less PC with a strong CPU (e.g. Ryzen 5800X, 8c/16t): cap at physical
 # cores to avoid cache contention.
-./jarvis_dual --cpu --cpu-threads 8 --model medium
+./jarvis-cli --cpu --cpu-threads 8 --model medium
 
 # Weak laptop (4 cores): drop to small and leave 1 core free for the OS.
-./jarvis_dual --cpu --cpu-threads 3 --model small
+./jarvis-cli --cpu --cpu-threads 3 --model small
 ```
 
 Performance notes:
@@ -342,15 +342,15 @@ Performance notes:
 ### Change model
 
 ```bash
-./jarvis_dual --model large-v3-turbo --compute-type float16
+./jarvis-cli --model large-v3-turbo --compute-type float16
 ```
 
 ### Custom vocabulary for a single session
 
 ```bash
-./jarvis_dual --names "Jacobo, María, BIZSYS"
+./jarvis-cli --names "Jacobo, María, BIZSYS"
 # or from a file (one name per line, '#' to comment):
-./jarvis_dual --names-file ~/equipo.txt
+./jarvis-cli --names-file ~/equipo.txt
 ```
 
 Names passed via flag are **merged** with those from the TOML.
@@ -358,7 +358,7 @@ Names passed via flag are **merged** with those from the TOML.
 ### List detected audio devices
 
 ```bash
-./jarvis_dual --list-sources
+./jarvis-cli --list-sources
 ```
 
 ### Disable one of the streams (`--no-mic` / `--no-system`)
@@ -378,10 +378,10 @@ Examples:
 ```bash
 # Diarization test: record ONLY the system output (a video with 2 voices),
 # without my microphone adding a third phantom "speaker".
-./jarvis_dual --no-mic --diarize pyannote --title "podcast diarization test"
+./jarvis-cli --no-mic --diarize pyannote --title "podcast diarization test"
 
 # Dictation: only my voice, I don't want to capture anything from the system.
-./jarvis_dual --no-system --title "dictated notes"
+./jarvis-cli --no-system --title "dictated notes"
 ```
 
 Restrictions and behavior:
@@ -407,7 +407,7 @@ Mark important moments so the LLM prioritizes them in the summary.
 ### By signal (no text)
 
 ```bash
-kill -USR1 $(pgrep -f jarvis_dual.py)
+kill -USR1 $(pgrep -fa "python.*-m jarvis" | awk '{print $1}')
 ```
 
 ### By FIFO (with text)
@@ -426,9 +426,9 @@ Recommended integration with Hyprland.
 > (not `wofi`).
 
 ```ini
-# Bookmark without label (SIGUSR1 signal to the jarvis_dual.py process).
+# Bookmark without label (SIGUSR1 signal to the `python -m jarvis` process).
 # No picker required; ideal to mark "this was important" in the moment.
-bind = SUPER, B, exec, pkill -USR1 -f jarvis_dual.py
+bind = SUPER, B, exec, pkill -USR1 -f "python.*-m jarvis"
 
 # Labeled bookmark via FIFO (walker in dmenu mode as the picker).
 # In Omarchy the browser owns SUPER+SHIFT+B, so we use SUPER+ALT+B.
@@ -448,7 +448,7 @@ If you don't use Omarchy and your launcher is different, replace
 Equivalent for sway (`~/.config/sway/config`):
 
 ```
-bindsym $mod+b exec pkill -USR1 -f jarvis_dual.py
+bindsym $mod+b exec pkill -USR1 -f "python.*-m jarvis"
 bindsym $mod+Alt+b exec sh -c 'label=$(printf "" | walker -d -I -p "bookmark") && [ -n "$label" ] && echo "$label" > /tmp/jarvis.fifo'
 ```
 
@@ -496,10 +496,10 @@ To physically migrate them to their new folder:
 
 ```bash
 # Preview (touches nothing):
-./jarvis_dual --migrate-sessions --dry-run
+./jarvis-cli --migrate-sessions --dry-run
 
 # Actual migration:
-./jarvis_dual --migrate-sessions
+./jarvis-cli --migrate-sessions
 ```
 
 It's idempotent: sessions already in their folder are ignored. If there's
@@ -619,7 +619,7 @@ so it doesn't affect live transcription.
 
 ```bash
 # Auto-detect, no need to configure the count at all.
-./jarvis_dual --diarize pyannote
+./jarvis-cli --diarize pyannote
 ```
 
 **To bound the range if you have some hint** (improves accuracy without
@@ -628,13 +628,13 @@ pinning):
 ```bash
 # You know the team is at most 8 people (but not how many show up today).
 # This is the best lever when you don't want to pin the number.
-./jarvis_dual --diarize pyannote --max-speakers 8
+./jarvis-cli --diarize pyannote --max-speakers 8
 
 # You know there are at least 2 (you + client, but more might join).
-./jarvis_dual --diarize pyannote --min-speakers 2
+./jarvis-cli --diarize pyannote --min-speakers 2
 
 # Full band.
-./jarvis_dual --diarize pyannote --min-speakers 2 --max-speakers 5
+./jarvis-cli --diarize pyannote --min-speakers 2 --max-speakers 5
 ```
 
 **Only when you know for sure** (1:1 daily, recurring standup):
@@ -645,13 +645,13 @@ pinning):
 
 ```bash
 # 1:1 with a client → 1 other voice on 'others'.
-./jarvis_dual --diarize pyannote --num-speakers 1
+./jarvis-cli --diarize pyannote --num-speakers 1
 
 # Standup with 4 attendees besides you.
-./jarvis_dual --diarize pyannote --num-speakers 4
+./jarvis-cli --diarize pyannote --num-speakers 4
 
 # Same hints work on the WhisperX backend.
-./jarvis_dual --diarize whisperx --num-speakers 4
+./jarvis-cli --diarize whisperx --num-speakers 4
 ```
 
 Or leave it as a default in the config (same thing: if you leave it all
@@ -698,7 +698,7 @@ Edit the values with the real names and regenerate the derived outputs
 with the names):
 
 ```bash
-./jarvis_dual --re-finalize session_20260517_160000
+./jarvis-cli --re-finalize session_20260517_160000
 ```
 
 #### Option B: interactive TUI with audio (`--label-speakers`)
@@ -707,7 +707,7 @@ If the meeting had a lot of speakers or you're not sure who is who just
 from reading, open the interactive tool:
 
 ```bash
-./jarvis_dual --label-speakers session_20260517_160000
+./jarvis-cli --label-speakers session_20260517_160000
 ```
 
 It shows a table with the detected SPEAKER_XX entries (stats: segs, talk
@@ -795,7 +795,7 @@ Typical cases:
   meeting.
 
 ```bash
-./jarvis_dual --reprocess-whisperx session_20260519_093222 \
+./jarvis-cli --reprocess-whisperx session_20260519_093222 \
     --max-speakers 10 \
     --lang en
 ```
@@ -969,10 +969,10 @@ The first `--diarize whisperx` downloads the wav2vec2 alignment model
 
 ```bash
 # Replaces the default pyannote pipeline. Same hint flags.
-./jarvis_dual --diarize whisperx --max-speakers 3
+./jarvis-cli --diarize whisperx --max-speakers 3
 
 # Combinable with CPU-only.
-./jarvis_dual --cpu --diarize whisperx --max-speakers 3 --no-mic
+./jarvis-cli --cpu --diarize whisperx --max-speakers 3 --no-mic
 ```
 
 When the session closes you'll see:
@@ -1089,9 +1089,9 @@ talks to all of these by changing three fields (`base_url`,
 export OPENROUTER_API_KEY=sk-or-...
 
 # 2) Smoke test the stack
-./jarvis_dual --llm-smoke
+./jarvis-cli --llm-smoke
 # or with a custom prompt:
-./jarvis_dual --llm-smoke "What is the capital of France?"
+./jarvis-cli --llm-smoke "What is the capital of France?"
 ```
 
 Expected output:
@@ -1158,7 +1158,7 @@ The `--llm-preset` flag applies a named bundle of overrides on top of the
 config, just for that run. List all available presets with:
 
 ```bash
-./jarvis_dual --list-llm-presets
+./jarvis-cli --list-llm-presets
 ```
 
 Built-in (16, abbreviated):
@@ -1186,14 +1186,14 @@ Examples:
 
 ```bash
 # Try Gemini Flash (free tier) once, without changing the config
-./jarvis_dual --llm-preset gemini-flash --llm-smoke "Tell me a joke"
+./jarvis-cli --llm-preset gemini-flash --llm-smoke "Tell me a joke"
 
 # Compare two models on the same prompt
-./jarvis_dual --llm-preset openrouter-claude    --llm-smoke "Summarize TCP/IP"
-./jarvis_dual --llm-preset openrouter-deepseek  --llm-smoke "Summarize TCP/IP"
+./jarvis-cli --llm-preset openrouter-claude    --llm-smoke "Summarize TCP/IP"
+./jarvis-cli --llm-preset openrouter-deepseek  --llm-smoke "Summarize TCP/IP"
 
 # Use a local Ollama model when you're offline
-./jarvis_dual --llm-preset ollama --llm-smoke
+./jarvis-cli --llm-preset ollama --llm-smoke
 ```
 
 #### Custom presets
@@ -1220,8 +1220,8 @@ model       = "gpt-4o"
 Then:
 
 ```bash
-./jarvis_dual --llm-preset my-jarvis --llm-smoke
-./jarvis_dual --llm-preset corp --llm-smoke
+./jarvis-cli --llm-preset my-jarvis --llm-smoke
+./jarvis-cli --llm-preset corp --llm-smoke
 ```
 
 ### Audit log
@@ -1316,11 +1316,11 @@ commands you need next:
 ```
 ➡️  Next steps (manual):
    1) Label speakers (interactive, recommended):
-        ./jarvis_dual --label-speakers session_20260519_103000
+        ./jarvis-cli --label-speakers session_20260519_103000
    2) Regenerate transcript with real names:
-        ./jarvis_dual --re-finalize session_20260519_103000
+        ./jarvis-cli --re-finalize session_20260519_103000
    3) Run AI summary (decisions + action items):
-        ./jarvis_dual --summarize session_20260519_103000
+        ./jarvis-cli --summarize session_20260519_103000
 ```
 
 #### Auto-trigger (opt-in)
@@ -1336,11 +1336,11 @@ later, you can enable auto:
   ```
 - **For one recording only**, pass `--auto-summarize` on the command:
   ```bash
-  ./jarvis_dual --diarize whisperx --auto-summarize
+  ./jarvis-cli --diarize whisperx --auto-summarize
   ```
 - **Inverse**: disable auto for one run when it's globally enabled:
   ```bash
-  ./jarvis_dual --diarize whisperx --no-summarize
+  ./jarvis-cli --diarize whisperx --no-summarize
   ```
 
 > **Note**: `--summarize <id>` is a standalone command (it does NOT
@@ -1358,13 +1358,13 @@ Run on an existing session at any time:
 
 ```bash
 # Skips if the transcript hasn't changed since last run
-./jarvis_dual --summarize session_20260519_093222
+./jarvis-cli --summarize session_20260519_093222
 
 # Force a fresh call even if the hash matches
-./jarvis_dual --re-summarize session_20260519_093222
+./jarvis-cli --re-summarize session_20260519_093222
 
 # Try a different model just for this run
-./jarvis_dual --re-summarize session_20260519_093222 --llm-preset gemini-flash
+./jarvis-cli --re-summarize session_20260519_093222 --llm-preset gemini-flash
 ```
 
 ### Output language
@@ -1468,14 +1468,14 @@ $EDITOR ~/.config/jarvis/config.toml
 Or let Jarvis generate a briefer template for you:
 
 ```bash
-./jarvis_dual --init-config       # creates ~/.config/jarvis/config.toml
-./jarvis_dual --init-config --force   # overwrites if it already exists
+./jarvis-cli --init-config       # creates ~/.config/jarvis/config.toml
+./jarvis-cli --init-config --force   # overwrites if it already exists
 ```
 
 And to use a TOML outside the canonical location:
 
 ```bash
-./jarvis_dual --config /path/to/my-config.toml
+./jarvis-cli --config /path/to/my-config.toml
 ```
 
 When Jarvis loads a file it confirms it on startup with
@@ -1520,7 +1520,7 @@ route the system audio to it (multi-output in Audio MIDI Setup).
 ffmpeg -f avfoundation -list_devices true -i ""   # list indices
 export JARVIS_MIC=":0"        # default mic
 export JARVIS_MONITOR=":2"    # BlackHole 2ch (adjust the index)
-./jarvis_dual
+./jarvis-cli
 ```
 
 ### Windows
@@ -1529,7 +1529,7 @@ export JARVIS_MONITOR=":2"    # BlackHole 2ch (adjust the index)
 ffmpeg -f dshow -list_devices true -i dummy
 set JARVIS_MIC=audio=Microphone (Realtek)
 set JARVIS_MONITOR=audio=Stereo Mix (Realtek)
-.venv\Scripts\python.exe jarvis_dual.py
+.venv\Scripts\python.exe -m jarvis
 ```
 
 ## Roadmap

@@ -3,7 +3,7 @@
 Two ways to mark an important moment during the session:
 
   1. SIGUSR1 to the Jarvis process (no label, marks the instant).
-       kill -USR1 $(pgrep -f jarvis_dual.py)
+       kill -USR1 $(pgrep -f "python.*-m jarvis")
 
   2. A line written to a FIFO (with optional label, recommended for WM shortcuts).
        echo "key decision about the rollout" > /tmp/jarvis.fifo

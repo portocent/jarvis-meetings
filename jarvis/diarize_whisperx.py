@@ -182,8 +182,8 @@ class WhisperXDiarizer(Diarizer):
                 "⚠️  WhisperX: no Python with `whisperx` installed was found.\n"
                 f"   sys.executable: {sys.executable}\n"
                 "   Check one of these:\n"
-                "     a) Start Jarvis with `.venv/bin/python jarvis_dual.py ...`\n"
-                "        (or use the `./jarvis_dual ...` wrapper)\n"
+                "     a) Start Jarvis with `./jarvis-cli ...` (the wrapper picks the right interpreter)\n"
+                "        or, equivalently, `.venv/bin/python -m jarvis ...`\n"
                 "     b) Reinstall deps: `./scripts/setup.sh --recreate`\n"
                 "     c) If you use a custom venv, export: JARVIS_WHISPERX_PYTHON=/path/to/python\n"
                 "Skipping WhisperX, live transcription preserved.",
@@ -330,7 +330,7 @@ class WhisperXDiarizer(Diarizer):
             3. sys.executable IF it has whisperx importable (ideal case:
                the user started Jarvis with .venv/bin/python directly).
             4. The repo's .venv/bin/python if it exists AND has whisperx.
-               (typical case: the user started Jarvis with `python jarvis_dual.py`
+               (typical case: the user started Jarvis with `python -m jarvis`
                using the system python, which does NOT have whisperx.)
             5. None (no python with whisperx was found).
         """

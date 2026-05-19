@@ -181,7 +181,7 @@ def main() -> None:
     if transcribe_result is None:
         die(
             "Persistent CUDA OOM even with batch_size=2. Fixes:\n"
-            "  1) Force CPU: `--diarize whisperx` together with `--cpu` in jarvis_dual.py\n"
+            "  1) Force CPU: `./jarvis-cli --diarize whisperx --cpu`\n"
             "  2) Use a lighter model in [diarize.whisperx].model = \"medium\"\n"
             "  3) Free VRAM (close browser/IDE/other models)\n"
             "  4) Change compute_type: in config [diarize.whisperx].compute_type = \"int8_float16\""

@@ -503,7 +503,7 @@ def main() -> int:
         print(f"\n{C_YELLOW}There are warnings: Jarvis can run but with limitations.{C_RESET}")
     else:
         print(f"\n{C_GREEN}All green. You're ready to run Jarvis:{C_RESET}")
-        print(f"  {C_BLUE}.venv/bin/python jarvis_dual.py --diarize whisperx{C_RESET}")
+        print(f"  {C_BLUE}./jarvis-cli --diarize whisperx{C_RESET}")
     return 0
 
 

@@ -362,7 +362,10 @@ proper_nouns = [
 # device = "auto"
 
 # Hints for clustering. Leave commented (or 0/"auto") to auto-detect.
-# Set num_speakers ONLY if you know it for sure (e.g. 1:1 meeting → 2).
+# These count OTHER people on the 'others' side (you are auto-counted as 1
+# on the mic side). Set num_speakers ONLY if you know it for sure
+# (e.g. 1:1 with a client → 1; standup with 4 attendees besides you → 4).
+# Same flags apply to both pyannote and whisperx backends.
 # num_speakers = 0
 # min_speakers = 2
 # max_speakers = 6

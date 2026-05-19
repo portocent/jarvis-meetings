@@ -305,9 +305,11 @@ def reprocess_session_with_whisperx(
         outputs["speakers_toml"] = speakers_toml_path
         printer(f"   • speakers_toml: {speakers_toml_path}")
         printer(
-            f"     ✏️  Edit the names and run:\n"
-            f"        ./jarvis_dual --re-finalize {session_id}\n"
-            f"     to apply the mapping to the derived outputs."
+            f"     ✏️  Assign real names to the SPEAKER_XX entries. Two options:\n"
+            f"        A) interactive (recommended; play audio fragments):\n"
+            f"             ./jarvis_dual --label-speakers {session_id}\n"
+            f"        B) edit the .toml by hand, then regenerate outputs:\n"
+            f"             ./jarvis_dual --re-finalize {session_id}"
         )
     elif others_profiles:
         printer(

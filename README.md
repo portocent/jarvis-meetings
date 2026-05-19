@@ -623,13 +623,19 @@ pinning):
 
 **Only when you know for sure** (1:1 daily, recurring standup):
 
+> The hint applies to the `others.wav` only — your own voice is auto-counted
+> as 1 on the mic side. So `--num-speakers N` means "N other people in the
+> meeting" (not counting you). The same flags work with both backends.
+
 ```bash
-# 1:1 → 2 speakers exactly on the 'others' side... wait, you talk on the
-# mic ('you' side), so on the 'others' side there's only 1 voice.
+# 1:1 with a client → 1 other voice on 'others'.
 ./jarvis_dual --diarize pyannote --num-speakers 1
 
-# Standup where you know 4 people will join (not counting yourself).
+# Standup with 4 attendees besides you.
 ./jarvis_dual --diarize pyannote --num-speakers 4
+
+# Same hints work on the WhisperX backend.
+./jarvis_dual --diarize whisperx --num-speakers 4
 ```
 
 Or leave it as a default in the config (same thing: if you leave it all

@@ -72,8 +72,11 @@ def write_speakers_template(
         with open(path, "w", encoding="utf-8") as f:
             f.write(
                 "# Mapping of SPEAKER_XX → real name for this session.\n"
-                "# Edit the values and regenerate the outputs with:\n"
-                f"#     jarvis --re-finalize {session_id}\n"
+                "# Two ways to fill it in:\n"
+                f"#   A) interactive (recommended; plays audio fragments):\n"
+                f"#        jarvis --label-speakers {session_id}\n"
+                f"#   B) edit the values below by hand, then regenerate outputs:\n"
+                f"#        jarvis --re-finalize {session_id}\n"
                 "# The JSON keeps the raw IDs as the source of truth;\n"
                 "# this mapping is applied to MD/TXT/SRT on regeneration.\n"
                 "\n"

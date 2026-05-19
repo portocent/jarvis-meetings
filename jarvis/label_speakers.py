@@ -237,7 +237,9 @@ def write_speakers_toml(
     lines = [
         "# Mapping of SPEAKER_XX → real name for this session.",
         "# Edited interactively with `--label-speakers`.",
-        "# Regenerate the derived outputs with:",
+        "# Re-open the TUI any time to add/fix names:",
+        f"#     jarvis --label-speakers {session_id}",
+        "# Or edit the values below by hand and regenerate outputs with:",
         f"#     jarvis --re-finalize {session_id}",
         "# The JSON keeps the raw IDs as the source of truth.",
         "",

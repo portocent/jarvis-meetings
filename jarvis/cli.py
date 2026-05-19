@@ -138,21 +138,25 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--num-speakers", type=int, default=None,
-        help="Hint for pyannote: EXACT number of speakers on the "
-        "'others' side. Use ONLY if you know it for sure (1:1 → 2, recurring "
-        "standup with known attendance). Default: auto-detect — "
-        "the norm for meetings where you don't know the count until the end.",
+        help="Hint for the diarization backend (pyannote and whisperx): EXACT "
+        "number of OTHER people on the 'others' side (you are auto-counted as "
+        "1 on the mic side, so a 1:1 with a client = 1). Use ONLY if you know "
+        "it for sure (recurring standup with known attendance). "
+        "Default: auto-detect — the norm for meetings where you don't know "
+        "the count until the end.",
     )
     p.add_argument(
         "--min-speakers", type=int, default=None,
-        help="Hint for pyannote: LOWER bound on the number of speakers "
-        "(useful if you know there will be at least N). Default: no bound.",
+        help="Hint for the diarization backend (pyannote and whisperx): LOWER "
+        "bound on the number of speakers in 'others' (useful if you know "
+        "there will be at least N). Default: no bound.",
     )
     p.add_argument(
         "--max-speakers", type=int, default=None,
-        help="Hint for pyannote: UPPER bound on the number of speakers "
-        "(useful to cap the max team size, e.g. 8). Default: "
-        "no bound. Improves accuracy without needing the exact number.",
+        help="Hint for the diarization backend (pyannote and whisperx): UPPER "
+        "bound on the number of speakers in 'others' (useful to cap the max "
+        "team size, e.g. 8). Default: no bound. Improves accuracy without "
+        "needing the exact number.",
     )
     p.add_argument(
         "--diarize-device", choices=["auto", "cuda", "cpu", "mps"],
@@ -1021,7 +1025,11 @@ def main() -> None:
                             printer(
                                 f"✓ WhisperX complete: {len(new_profiles)} speaker(s) "
                                 f"detected. Template `<session>.speakers.toml` "
-                                f"created so you can assign names."
+                                f"created so you can assign names. Run:\n"
+                                f"    ./jarvis_dual --label-speakers {session_id}   "
+                                f"(interactive, recommended)\n"
+                                f"  or edit the .toml by hand and run:\n"
+                                f"    ./jarvis_dual --re-finalize {session_id}"
                             )
                     else:
                         printer(
@@ -1048,7 +1056,11 @@ def main() -> None:
                         printer(
                             f"✓ Diarization complete: {len(speakers)} speaker(s) "
                             f"detected. Template `<session>.speakers.toml` "
-                            f"created so you can assign names."
+                            f"created so you can assign names. Run:\n"
+                            f"    ./jarvis_dual --label-speakers {session_id}   "
+                            f"(interactive, recommended)\n"
+                            f"  or edit the .toml by hand and run:\n"
+                            f"    ./jarvis_dual --re-finalize {session_id}"
                         )
         except Exception as e:
             printer(f"⚠️  Diarization failed (continuing without it): {e}")

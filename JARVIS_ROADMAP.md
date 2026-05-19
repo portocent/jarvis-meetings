@@ -219,6 +219,24 @@ Prioridad alta: bloquea que `summary.md` / `decisions.json` /
       Guarda al `.speakers.toml` en cada cambio (durable contra Ctrl+C) y
       ofrece auto re-finalize al salir. Reduce ~10× el tiempo de etiquetado
       vs editar a mano cuando el usuario no reconoce voces solo por texto
+  - [x] **Playback interruptible**: `ffplay` lanzado vía `Popen` no-bloqueante
+        con polling de stdin via `select.select` cada 200ms. Enter durante la
+        reproducción termina el fragmento y vuelve al prompt
+  - [x] **Robustez de TTY** (fix del `^M` en input): `termios` + `tty` para
+        forzar modo cooked al entrar al TUI y restaurarlo al salir.
+        Defensa contra sounddevice/portaudio/torch dejando la terminal en
+        raw mode tras los imports. `_sanitize()` adicional como red de
+        seguridad para limpiar control chars del input
+  - [x] **Visual feedback de progreso**: checkmarks `✓` para speakers
+        asignados / `·` para pendientes, conditional green styling de filas
+        asignadas, contador `7/8 con nombre` en el título con coloreado
+        dinámico (gris/amarillo/verde), summary en footer
+  - [x] **Auto-detección de WAV correcto por speaker**: rol `you` → mic.wav,
+        rol `others` (SPEAKER_XX) → others.wav. Aviso explícito si el WAV
+        necesario no existe (sesión sin mic o sin system)
+  - [x] **TOML round-trip seguro**: `read_speakers_toml` + `write_speakers_toml`
+        con escape de comillas, preservación de comentarios de stats, no pisa
+        nombres ya editados
 - [x] **Layout por sesión: una carpeta por reunión** (2026-05-19). Cada
       sesión vive en `sessions_dir/<id>/` agrupando todos sus archivos
       (`.wav` / `.json` / `.md` / `.txt` / `.srt` / `.metrics.json` /
@@ -391,6 +409,75 @@ solo falta el binding.
 > ⚠️ Consolidado en §5.23 junto con el resto de medidas de privacidad/seguridad.
 
 - [ ] ~~`age` o `gocryptfs` sobre `~/Jarvis_Logs/`~~ → ver §5.23
+
+### 4.17 Reproducibilidad, diagnóstico y tooling — **✅ completado 2026-05-17 / 19**
+
+Subsección creada retroactivamente para documentar la infra que se construyó
+en el camino y no estaba en el roadmap original. **Habilitador silencioso
+de las Fases B/C/D**: sin esto, compartir el proyecto entre máquinas o
+debuggear un CUDA OOM exigía horas de yak-shaving.
+
+**Gestión de dependencias reproducible (`uv` + lockfiles)**
+
+- [x] Migración del proyecto a `uv` con Python 3.13 dedicado en `.venv/`
+      (resuelve incompatibilidad PEP 668 de Arch + Python 3.14)
+- [x] Pipeline `requirements/*.in` (high-level) + `*.lock` (resueltos
+      deterministas) compilados con `uv pip compile`
+- [x] **Unificación de venvs** (2026-05-17 tarde): pineamos
+      `torch>=2.7,<2.9` (CU12 nativo) y mergeamos WhisperX al venv
+      principal. Resultado: −7 GB de disco, 1 solo lockfile, setup en
+      ~3 min en máquina limpia
+- [x] `requirements/README.md` con workflow `compile → sync` y cuándo
+      recompilar
+- [x] Lockfiles versionados en git para garantizar bit-perfect reproducción
+
+**Bootstrap cross-platform**
+
+- [x] `scripts/setup.sh` idempotente: detecta OS/arch, instala `uv` si
+      falta, crea venv, sincroniza lock, valida ffmpeg/portaudio.
+      Soporta `--recreate` para nuke + rebuild
+- [x] Wrapper shell `./jarvis_dual` que SIEMPRE invoca
+      `.venv/bin/python jarvis_dual.py` — elimina la clase de bugs
+      donde el usuario corre `python jarvis_dual.py` con el sistema y
+      WhisperX no se encuentra (problema reportado por el usuario el
+      2026-05-19)
+
+**Diagnóstico (`tools/doctor.py`)**
+
+- [x] Verifica Python, ffmpeg, ffplay, pactl, sounddevice
+- [x] Detecta GPU CUDA + versión + libs disponibles
+- [x] Comprueba presencia de `whisperx`, `pyannote.audio`, `faster_whisper`
+      en el venv activo
+- [x] Imprime resumen accionable: qué está OK, qué falta, comandos
+      sugeridos para arreglar
+
+**Manejo robusto de CUDA (CU12 vs CU13)**
+
+- [x] `setup_cuda_libs()` con detección dual: busca
+      `nvidia/cublas/lib`, `nvidia/cu12/lib`, `nvidia/cu13/lib` y los
+      agrega todos al `LD_LIBRARY_PATH` antes de importar
+      faster-whisper / WhisperX
+- [x] Coexistencia limpia: `torch 2.8` (CU12) + `nvidia-cublas-cu12`
+      explícito + WhisperX usando CU12 sin conflictos
+- [x] Banner de device al arrancar (`_print_device_banner`) que
+      muestra GPU detectada / fallback a CPU + razón, eliminando la
+      duda silenciosa "¿está usando la GPU realmente?"
+
+**Tooling de análisis**
+
+- [x] `tools/compare_models.py` — comparativa Whisper `large-v3` vs
+      `medium` vs `small` sobre el mismo WAV (CPU o CUDA): mide load
+      time, transcribe time, realtime factor, Jaccard de vocabulario
+      vs baseline, dump de primeras N líneas para inspección manual.
+      **Justificó datamente** el snappy-mode auto-tune de WhisperX
+      (Jaccard 0.953 medium vs large-v3 en podcast técnico)
+- [x] `tools/spike_whisperx.py` — runner standalone para procesar un
+      WAV con WhisperX y emitir `.whisperx.md`. Auto-detecta GPU,
+      soporta `--cpu-threads`, hace pre-import threading env setup
+- [x] `tools/run_whisperx.py` — subprocess oficial invocado por
+      `WhisperXDiarizer` con contract JSON estable, retry-on-OOM
+      (batch halving), CPU threading optimization, error parsing
+      con hints accionables
 
 ---
 
@@ -849,6 +936,54 @@ debate.
 - [x] Bench en GPU NVIDIA: con cuda el re-pass baja de ~3 min a ~100 s
       sobre audio de 57 min (33× realtime). Suficiente para hacerlo
       candidato como default en GPUs ≥8 GB VRAM en una fase futura
+- [x] **Liberación de VRAM antes del re-pass**: `Transcriber.unload()` +
+      `torch.cuda.empty_cache()` al cerrar la captura, antes de lanzar
+      WhisperX. Libera ~1.96 GB (modelo `medium` del live) para que el
+      `large-v3` del re-pass entre cómodo en GPUs de 8-12 GB sin OOM
+- [x] **Retry-on-OOM** en `tools/run_whisperx.py`: si CUDA OOM con
+      `batch_size=N`, reintenta con `batch_size=N/2` hasta llegar a 2.
+      Cubre el edge case donde una sesión muy larga acumula activations
+- [x] **CPU threading optimization completo** para WhisperX:
+      `--cpu-threads N` (default auto = todos los cores) en
+      `tools/spike_whisperx.py` y `tools/run_whisperx.py`; setea
+      `OMP_NUM_THREADS` / `MKL_NUM_THREADS` / `OPENBLAS_NUM_THREADS` /
+      `NUMEXPR_NUM_THREADS` ANTES de los imports (necesario para que
+      los kernels nativos los lean), `torch.set_num_threads()` +
+      `torch.set_num_interop_threads()`, y pasa `threads=` a
+      `whisperx.load_model`. Aprovecha MacBooks sin GPU y PCs Linux/
+      Windows sin CUDA al máximo
+- [x] **Tracking `cfg.user_overrides`**: el auto-tune snappy-mode
+      solo aplica si el usuario NO seteó explícitamente esos
+      parámetros (en `config.toml` o CLI). Si el usuario fijó
+      `whisper.model_size = "large-v3"` en su config, Jarvis lo
+      respeta y no degrada a `medium` aunque el backend sea WhisperX
+- [x] **Smart `_resolve_python_bin`** en `WhisperXDiarizer`: prioriza
+      `JARVIS_WHISPERX_PYTHON` env var → `cfg.python_bin` → chequea
+      si `sys.executable` tiene WhisperX importable → fallback a
+      `REPO_ROOT/.venv/bin/python`. Eliminó la clase de bugs donde el
+      usuario invocaba `python jarvis_dual.py` con el sistema sin
+      WhisperX y el subprocess fallaba con `ModuleNotFoundError`
+- [x] **Error parsing accionable** en `WhisperXDiarizer`: detecta
+      patrones comunes en stderr del subprocess (CUDA OOM, HF_TOKEN
+      missing, model not found) y reformatea el error con hints
+      específicos en vez del traceback crudo de WhisperX
+- [x] **Fix de phantom speaker `others`**: segments donde pyannote no
+      logra asignar speaker_id ahora reciben `SPEAKER_UNKNOWN` en lugar
+      del rol genérico `others`. Eliminó una entrada espuria en la
+      tabla "per speaker" del MD final
+- [x] **Backup defensivo del JSON** en `--reprocess-whisperx`: antes de
+      regenerar, copia el JSON original como `<id>.json.bak.<YYYYMMDD_HHMMSS>`.
+      Permite undo si el reprocess sale peor que el live
+- [x] **Metadata refresh post-reprocess**: `_resolve_effective_whisperx_runtime`
+      en `jarvis/reprocess.py` resuelve `auto/auto/auto` a los valores
+      reales (`large-v3 / cuda / float16`) para que el MD regenerado no
+      muestre metadata stale del run live anterior
+- [x] **`run_whisperx_on_session_wavs` helper compartido** en
+      `jarvis/reprocess.py`: orquesta WhisperX sobre mic+others
+      independientes (mic con `num_speakers=1` para evitar
+      sobre-segmentación; others con hints del usuario). Reusable
+      desde el flujo live (cli.py post-finalize) y el offline
+      (`--reprocess-whisperx`), garantizando outputs equivalentes
 - [ ] Segundo spike con audio que SÍ tenga overlap real (retrospectiva,
       backchannels, interrupciones), para cuantificar el beneficio de
       word-level vs segment-level attribution
@@ -908,6 +1043,16 @@ distinto (no comparte cache con faster-whisper).
      no_speech_prob, llamado desde `cli.py::main()` post-shutdown
    - Sección "Métricas de calidad" en README con tabla síntoma → acción
      y ejemplos `jq`
+
+3. **§4.17 — Reproducibilidad, diagnóstico y tooling** ✅
+   - `uv` + lockfiles (`base.in/.lock`) versionados; setup en máquina
+     limpia ~3 min
+   - Unificación de venv (Jarvis + WhisperX en uno solo, −7 GB)
+   - `scripts/setup.sh` cross-platform + wrapper `./jarvis_dual`
+   - `tools/doctor.py` para diagnosticar entorno
+   - `setup_cuda_libs()` con detección dual CU12/CU13 +
+     `_print_device_banner` al arranque
+   - Tooling: `compare_models.py`, `spike_whisperx.py`, `run_whisperx.py`
 
 **Fase A.bis — postergados conscientemente** (NO hacer hasta que muerda):
 

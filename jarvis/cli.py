@@ -185,6 +185,17 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--label-speakers", metavar="SESSION_ID",
+        help=(
+            "Modo interactivo: abre una TUI con `rich` que lista los "
+            "SPEAKER_XX detectados, te deja reproducir fragmentos "
+            "representativos (vía ffplay) y asignar nombres reales que se "
+            "guardan al `<session>.speakers.toml`. Al salir ofrece correr "
+            "--re-finalize automáticamente para regenerar MD/TXT/SRT con "
+            "los nombres."
+        ),
+    )
+    p.add_argument(
         "--config",
         help=(
             "Ruta a un TOML de configuración. Default: ~/.config/jarvis/config.toml "
@@ -542,6 +553,21 @@ def main() -> None:
         print(f"📦 Sesión {args.re_finalize} regenerada:")
         for kind, path in outputs.items():
             print(f"   • {kind}: {path}")
+        sys.exit(0)
+
+    # --label-speakers: TUI interactivo para asignar nombres a SPEAKER_XX
+    # escuchando fragmentos. Solo necesita el config para resolver sessions_dir.
+    if args.label_speakers:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        from .label_speakers import label_speakers_cli
+
+        label_speakers_cli(cfg.paths.sessions_dir, args.label_speakers)
         sys.exit(0)
 
     # --reprocess-whisperx: re-transcribe ambos WAVs desde cero y regenera

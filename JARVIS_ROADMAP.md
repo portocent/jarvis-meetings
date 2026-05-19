@@ -213,6 +213,12 @@ Prioridad alta: bloquea que `summary.md` / `decisions.json` /
 - [x] Mapping semi-manual: `<session>.speakers.toml` editable
       post-sesión; auto-creación de template con stats por SPEAKER_XX
       al terminar la diarización
+- [x] TUI interactivo `--label-speakers <session_id>` con `rich` + `ffplay`:
+      lista SPEAKER_XX detectados, reproduce top-N fragmentos por duración
+      (slice del WAV sin temp files), permite asignar nombres con `name <X>`.
+      Guarda al `.speakers.toml` en cada cambio (durable contra Ctrl+C) y
+      ofrece auto re-finalize al salir. Reduce ~10× el tiempo de etiquetado
+      vs editar a mano cuando el usuario no reconoce voces solo por texto
 - [x] Comando `jarvis --re-finalize <session_id>` que regenera
       MD/TXT/SRT aplicando el mapping editado; el JSON conserva los
       IDs crudos como source of truth

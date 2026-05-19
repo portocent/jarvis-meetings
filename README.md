@@ -508,7 +508,7 @@ backend = "pyannote"
 
 ### Asignar nombres reales (`<session>.speakers.toml`)
 
-Al terminar una sesión con `pyannote`, Jarvis crea un template:
+Al terminar una sesión con `pyannote` o `whisperx`, Jarvis crea un template:
 
 ```
 ~/Jarvis_Logs/sessions/session_2026-05-17_16-00-00.speakers.toml
@@ -522,20 +522,70 @@ SPEAKER_00 = ""  # 47 segmentos, 12.3 min hablados
 SPEAKER_01 = ""  # 22 segmentos, 5.8 min hablados
 ```
 
+#### Opción A: editar a mano (rápido si reconocés las voces por el texto)
+
 Editá los valores con los nombres reales y regenerá los outputs
 derivados (no re-transcribe ni re-diariza, solo reescribe MD/TXT/SRT
 con los nombres):
 
 ```bash
-python jarvis_dual.py --re-finalize session_2026-05-17_16-00-00
+./jarvis_dual --re-finalize session_2026-05-17_16-00-00
 ```
 
-El `.json` principal conserva los IDs crudos (`SPEAKER_00`) como
-source of truth, por si querés rehacer el mapping más adelante.
+#### Opción B: TUI interactivo con audio (`--label-speakers`)
 
-> **Voice fingerprinting automático** (mapeo cross-session sin editar
-> `speakers.toml` cada vez) está planificado para una fase posterior.
-> Por ahora, con cada cara nueva editás el toml una vez y listo.
+Si la reunión tuvo muchos speakers o no estás seguro de quién es quién
+solo leyendo, abrí la herramienta interactiva:
+
+```bash
+./jarvis_dual --label-speakers session_2026-05-17_16-00-00
+```
+
+Te muestra una tabla con los SPEAKER_XX detectados (stats: segs, talk
+time, sample text), seleccionás uno, y para cada speaker te lista los
+top-10 fragmentos por duración (los más largos suelen ser monólogos
+limpios, ideales para identificar voz). Reproducís cada fragmento con
+`<N>` (lo toca con `ffplay` sobre el WAV maestro, sin temp files), y
+cuando lo identificás escribís `name Juan` para guardarlo en el toml.
+
+```
+🎤 SPEAKER_02  (114 segs, 06:43 talk, 1067 words)
+   WAV: session_20260519_093222.others.wav
+
+  ┌───┬─────────────────┬──────┬─────────────────────────────────┐
+  │ N │ Tiempo          │  Dur │ Texto                           │
+  ├───┼─────────────────┼──────┼─────────────────────────────────┤
+  │ 1 │ 17:04 → 17:25   │ 21.6s│ do whatever she wants to the…   │
+  │ 2 │ 18:26 → 18:46   │ 19.2s│ ordering part the the only thing│
+  │ … │                 │      │                                 │
+  └───┴─────────────────┴──────┴─────────────────────────────────┘
+
+Comandos: <N> reproducir · name <X> asignar · clear · skip · back
+> 1
+▶ 17:04 → 17:25  "do whatever she wants to the board..."
+  (Ctrl+C para cortar)
+
+> name Juan
+✓ SPEAKER_02 → "Juan" guardado.
+```
+
+Cada `name` se guarda al instante en el `.speakers.toml` (nunca perdés
+trabajo si te interrumpen). Al salir te ofrece correr `--re-finalize`
+automáticamente para aplicar el mapping.
+
+**Requisitos**: `ffplay` (viene con `ffmpeg`, ya dep transitiva del
+proyecto) y un terminal con soporte de input (no funciona sobre `ssh`
+sin TTY ni si lo redirigís a un pipe).
+
+#### Source of truth
+
+El `.json` principal conserva los IDs crudos (`SPEAKER_00`) como source
+of truth, por si querés rehacer el mapping más adelante. El `.toml` es
+editable cuantas veces quieras: cada `--re-finalize` lo aplica.
+
+> **Voice fingerprinting automático** (mapeo cross-session sin etiquetar
+> de nuevo cada sesión) está planificado para una fase posterior. Por
+> ahora, con cada cara nueva editás el toml una vez (o usás el TUI) y listo.
 
 ### Reproceso completo con WhisperX (`--reprocess-whisperx`)
 

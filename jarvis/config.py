@@ -195,11 +195,141 @@ class DiarizeConfig:
 
 
 @dataclass
+class OpenAICompatibleConfig:
+    """Configuration for the OpenAI Chat Completions HTTP protocol (§5.17).
+
+    The same client speaks to ALL of these providers by just changing
+    `base_url` + `api_key_env` + `model`:
+
+      - OpenRouter (default; gateway to Claude/GPT/Gemini/Llama/etc.):
+            base_url    = https://openrouter.ai/api/v1
+            api_key_env = OPENROUTER_API_KEY
+            model       = "anthropic/claude-sonnet-4.5" | "openai/gpt-4o" | ...
+      - OpenAI direct:
+            base_url    = https://api.openai.com/v1
+            api_key_env = OPENAI_API_KEY
+            model       = "gpt-4o"
+      - Ollama (local):
+            base_url    = http://localhost:11434/v1
+            api_key_env = OLLAMA_API_KEY  (any non-empty value; not validated)
+            model       = "llama3.1:8b"
+      - vLLM / LM Studio (local):
+            base_url    = http://localhost:8000/v1   (vLLM) or :1234 (LM Studio)
+            api_key_env = (any)
+            model       = (whatever you served / loaded)
+
+    For local URLs (localhost / 127.0.0.1), a missing API key is silently
+    replaced with the stub "local" because those servers do not validate it.
+    """
+
+    # OpenRouter by default: one API key → 100+ models (Claude, GPT,
+    # Gemini, Llama, Mistral, etc.). Trivial to switch by overriding the
+    # three fields below.
+    base_url: str = "https://openrouter.ai/api/v1"
+    api_key_env: str = "OPENROUTER_API_KEY"
+    model: str = "anthropic/claude-sonnet-4.5"
+
+    # Extra HTTP headers forwarded on every request. OpenRouter accepts
+    # (and recommends) two optional headers for attribution:
+    #   "HTTP-Referer": "https://github.com/<you>/<your-fork>"
+    #   "X-Title":      "Jarvis"
+    extra_headers: dict[str, str] = field(default_factory=dict)
+
+    # Append-only JSONL audit log of every LLM call. Empty string disables.
+    audit_log: str = str(HOME / "Jarvis_Logs" / "llm_calls.jsonl")
+
+    # Request timeout in seconds (total, including stream).
+    timeout_s: float = 120.0
+
+
+@dataclass
+class LLMConfig:
+    """Top-level LLM block.
+
+    The MVP ships a single provider, `openai_compat`, which covers
+    OpenAI/OpenRouter/Ollama/vLLM/LM Studio/etc. Future providers can be
+    added by creating a sub-config + registering a factory in
+    `jarvis.llm._REGISTRY`.
+
+    `custom_presets` holds user-defined LLM presets parsed from
+    `[llm.presets.<name>]` in the TOML. They are merged with the built-in
+    set (`jarvis.llm.presets.BUILTIN_PRESETS`) at resolve time, with
+    custom presets winning on name collision. Use them with
+    `./jarvis_dual --llm-preset <name>`.
+    """
+
+    provider: str = "openai_compat"     # registry key; only one in the MVP
+    max_input_tokens: int = 180_000     # safety margin under most model windows
+    max_output_tokens: int = 8192
+    openai_compat: OpenAICompatibleConfig = field(default_factory=OpenAICompatibleConfig)
+    # User-defined presets from `[llm.presets.*]`. Type is loosened to dict
+    # to avoid an import cycle with `jarvis.llm.presets`; the loader fills
+    # it with `LLMPreset` instances.
+    custom_presets: dict = field(default_factory=dict, repr=False)
+
+
+@dataclass
+class SummarizeConfig:
+    """Post-session summarize pipeline (§5.18).
+
+    Triggered automatically at the end of a regular session (unless
+    `auto = false` or `--no-summarize` is passed). Produces:
+
+      - `<session>.summary.md`           — flowing narrative
+      - `<session>.decisions.json`       — structured list
+      - `<session>.action_items.json`    — structured list
+      - `<session>.summary.metrics.json` — tokens, cost, latency, retries
+      - `<session>.summary.hash`         — sha256 of transcript for idempotency
+
+    The summary language matches the transcript language by default (taken
+    from `metadata.language`). Set `language` here to force a different one.
+    """
+
+    # Run automatically at session close. Default OFF: the recommended
+    # workflow is to first label the speakers (interactive) and
+    # `--re-finalize` to get real names into the transcript, then
+    # summarize manually with `--summarize <id>` so the LLM sees the
+    # proper attribution. Set `auto = true` here, or pass `--summarize`
+    # on the recording command, to enable end-of-session auto-trigger.
+    auto: bool = False
+
+    # Idempotency: skip when the transcript hash matches the stored hash.
+    # `--re-summarize` bypasses this.
+    idempotent: bool = True
+
+    # Max retries when the LLM response fails schema validation. Each retry
+    # adds the previous error to the prompt asking for a corrected response.
+    max_retries: int = 2
+
+    # Hard cap on the input size sent to the model (tokens, roughly
+    # estimated as len(transcript) / 4). If exceeded, the pipeline aborts
+    # with an actionable error pointing to §7.2 (map-reduce, not implemented
+    # in the MVP). 0 = inherit from `cfg.llm.max_input_tokens`.
+    max_input_tokens: int = 0
+
+    # Max tokens for the model's response. 0 = inherit from
+    # `cfg.llm.max_output_tokens`.
+    max_output_tokens: int = 0
+
+    # Force a specific output language. "auto" = match the transcript
+    # (taken from session metadata). Use ISO codes ("en", "es", "fr", ...)
+    # or a free-form descriptor ("formal English").
+    language: str = "auto"
+
+    # Override for the system prompt template. Empty = use the built-in
+    # default in `jarvis.pipelines.summarize`. The string supports the
+    # `{language}` placeholder.
+    system_prompt: str = ""
+
+
+@dataclass
 class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     diarize: DiarizeConfig = field(default_factory=DiarizeConfig)
+    llm: LLMConfig = field(default_factory=LLMConfig)
+    summarize: SummarizeConfig = field(default_factory=SummarizeConfig)
     system: str = SYSTEM
     # Tracking of fields set EXPLICITLY by the user (config.toml or CLI),
     # using dotted paths: "whisper.model_size", "audio.min_silence_ms".

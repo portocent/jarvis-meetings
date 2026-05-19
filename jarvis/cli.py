@@ -214,6 +214,66 @@ def parse_args() -> argparse.Namespace:
         help="Combined with --migrate-sessions: shows what would be moved without touching disk.",
     )
     p.add_argument(
+        "--llm-smoke", metavar="PROMPT", nargs="?", const="Say 'hello world' and nothing else.",
+        help=(
+            "Standalone mode: send a short PROMPT to the LLM configured under "
+            "[llm] (default: 'Say hello world'), print the response with "
+            "token/cost stats, and exit. Useful to verify your provider "
+            "(OpenRouter / OpenAI / Ollama / vLLM / LM Studio / ...) is "
+            "wired correctly. Does NOT touch audio."
+        ),
+    )
+    p.add_argument(
+        "--summarize", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: run the post-session summarize pipeline (§5.18) "
+            "on SESSION_ID, then exit. Honors the idempotency hash: skips if "
+            "the transcript hasn't changed. Use --re-summarize to force."
+        ),
+    )
+    p.add_argument(
+        "--re-summarize", metavar="SESSION_ID",
+        help=(
+            "Like --summarize but ignores the idempotency hash and re-runs "
+            "even if the transcript hasn't changed. Useful after editing the "
+            "system prompt, switching models, or improving the transcript "
+            "with --re-finalize."
+        ),
+    )
+    p.add_argument(
+        "--no-summarize", action="store_true",
+        help=(
+            "Skip the auto-trigger of the summarize pipeline at session "
+            "close, regardless of `[summarize] auto` in config. Useful for "
+            "throwaway test recordings when auto is enabled globally."
+        ),
+    )
+    p.add_argument(
+        "--auto-summarize", action="store_true",
+        help=(
+            "Force the summarize pipeline to run at the end of THIS "
+            "recording session, even when `[summarize] auto = false` "
+            "(the default). Useful for monologues / quick recordings "
+            "where you don't need speaker labeling. Wins over --no-summarize."
+        ),
+    )
+    p.add_argument(
+        "--llm-preset", metavar="NAME",
+        help=(
+            "Apply a named LLM preset (overrides [llm.openai_compat] for "
+            "this run). Examples: 'openrouter-claude', 'gemini-flash', "
+            "'openai-mini', 'ollama'. See `--list-llm-presets` for the full "
+            "catalogue, or define your own under [llm.presets.<name>] in "
+            "~/.config/jarvis/config.toml."
+        ),
+    )
+    p.add_argument(
+        "--list-llm-presets", action="store_true",
+        help=(
+            "List all LLM presets (built-in + custom from your TOML) and exit."
+        ),
+    )
+    p.add_argument(
         "--config",
         help=(
             "Path to a config TOML file. Default: ~/.config/jarvis/config.toml "
@@ -233,6 +293,28 @@ def parse_args() -> argparse.Namespace:
         help="Do not prompt interactively (use defaults or flags).",
     )
     return p.parse_args()
+
+
+def _apply_llm_preset(cfg: Config, preset_name: str) -> None:
+    """Override `cfg.llm.openai_compat` with the named preset.
+
+    The preset is resolved from `cfg.llm.custom_presets` first (user TOML),
+    then `BUILTIN_PRESETS`. Mutates `cfg` in place and tags the changed
+    fields under `cfg.user_overrides` so other layers (live-snappy auto-tune,
+    etc.) treat them as explicit.
+
+    Raises `KeyError` if the preset name is unknown.
+    """
+    from .llm import resolve_preset
+
+    preset = resolve_preset(preset_name, cfg.llm.custom_presets)
+    cfg.llm.openai_compat.base_url = preset.base_url
+    cfg.llm.openai_compat.api_key_env = preset.api_key_env
+    cfg.llm.openai_compat.model = preset.model
+    if preset.extra_headers:
+        cfg.llm.openai_compat.extra_headers = dict(preset.extra_headers)
+    for f in ("base_url", "api_key_env", "model", "extra_headers"):
+        cfg.user_overrides.add(f"llm.openai_compat.{f}")
 
 
 def _ask_language(default: str) -> str:
@@ -544,6 +626,35 @@ def main() -> None:
         print(list_audio_devices())
         sys.exit(0)
 
+    # --list-llm-presets: print every preset (built-in + custom from TOML)
+    # and exit. Honors --config so custom presets show up too.
+    if args.list_llm_presets:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        cfg = Config()
+        apply_config_data(cfg, config_data)
+        from .llm import list_presets
+
+        rows = list_presets(cfg.llm.custom_presets)
+        max_name = max(len(n) for n, _, _ in rows)
+        max_src = max(len(s) for _, _, s in rows)
+        print(f"📋 LLM presets ({len(rows)} total, "
+              f"{sum(1 for _,_,s in rows if s=='custom')} custom):")
+        print()
+        for name, preset, source in rows:
+            print(f"  {name:<{max_name}}  [{source:<{max_src}}]  → {preset.model}")
+            print(f"  {' ' * max_name}   {' ' * (max_src+2)}    {preset.description}")
+            print(f"  {' ' * max_name}   {' ' * (max_src+2)}    url: {preset.base_url}")
+            print(f"  {' ' * max_name}   {' ' * (max_src+2)}    key: ${preset.api_key_env}")
+            print()
+        print("Use:  ./jarvis_dual --llm-preset <name> --llm-smoke")
+        print("Custom presets live under [llm.presets.<name>] in ~/.config/jarvis/config.toml.")
+        sys.exit(0)
+
     # --init-config also exits without touching audio or the model.
     if args.init_config:
         target = Path(args.config).expanduser() if args.config else default_config_path()
@@ -631,6 +742,61 @@ def main() -> None:
             print(f"   • {kind}: {path}")
         sys.exit(0)
 
+    # --summarize / --re-summarize: standalone post-session pipeline (§5.18).
+    # Reads <session>.md + <session>.json, sends them through the configured
+    # LLM, writes back <session>.summary.md + .decisions.json + .action_items.json
+    # + .summary.metrics.json + .summary.hash. --re-summarize bypasses the
+    # idempotency hash.
+    if args.summarize or args.re_summarize:
+        session_id = args.summarize or args.re_summarize
+        force = bool(args.re_summarize)
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        if args.llm_preset:
+            try:
+                _apply_llm_preset(cfg, args.llm_preset)
+            except KeyError as e:
+                print(f"❌ {e.args[0] if e.args else e}")
+                sys.exit(2)
+        from .llm import (
+            LLMAuthError,
+            LLMConfigError,
+            LLMError,
+            LLMRateLimitError,
+            LLMTransportError,
+        )
+        from .pipelines.summarize import SummarizeError, summarize_session
+
+        try:
+            summarize_session(cfg, session_id, force=force)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        except SummarizeError as e:
+            print(f"❌ Summarize: {e}")
+            sys.exit(3)
+        except LLMAuthError as e:
+            print(f"❌ Auth: {e}")
+            sys.exit(2)
+        except LLMConfigError as e:
+            print(f"❌ Config: {e}")
+            sys.exit(2)
+        except LLMRateLimitError as e:
+            print(f"⚠️  Rate limited: {e}")
+            sys.exit(3)
+        except LLMTransportError as e:
+            print(f"⚠️  Transport: {e}")
+            sys.exit(3)
+        except LLMError as e:
+            print(f"❌ LLM error: {e}")
+            sys.exit(3)
+        sys.exit(0)
+
     # --label-speakers: interactive TUI for assigning names to SPEAKER_XX
     # by listening to fragments. Only needs the config to resolve sessions_dir.
     if args.label_speakers:
@@ -644,6 +810,91 @@ def main() -> None:
         from .label_speakers import label_speakers_cli
 
         label_speakers_cli(cfg.paths.sessions_dir, args.label_speakers)
+        sys.exit(0)
+
+    # --llm-smoke: round-trip a short prompt against the configured LLM and
+    # exit. No audio, no Whisper. Useful to verify the provider wiring
+    # (base_url + api_key + model). Implements §5.17 acceptance.
+    if args.llm_smoke is not None:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        if args.llm_preset:
+            try:
+                _apply_llm_preset(cfg, args.llm_preset)
+            except KeyError as e:
+                # KeyError wraps its message in quotes and escapes \n.
+                # Use args[0] to get the raw, multi-line text.
+                print(f"❌ {e.args[0] if e.args else e}")
+                sys.exit(2)
+        from .llm import (
+            LLMAuthError,
+            LLMConfigError,
+            LLMError,
+            LLMRateLimitError,
+            LLMTransportError,
+            make_client,
+        )
+
+        try:
+            client = make_client(cfg)
+        except LLMAuthError as e:
+            print(f"❌ Auth: {e}")
+            sys.exit(2)
+        except LLMConfigError as e:
+            print(f"❌ Config: {e}")
+            sys.exit(2)
+
+        # Provider-agnostic banner: pull display values from the sub-config
+        # that corresponds to the active provider.
+        sub_cfg = getattr(cfg.llm, cfg.llm.provider, None)
+        display_model = getattr(sub_cfg, "model", "?") if sub_cfg else "?"
+        display_url = getattr(sub_cfg, "base_url", None) if sub_cfg else None
+        display_audit = getattr(sub_cfg, "audit_log", "") if sub_cfg else ""
+
+        prompt = args.llm_smoke
+        print(f"🧠 LLM smoke test")
+        print(f"   provider: {cfg.llm.provider}")
+        print(f"   model:    {display_model}")
+        if display_url:
+            print(f"   url:      {display_url}")
+        print(f"   audit:    {display_audit or '(disabled)'}")
+        print(f"   prompt:   {prompt!r}")
+        print()
+        try:
+            response = client.complete(
+                prompt,
+                system="You are concise. Reply with at most one short sentence.",
+                max_tokens=128,
+            )
+        except LLMRateLimitError as e:
+            print(f"⚠️  Rate limited: {e}")
+            sys.exit(3)
+        except LLMTransportError as e:
+            print(f"⚠️  Transport: {e}")
+            sys.exit(3)
+        except LLMError as e:
+            print(f"❌ LLM error: {e}")
+            sys.exit(3)
+
+        print(f"📝 Response:\n   {response.text.strip()}")
+        print()
+        print("📊 Stats:")
+        print(f"   tokens:    {response.input_tokens} in  /  {response.output_tokens} out")
+        if response.cache_read_tokens or response.cache_creation_tokens:
+            print(
+                f"   cache:     {response.cache_read_tokens} read / "
+                f"{response.cache_creation_tokens} write"
+            )
+        print(f"   latency:   {response.latency_ms:.0f} ms")
+        if response.cost_usd is not None:
+            print(f"   cost:      ${response.cost_usd:.6f} USD")
+        print(f"   stop:      {response.stop_reason or '(unknown)'}")
+        print(f"   actual model: {response.model}")
         sys.exit(0)
 
     # --reprocess-whisperx: re-transcribes both WAVs from scratch and
@@ -1093,6 +1344,66 @@ def main() -> None:
                 print(f"   • wav.{speaker}: {path}")
 
         _maybe_notify(outputs.get("md"))
+
+        # Auto-trigger §5.18 post-session summarize pipeline, inline.
+        # Default OFF; opt in either GLOBALLY (`[summarize] auto = true`)
+        # or PER-RUN (`--auto-summarize`). The recommended flow is manual:
+        # label speakers → re-finalize → summarize, so the LLM sees real
+        # names instead of SPEAKER_XX. --auto-summarize wins over
+        # --no-summarize (explicit per-run wins over global opt-out).
+        will_auto_summarize = (
+            args.auto_summarize
+            or (cfg.summarize.auto and not args.no_summarize)
+        )
+        if not will_auto_summarize:
+            printer("")
+            printer("➡️  Next steps (manual):")
+            printer(f"   1) Label speakers (interactive, recommended):")
+            printer(f"        ./jarvis_dual --label-speakers {session_id}")
+            printer(f"   2) Regenerate transcript with real names:")
+            printer(f"        ./jarvis_dual --re-finalize {session_id}")
+            printer(f"   3) Run AI summary (decisions + action items):")
+            printer(f"        ./jarvis_dual --summarize {session_id}")
+            printer(f"   (To auto-run the summary at session close, set "
+                    f"`[summarize] auto = true` in ~/.config/jarvis/config.toml)")
+        if will_auto_summarize:
+            try:
+                from .llm import (
+                    LLMAuthError,
+                    LLMConfigError,
+                    LLMError,
+                    LLMRateLimitError,
+                    LLMTransportError,
+                )
+                from .pipelines.summarize import (
+                    SummarizeError,
+                    summarize_session,
+                )
+
+                if args.llm_preset:
+                    try:
+                        _apply_llm_preset(cfg, args.llm_preset)
+                    except KeyError as e:
+                        printer(f"⚠️  LLM preset: {e.args[0] if e.args else e}")
+                summarize_session(cfg, session_id, printer=printer)
+            except FileNotFoundError as e:
+                printer(f"⚠️  Skip summarize: {e}")
+            except SummarizeError as e:
+                printer(f"⚠️  Skip summarize: {e}")
+            except LLMAuthError as e:
+                printer(
+                    f"⚠️  Skip summarize (no LLM credentials): {e}\n"
+                    f"   Run later with: ./jarvis_dual --summarize {session_id}"
+                )
+            except LLMConfigError as e:
+                printer(f"⚠️  Skip summarize (config): {e}")
+            except (LLMRateLimitError, LLMTransportError) as e:
+                printer(
+                    f"⚠️  Skip summarize (provider): {e}\n"
+                    f"   Re-run later with: ./jarvis_dual --summarize {session_id}"
+                )
+            except LLMError as e:
+                printer(f"⚠️  Skip summarize: {e}")
         print("✅ Jarvis offline.")
 
 

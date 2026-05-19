@@ -52,3 +52,22 @@ whisperx>=3.8,<4
 # --- GPU monitoring (opcional pero recomendado para unload() de Whisper) ---
 # Si no está, transcribe.py cae a `nvidia-smi` subprocess sin errores.
 nvidia-ml-py>=12
+
+# --- LLM client (§5.17 — phase B step 2) ---
+# Provider-agnostic: we speak the OpenAI Chat Completions HTTP protocol,
+# which is the de-facto lingua franca of LLM APIs. The same client talks
+# to ALL of these by just changing base_url + api_key + model:
+#   - OpenAI direct        (https://api.openai.com/v1)
+#   - OpenRouter           (https://openrouter.ai/api/v1) → 100+ models
+#                          (Claude, GPT, Gemini, Llama, etc.) with 1 API key
+#   - vLLM / LM Studio     (http://localhost:port/v1)     → local self-hosted
+#   - Ollama HTTP          (http://localhost:11434/v1)    → local single binary
+#   - Anthropic native     (via their /v1 endpoint? no — use OpenRouter instead
+#                           if you want Claude without claude-agent-sdk)
+# httpx pinned to <0.28 because openai 1.x is not yet compatible with 0.28+.
+openai>=1.50,<2
+httpx>=0.27,<0.28
+# Used by jarvis/pipelines/summarize.py for response schema validation
+# (decisions / action_items JSON returned by the LLM). Already a transitive
+# dep of `openai`, listed here to pin it explicitly.
+pydantic>=2.0,<3

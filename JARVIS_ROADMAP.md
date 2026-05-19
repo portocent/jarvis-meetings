@@ -186,7 +186,7 @@ original script.
 **Scaffolding ready** (without real pyannote). Split into two blocks with
 different priority after the dependency analysis with §5.18:
 
-**Block A — Basic Pyannote backend (Phase B.1, pre-AI pipeline)** — **✅ code completed, pending validation with real audio**
+**Block A — Basic Pyannote backend (Phase B.1, pre-AI pipeline)** — **✅ COMPLETED 2026-05-19 (code + validation on real meetings)**
 
 High priority: blocks `summary.md` / `decisions.json` /
 `action_items.json` from being emitted with real `owner` instead of null or
@@ -258,12 +258,16 @@ generic `SPEAKER_03`.
       `cpu_threads` in `[whisper]` and `[diarize.pyannote]`): propagates the
       same core ceiling to CTranslate2 and torch so the pipeline can run
       on MacBooks and PCs without a GPU without rewriting anything
-- [ ] (Pending from the user) Accept terms of
-      `pyannote/speaker-diarization-3.1` and `pyannote/segmentation-3.0`
-      on HF + export `HF_TOKEN` + `pip install pyannote.audio>=3.3`
-- [ ] (Pending from the user) Smoke test on 2 real meetings:
-      do the attributed segments match who actually spoke? (subjective
-      criterion, no formal metric at this stage)
+- [x] (Done by the user, 2026-05-19) Accept terms of
+      `pyannote/speaker-diarization-3.1`, `pyannote/segmentation-3.0`,
+      and `pyannote/speaker-diarization-community-1` on HF + export
+      `HF_TOKEN`. `pyannote.audio` ships pre-installed via `setup.sh`
+      since the venv unification (§4.17)
+- [x] (Done by the user, 2026-05-19) Smoke test on 2 real meetings with
+      `--label-speakers` mapping → the final MD has useful per-speaker
+      attribution. Reference: `session_20260519_100318` (9 speakers
+      detected over 57 min of audio, WhisperX re-pass at ~33× realtime
+      on the RTX 4070). Block A — Pyannote backend is officially closed
 
 **Block B — Automatic voice fingerprinting (Phase E, post-MVP)**
 
@@ -522,85 +526,182 @@ routing, no model cascade, no chunker. Token savings come from Anthropic
 prompt caching and the local reranker (sending 5 chunks instead of 50),
 not from pre-processing with local LLMs.
 
-### 5.17 Unified Claude client (`jarvis/llm/claude.py`)
+### 5.17 Provider-agnostic LLM client (`jarvis/llm/`) — **✅ COMPLETED 2026-05-19**
 
-Single abstraction to invoke Claude. The `LLMClient` is designed so other
-providers can be plugged in later (see §7), but the MVP only implements
-Claude.
+Provider-agnostic abstraction to invoke any LLM. The `LLMClient` ABC has
+ZERO knowledge of who serves the model; concrete backends are looked up
+in a small registry in `jarvis/llm/__init__.py`.
 
-- [ ] `LLMClient` class with uniform interface
-      `complete(messages, *, max_tokens, cache_breakpoints=None) → Response`.
-      Keep the abstraction explicit even though today there is only one
-      implementation, so no refactor is needed when another appears
-- [ ] ACP client (subscription): wrapper around the Claude Agent
-      Protocol endpoint, with session reuse to leverage Anthropic caching
-- [ ] Anthropic API client: using the official `anthropic` SDK, `api_key`
-      from env `ANTHROPIC_API_KEY`
-- [ ] **Automatic fallback policy**: try ACP first. If it returns 429 or
-      `overloaded_error`, perform exponential retries (max 3). If it still
-      fails, fall back to the API key. Log the switch visibly in the agent
-- [ ] `[llm]` block in `~/.config/jarvis/config.toml`:
-      ```toml
-      [llm]
-      provider = "claude"          # only value supported by the MVP
-      model = "claude-sonnet-4-5"
-      max_input_tokens = 180000    # margin over 200K
-      max_output_tokens = 8192
+> **Design history**:
+>
+> 1. *Original plan (2026-05-17)*: ACP (Agent Client Protocol) client +
+>    Anthropic API fallback. **Discarded** — ACP was never implemented
+>    by Anthropic ([issue #6686, closed as "not planned"](https://github.com/anthropics/claude-code/issues/6686)).
+> 2. *Iteration 2 (early 2026-05-19)*: bind to `claude-agent-sdk` which
+>    wraps the official `claude` CLI binary, with auth via
+>    `CLAUDE_CODE_OAUTH_TOKEN` (subscription) or `ANTHROPIC_API_KEY`.
+>    Shipped briefly. **Discarded** — too coupled to one vendor.
+> 3. *Final (2026-05-19)*: provider-agnostic via the **OpenAI Chat
+>    Completions HTTP protocol**, the de-facto lingua franca. A single
+>    `OpenAICompatibleClient` covers OpenAI direct, OpenRouter, Ollama,
+>    vLLM, LM Studio, and any other compatible server. Registry pattern
+>    in `__init__.py` makes adding a non-OpenAI-compatible backend
+>    (e.g. Bedrock's native API, or `claude-agent-sdk` for the
+>    subscription path) a one-function change.
+>
+> **Trade-off accepted**: Anthropic does not expose Claude Pro/Max
+> subscription billing through any REST API. With the current setup,
+> using Claude means an API key (pay per token) via OpenRouter or
+> Anthropic. A future `claude_subscription` backend can be registered
+> if needed — see §7.
 
-      [llm.claude]
-      mode = "acp"                 # acp | api
-      api_key_env = "ANTHROPIC_API_KEY"
-      fallback_to_api = true       # auto-fallback ACP → API on 429
-      ```
-- [ ] Token and equivalent-cost tracking per call
-      (entry in `agent_audit/`, see §5.23)
-- [ ] Mock client for tests: `jarvis/llm/mock.py` that records
-      `(prompt_hash, response)` and replays them for deterministic tests
+- [x] `LLMClient` ABC with uniform interface
+      `complete(prompt, *, system=None, max_tokens=8192) → Response`.
+      Lives in `jarvis/llm/client.py`. Synchronous, stateless, single-shot.
+      Multi-turn / streaming / tools are deliberately out of scope for
+      the MVP (can be added without breaking callers when needed)
+- [x] **Concrete backend**: `OpenAICompatibleClient` in
+      `jarvis/llm/openai_compat.py`. Uses the official `openai>=1.50`
+      SDK with a configurable `base_url`. Same client serves OpenAI,
+      OpenRouter, Ollama, vLLM, LM Studio, etc. For local URLs
+      (`localhost` / `127.0.0.1`) a missing API key falls back to the
+      stub `"local"` because those servers don't validate it
+- [x] **Typed error hierarchy**: `LLMAuthError`, `LLMConfigError`,
+      `LLMTransportError`, `LLMRateLimitError`, `LLMError`. Maps
+      `openai.AuthenticationError`/`RateLimitError`/`APIConnectionError`/
+      `APITimeoutError`/`NotFoundError`/`BadRequestError` to the right
+      Jarvis-level exception, so callers can write provider-agnostic
+      retry logic
+- [x] `[llm]` and `[llm.openai_compat]` blocks in
+      `~/.config/jarvis/config.toml`. Schema in `jarvis/configfile.py`
+      (`_LLM_KEYS`, `_OPENAI_COMPAT_KEYS`, plus a `dict[str,str]` caster
+      for `extra_headers`). Exhaustive comments + recipes for every
+      common provider in `config.example.toml`. The `--init-config`
+      template includes a compact version with the same recipes
+- [x] **Registry pattern**: `_REGISTRY = {"openai_compat": _build_openai_compat}`
+      in `jarvis/llm/__init__.py`. Adding a new provider is one factory
+      function + one entry. Callers stay agnostic — they only see
+      `make_client(cfg)`
+- [x] **Token / cost tracking**: every successful call appends a JSON
+      line to `~/Jarvis_Logs/llm_calls.jsonl` (configurable). Schema:
+      `{ts, model, input_tokens, output_tokens, cache_read_tokens,
+      cache_creation_tokens, cost_usd, latency_ms, session_id,
+      stop_reason, prompt_chars, response_chars}`. Best-effort: audit
+      failures never block the LLM call. **Only sizes are logged, not
+      prompt/response content** (full sanitization framework lives in
+      §5.23). Cost is reported by OpenRouter; OpenAI direct returns
+      `None` (compute it externally with their pricing table)
+- [x] **Mock client**: `MockLLMClient` in `jarvis/llm/mock.py`. Takes a
+      scripted list of `str | Response`, records every call in
+      `self.calls`. For manual iteration on §5.18 prompts without
+      hitting any provider
+- [x] **End-to-end smoke test**: `./jarvis_dual --llm-smoke [PROMPT]`
+      sends a short prompt, prints response + token/cost/latency stats
+      including provider/model/URL banner, and exits. Acceptance test of
+      the full stack (auth → SDK → HTTP → provider → audit)
+- [x] **Default provider**: OpenRouter (`anthropic/claude-sonnet-4.5`).
+      Reason: 1 API key → 100+ models, ideal for §5.18 prompt
+      experimentation across different vendors without juggling accounts
+- [x] **Presets** (`jarvis/llm/presets.py`): 16 built-in named bundles
+      covering OpenRouter (Claude / GPT / Gemini / Llama / DeepSeek /
+      Haiku / GPT-mini / Gemini-Flash), OpenAI direct (GPT-4o + mini),
+      Google AI Studio direct (Gemini Pro + Flash), Ollama (Llama + Qwen),
+      LM Studio, and vLLM. Activate with `--llm-preset <name>`; list with
+      `--list-llm-presets`. Users can define their own under
+      `[llm.presets.<name>]` in TOML, which shadow built-ins of the same
+      name. Resolved by `jarvis.llm.resolve_preset()`
 - [ ] Hook in `cli.py` that unloads Whisper (`del model;
       torch.cuda.empty_cache()`) on session close, before the post-session
-      pipeline. Frees VRAM even if the LLM is remote: embeddings/reranker
-      use it during re-indexing
+      pipeline. **Deferred to §5.18**: the hook only makes sense when a
+      post-session pipeline actually invokes the LLM; today there is no
+      caller. We already unload Whisper before the WhisperX subprocess
+      via `Transcriber.unload()`
 
-### 5.18 Post-session pipeline (`jarvis/pipelines/summarize.py`)
+### 5.18 Post-session pipeline (`jarvis/pipelines/summarize.py`) — **✅ COMPLETED 2026-05-19**
 
-With Claude's 200K context, a typical meeting (up to 4-6 h ≈ 60–90k
-tokens) fits **in a single call**. Single-shot, no chunker. The
-map-reduce version with 7-14B local models is left as an optional
-improvement in §7.2.
+Single-shot pipeline: `transcript.md` + metadata → `summary.md` +
+`decisions.json` + `action_items.json` + metrics. With modern model
+context windows (Sonnet 4.5 / Gemini 2.5 Pro = 1M+, GPT-4o = 128K,
+Llama 3.1 = 128K) a typical 4-6 h meeting (≈60-90K tokens) fits in one
+call. The map-reduce variant for very long transcripts stays in §7.2.
 
 > **Dependency**: requires §3.9 Block A (real `PyannoteDiarizer`)
-> completed, so the `transcript.md` handed to Claude already has
+> completed, so the `transcript.md` handed to the LLM already has
 > `speaker_id` attribution per segment. Without it, the `owner` /
 > `assignee` fields in `decisions.json` / `action_items.json` come out
-> null or with generic identifiers.
+> null or with generic identifiers (`SPEAKER_XX`).
 
-- [ ] `summarize.py`: single prompt that takes the full `.md` + metadata
-      (lang, date, inferred participants) and returns:
-      - `session_*.summary.md` (200-400 words, flowing narrative in Spanish)
-      - JSON block at the end that is parsed and written to separate files:
-        - `session_*.decisions.json`:
-          `[{id, text, owner, context, source_ts}]`
-        - `session_*.action_items.json`:
-          `[{id, task, assignee, due, source_ts, source_speaker}]`
-- [ ] Structure the prompt with **Anthropic prompt caching**: system
-      prompt + few-shot + JSON schema marked as cacheable; the transcript
-      goes as dynamic input. Significantly reduces the cost of
-      re-processing several sessions back-to-back
-- [ ] **Size guardrail**: if the transcript exceeds `max_input_tokens`
-      (config, default 180K), abort with a clear error recommending to
-      enable the map-reduce pipeline in §7.2. Do not silently fall back
-- [ ] Schema validation with `pydantic`; if parsing fails, retry (max 2)
-      with a corrective prompt ("the previous response had this error,
-      return only valid JSON for the schema below")
-- [ ] Hook in `cli.finalize()` that triggers the pipeline in the
-      background (detached subprocess) without blocking the CLI shutdown
-- [ ] Idempotency: if `summary.md` exists and the `transcript.md` hash has
-      not changed, do not re-process. `--re-summarize` flag to force
-- [ ] Standalone CLI `jarvis summarize <session_id|path>` to re-run
-      ad-hoc
-- [ ] Metrics in `session_*.summary.metrics.json`:
-      `{provider, model, input_tokens, output_tokens, cache_read_tokens,
-      cache_write_tokens, latency_ms, cost_estimate_usd, retries_json}`
+> **Design history**:
+>
+> 1. *Original (2026-05-17)*: bind to Anthropic prompt caching (cacheable
+>    system prompt + few-shot, dynamic transcript). **Discarded** — after
+>    the §5.17 refactor to a provider-agnostic client (OpenAI Chat
+>    Completions HTTP shape), explicit cache markers don't apply
+>    portably. OpenAI caches automatically, Gemini uses a different
+>    mechanism, OpenRouter passes through. The MVP relies on whatever
+>    each provider does automatically; explicit caching can be added
+>    later as an optional optimization (§7.4).
+> 2. *Original (2026-05-17)*: detached background subprocess on
+>    `cli.finalize()`. **Discarded** — POSIX/macOS detach handling adds
+>    surface area for bugs in exchange for saving 5-30 s of shutdown
+>    time. The MVP runs the pipeline INLINE at session close (default
+>    ON; opt out with `--no-summarize` or `[summarize] auto = false`).
+> 3. *Original (2026-05-17)*: hardcoded Spanish output. **Discarded** —
+>    the repo is now in English. The MVP defaults to `language = "auto"`
+>    which reads `metadata.language` from the session JSON and asks the
+>    model to respond in the same language as the transcript.
+
+- [x] `jarvis/pipelines/summarize.py::summarize_session(cfg, session_id)`:
+      single prompt that takes the full `.md` + metadata (auto-detects
+      language from `metadata.language`) and writes back to the session
+      folder:
+      - `<session>.summary.md` (200-400 words, flowing narrative in the
+        transcript's language)
+      - `<session>.decisions.json`:
+        `[{id, text, owner, context, source_ts}]`
+      - `<session>.action_items.json`:
+        `[{id, task, assignee, due, source_ts, source_speaker}]`
+      - `<session>.summary.metrics.json`:
+        `{provider, model, input_tokens, output_tokens,
+        cache_read_tokens, cache_creation_tokens, cost_usd, latency_ms,
+        retries, schema_errors, transcript_chars, transcript_sha256,
+        timestamp}`
+      - `<session>.summary.hash`: sha256 of the transcript for idempotency
+- [x] Single prompt with strict output format: narrative + literal
+      `---JSON---` separator + JSON payload. The system prompt
+      interpolates `{language}` and `{separator}` so providers cannot
+      drift. Custom system prompt overridable via `[summarize] system_prompt`
+- [x] **Size guardrail**: if the transcript estimated tokens
+      (`len(transcript) / 4`) exceed `max_input_tokens` (default
+      inherited from `[llm].max_input_tokens` = 180K), abort with a
+      clear error pointing to §7.2 (map-reduce, not in the MVP).
+      No silent fallback
+- [x] Schema validation with `pydantic` (`_Decision`, `_ActionItem`,
+      `_Payload`). On parse / validation failure, retry up to
+      `max_retries` times (default 2), each retry adding the previous
+      error to the prompt asking for a corrected JSON. Total of
+      `max_retries + 1` attempts before raising `SummarySchemaError`
+- [x] Auto-trigger hook in `cli.py::main()` at the end of a normal
+      session, INLINE (no detached subprocess). **Default OFF**
+      (2026-05-19 decision): the recommended flow is
+      `record → label speakers → re-finalize → summarize`, so the LLM
+      sees real names (`Alice`/`Bob`) instead of `SPEAKER_XX`. Opt in
+      globally with `[summarize] auto = true`, or per-run with
+      `--auto-summarize`. Opt out per-run with `--no-summarize`. When
+      auto runs, it catches every LLM/pipeline exception gracefully and
+      prints an actionable message with the rerun command. When auto
+      does NOT run, the CLI prints the recommended 3-step manual
+      sequence right after the session files are written
+- [x] **Idempotency**: stores sha256 of the transcript in
+      `<session>.summary.hash`. Subsequent calls skip when the hash
+      matches. `--re-summarize <id>` bypasses the check
+- [x] Standalone CLI:
+      - `./jarvis_dual --summarize <session_id>` — honors idempotency
+      - `./jarvis_dual --re-summarize <session_id>` — forces a re-run
+      - Both also accept `--llm-preset <name>` to override the model
+- [x] **Atomic writes**: each output is written via a sibling `.tmp`
+      file + rename, so a crash mid-write never leaves a half-flushed
+      file behind
 
 ### 5.19 RAG indexing with LEANN
 

@@ -348,3 +348,204 @@ proper_nouns = [
 # live pipeline outputs.
 # Default: 1800  (30 min)
 # timeout_s = 1800
+
+
+# ----------------------------------------------------------------------------
+# [llm] — AI layer (§5.17), provider-agnostic
+# ----------------------------------------------------------------------------
+# Used by the post-session pipeline (§5.18) and any future agent that needs
+# an LLM. The MVP ships ONE backend, "openai_compat", which speaks the
+# OpenAI Chat Completions HTTP protocol. That single backend covers:
+#
+#   - OpenAI direct                  (https://api.openai.com/v1)
+#   - OpenRouter (gateway, default)  (https://openrouter.ai/api/v1)
+#                                    → Claude, GPT, Gemini, Llama, etc. with 1 key
+#   - Ollama (local, no cost)        (http://localhost:11434/v1)
+#   - vLLM / LM Studio (local)       (http://localhost:8000/v1 or :1234)
+#   - Any other server that implements /v1/chat/completions.
+
+[llm]
+
+# Registry key for the LLM backend. Only "openai_compat" is shipped in
+# the MVP. Adding a new backend = one factory in `jarvis.llm._REGISTRY`.
+# Default: "openai_compat"
+# provider = "openai_compat"
+
+# Hard cap on the input size sent to the model (tokens). Most modern
+# models accept ≥128K; default leaves margin under the 200K Sonnet 4.5
+# / Gemini 1.5 windows. The post-session pipeline (§5.18) will error
+# explicitly if the transcript exceeds this and ask you to enable
+# map-reduce mode (§7.2).
+# Default: 180000
+# max_input_tokens = 180000
+
+# Hard cap on the response length (tokens). 8192 is enough for a
+# summary + decisions + action_items JSON block.
+# Default: 8192
+# max_output_tokens = 8192
+
+
+# ----------------------------------------------------------------------------
+# [llm.openai_compat] — OpenAI Chat Completions HTTP backend
+# ----------------------------------------------------------------------------
+[llm.openai_compat]
+
+# === Provider selection ===
+# Pick a recipe by overriding base_url + api_key_env + model. The default
+# is OpenRouter (best for trying multiple models without juggling keys).
+#
+# --- OpenRouter (default, RECOMMENDED for getting started) ---
+# Single API key → access to Claude/GPT/Gemini/Llama/Mistral/etc.
+# Get yours at https://openrouter.ai/keys, then:
+#     export OPENROUTER_API_KEY=sk-or-...
+# base_url    = "https://openrouter.ai/api/v1"
+# api_key_env = "OPENROUTER_API_KEY"
+# model       = "anthropic/claude-sonnet-4.5"
+#   # other examples:
+#   #   "openai/gpt-4o"
+#   #   "openai/gpt-4o-mini"
+#   #   "google/gemini-2.5-pro"
+#   #   "meta-llama/llama-3.3-70b-instruct"
+#   #   "mistralai/mistral-large-2411"
+#
+# --- OpenAI directly ---
+#     export OPENAI_API_KEY=sk-...
+# base_url    = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# model       = "gpt-4o"
+#
+# --- Ollama (local, no cost, no internet) ---
+# Pull a model first: `ollama pull llama3.1:8b`, then `ollama serve`.
+# Any non-empty value for OLLAMA_API_KEY works; Ollama does not validate it.
+#     export OLLAMA_API_KEY=local
+# base_url    = "http://localhost:11434/v1"
+# api_key_env = "OLLAMA_API_KEY"
+# model       = "llama3.1:8b"
+#
+# --- vLLM / LM Studio (local, self-hosted) ---
+# Same protocol; just point to the local server's port.
+# base_url    = "http://localhost:8000/v1"
+# api_key_env = "VLLM_API_KEY"
+# model       = "meta-llama/Llama-3.1-8B-Instruct"
+#
+# Note: for LOCAL URLs (localhost / 127.0.0.1), if the api_key env var is
+# unset, the client silently uses the stub "local" so it does not crash
+# (local servers do not validate the key).
+
+# === Optional headers ===
+# OpenRouter accepts (and recommends, not requires) two attribution headers
+# that show up in their analytics dashboard:
+# extra_headers = { "HTTP-Referer" = "https://github.com/you/your-fork", "X-Title" = "Jarvis" }
+
+# === Audit ===
+# Append-only JSONL log of every LLM call (timestamp, model, token counts,
+# cost (USD), latency, prompt/response sizes). Inspect with:
+#     tail -f ~/Jarvis_Logs/llm_calls.jsonl | jq '.'
+# Empty string disables. Default: "~/Jarvis_Logs/llm_calls.jsonl"
+# audit_log = "~/Jarvis_Logs/llm_calls.jsonl"
+
+# === Networking ===
+# Per-request timeout in seconds (total, including streaming). Default: 120.
+# timeout_s = 120.0
+
+
+# ----------------------------------------------------------------------------
+# [llm.presets.<name>] — user-defined presets
+# ----------------------------------------------------------------------------
+# A preset is a named bundle of overrides (base_url + api_key_env + model
+# + optional extra_headers) that you activate with `--llm-preset <name>`.
+# Jarvis ships ~16 built-in presets covering OpenRouter/OpenAI/Gemini/
+# Ollama/vLLM/LM Studio. See `./jarvis_dual --list-llm-presets`.
+#
+# Define your own here when you want to pin attribution headers, override
+# a built-in for your own routing proxy, or remember a niche model name.
+# Custom presets with the same name as a built-in WIN (they shadow).
+#
+# Example — your fork of Jarvis attributed in OpenRouter analytics:
+# [llm.presets.my-jarvis]
+# description = "OpenRouter Claude Sonnet with my fork attribution"
+# base_url    = "https://openrouter.ai/api/v1"
+# api_key_env = "OPENROUTER_API_KEY"
+# model       = "anthropic/claude-sonnet-4.5"
+# extra_headers = { "HTTP-Referer" = "https://github.com/me/jarvis-fork", "X-Title" = "Jarvis (my fork)" }
+#
+# Example — a corporate OpenAI-compatible proxy in front of Azure:
+# [llm.presets.corp]
+# description = "Internal proxy in front of Azure OpenAI"
+# base_url    = "https://llm-proxy.internal.example.com/v1"
+# api_key_env = "CORP_LLM_TOKEN"
+# model       = "gpt-4o"
+
+
+# ----------------------------------------------------------------------------
+# [summarize] — Post-session pipeline (§5.18)
+# ----------------------------------------------------------------------------
+# Once a session finishes, this pipeline reads the transcript MD, sends it
+# to the LLM configured under [llm], and writes back to the same session
+# folder:
+#
+#   <session>.summary.md            ← flowing narrative (200-400 words)
+#   <session>.decisions.json        ← [{id, text, owner, context, source_ts}]
+#   <session>.action_items.json     ← [{id, task, assignee, due, source_ts, source_speaker}]
+#   <session>.summary.metrics.json  ← {provider, model, tokens, cost, latency, retries}
+#   <session>.summary.hash          ← sha256 of the transcript for idempotency
+
+[summarize]
+
+# Auto-trigger at the end of every session.
+#
+# Default: false  (manual workflow)
+#
+# Why off by default: the recommended flow is
+#   record → label speakers → re-finalize → summarize
+# so that the LLM sees real names (e.g. "Alice", "Bob") instead of the
+# raw `SPEAKER_01` / `SPEAKER_02` labels coming from the diarizer.
+# That makes the `decisions.json` / `action_items.json` much more useful.
+#
+# Set to `true` to summarize automatically right after the session ends
+# (skipping the label step). Useful when:
+#   - You don't care about per-speaker attribution (e.g. monologues, dictation)
+#   - You're going to run --re-summarize later anyway after labeling
+#   - You want zero manual steps
+# Alternatively, you can pass `--summarize` on a specific recording
+# command to opt in for just that run; or `--no-summarize` to opt out.
+# auto = false
+
+# Skip the call when the transcript hash matches `.summary.hash` from a
+# previous successful run (idempotent). Use `--re-summarize <session_id>`
+# to force a fresh call regardless.
+# Default: true
+# idempotent = true
+
+# Maximum number of retries when the LLM's response fails JSON schema
+# validation. Each retry feeds the previous error back into the prompt
+# asking for a corrected response. 0 = no retries (fail on first error).
+# Default: 2
+# max_retries = 2
+
+# Hard cap on the input size sent to the model (tokens, estimated as
+# len(transcript) / 4). If exceeded, the pipeline aborts with a clear
+# error pointing to §7.2 (map-reduce, not in the MVP). 0 = inherit from
+# `[llm].max_input_tokens` (which defaults to 180000).
+# Default: 0 (inherit)
+# max_input_tokens = 0
+
+# Max tokens for the model's response. 0 = inherit from
+# `[llm].max_output_tokens` (which defaults to 8192).
+# Default: 0 (inherit)
+# max_output_tokens = 0
+
+# Force a specific output language for the summary and the
+# decision/action_item descriptions. "auto" matches the language detected
+# in the transcript's metadata (recommended for international setups).
+# Other valid values: ISO codes ("en", "es", "fr", ...) or a free-form
+# descriptor ("formal English", "casual Spanish").
+# Default: "auto"
+# language = "auto"
+
+# Override the built-in system prompt template. Empty string = use the
+# default (see jarvis/pipelines/summarize.py::DEFAULT_SYSTEM_PROMPT).
+# The string supports the `{language}` placeholder, which is replaced
+# with the resolved output language at request time.
+# Default: "" (built-in)
+# system_prompt = ""

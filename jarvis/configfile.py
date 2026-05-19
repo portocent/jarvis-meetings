@@ -23,8 +23,11 @@ from .config import (
     AudioConfig,
     Config,
     DiarizeConfig,
+    LLMConfig,
+    OpenAICompatibleConfig,
     PathsConfig,
     PyannoteConfig,
+    SummarizeConfig,
     WhisperConfig,
     WhisperXConfig,
 )
@@ -101,6 +104,98 @@ _WHISPERX_KEYS: dict[str, Any] = {
     "hf_token_env": str,
     "timeout_s": int,
 }
+
+_LLM_KEYS: dict[str, Any] = {
+    "provider": str,
+    "max_input_tokens": int,
+    "max_output_tokens": int,
+}
+
+_OPENAI_COMPAT_KEYS: dict[str, Any] = {
+    "base_url": str,
+    "api_key_env": str,
+    "model": str,
+    "extra_headers": "dict[str,str]",
+    "audit_log": str,
+    "timeout_s": float,
+}
+
+_SUMMARIZE_KEYS: dict[str, Any] = {
+    "auto": bool,
+    "idempotent": bool,
+    "max_retries": int,
+    "max_input_tokens": int,
+    "max_output_tokens": int,
+    "language": str,
+    "system_prompt": str,
+}
+
+# Required fields for `[llm.presets.<name>]`; `description` and
+# `extra_headers` are optional.
+_PRESET_REQUIRED = ("base_url", "api_key_env", "model")
+_PRESET_OPTIONAL = ("description", "extra_headers")
+
+
+def _apply_llm_presets(
+    cfg: "Config", presets_section: Any, warnings: list[str]
+) -> None:
+    """Parse `[llm.presets.*]` sub-tables into `cfg.llm.custom_presets`.
+
+    Each `[llm.presets.<name>]` becomes an `LLMPreset` entry. Required
+    fields: `base_url`, `api_key_env`, `model`. Optional: `description`,
+    `extra_headers` (a TOML inline table of string → string).
+    """
+    from .llm.presets import LLMPreset  # local import to avoid cycle
+
+    if not isinstance(presets_section, dict):
+        warnings.append("`[llm.presets]` must be a table; ignoring")
+        return
+    for preset_name, preset_data in presets_section.items():
+        if not isinstance(preset_data, dict):
+            warnings.append(
+                f"`[llm.presets.{preset_name}]` must be a table; ignoring"
+            )
+            continue
+        missing = [k for k in _PRESET_REQUIRED if k not in preset_data]
+        if missing:
+            warnings.append(
+                f"`[llm.presets.{preset_name}]` missing required fields: "
+                f"{', '.join(missing)}; ignoring"
+            )
+            continue
+        unknown = [
+            k for k in preset_data
+            if k not in (_PRESET_REQUIRED + _PRESET_OPTIONAL)
+        ]
+        for u in unknown:
+            warnings.append(
+                f"`[llm.presets.{preset_name}].{u}` unknown; ignored"
+            )
+        try:
+            headers_raw = preset_data.get("extra_headers", {}) or {}
+            if not isinstance(headers_raw, dict):
+                raise ValueError("extra_headers must be a table of strings")
+            headers: dict[str, str] = {}
+            for k, v in headers_raw.items():
+                if not isinstance(k, str) or not isinstance(v, str):
+                    raise ValueError(
+                        "extra_headers keys/values must be strings"
+                    )
+                headers[k] = v
+            preset = LLMPreset(
+                name=str(preset_name),
+                description=str(preset_data.get("description", "(custom)")),
+                base_url=str(preset_data["base_url"]),
+                api_key_env=str(preset_data["api_key_env"]),
+                model=str(preset_data["model"]),
+                extra_headers=headers,
+            )
+        except (ValueError, TypeError) as e:
+            warnings.append(
+                f"`[llm.presets.{preset_name}]` invalid: {e}; ignoring"
+            )
+            continue
+        cfg.llm.custom_presets[preset.name] = preset
 
 
 def default_config_path() -> Path:
@@ -190,7 +285,46 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
                     overrides=ov,
                 )
 
-    known_sections = {"whisper", "audio", "paths", "diarize"}
+    llm_section = data.get("llm")
+    if llm_section is not None:
+        if not isinstance(llm_section, dict):
+            warnings.append("`[llm]` must be a table; ignoring")
+        else:
+            # Sub-tables go to dedicated handlers; everything else is
+            # forwarded to LLMConfig as scalars.
+            _SUB_TABLES = {"openai_compat", "presets"}
+            scalar_only = {
+                k: v for k, v in llm_section.items() if k not in _SUB_TABLES
+            }
+            _apply_section(
+                cfg.llm, scalar_only, _LLM_KEYS, "llm", warnings, overrides=ov
+            )
+            openai_compat_section = llm_section.get("openai_compat")
+            if openai_compat_section is not None:
+                _apply_section(
+                    cfg.llm.openai_compat,
+                    openai_compat_section,
+                    _OPENAI_COMPAT_KEYS,
+                    "llm.openai_compat",
+                    warnings,
+                    overrides=ov,
+                )
+            presets_section = llm_section.get("presets")
+            if presets_section is not None:
+                _apply_llm_presets(cfg, presets_section, warnings)
+
+    summarize_section = data.get("summarize")
+    if summarize_section is not None:
+        _apply_section(
+            cfg.summarize,
+            summarize_section,
+            _SUMMARIZE_KEYS,
+            "summarize",
+            warnings,
+            overrides=ov,
+        )
+
+    known_sections = {"whisper", "audio", "paths", "diarize", "llm", "summarize"}
     for key in data.keys():
         if key not in known_sections:
             warnings.append(f"unknown section '[{key}]' ignored")
@@ -248,6 +382,15 @@ def _cast(value: Any, caster: Any) -> Any:
         if not isinstance(value, list):
             raise ValueError("must be an array of floats")
         return [float(v) for v in value]
+    if caster == "dict[str,str]":
+        if not isinstance(value, dict):
+            raise ValueError("must be a table (string → string)")
+        out: dict[str, str] = {}
+        for k, v in value.items():
+            if not isinstance(k, str) or not isinstance(v, str):
+                raise ValueError("all keys and values must be strings")
+            out[k] = v
+        return out
     if caster == "path":
         if not isinstance(value, str):
             raise ValueError("must be a string")
@@ -385,6 +528,85 @@ proper_nouns = [
 # device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)
 # diar_model = "pyannote/speaker-diarization-3.1"   # optional, overrides the model
 # timeout_s = 1800
+
+[llm]
+# AI layer (§5.17), PROVIDER-AGNOSTIC. The post-session pipeline (§5.18)
+# and any future agent talk through the same `LLMClient` interface. The
+# MVP ships one backend, "openai_compat", which speaks the OpenAI Chat
+# Completions HTTP protocol. That single backend talks to OpenAI directly,
+# OpenRouter (a gateway to Claude/GPT/Gemini/Llama/etc.), Ollama,
+# vLLM, LM Studio and any other compatible server.
+# provider = "openai_compat"
+# max_input_tokens = 180000          # margin under typical model windows
+# max_output_tokens = 8192
+
+[llm.openai_compat]
+# Pick a provider by overriding base_url + api_key_env + model. Examples:
+#
+#   OpenRouter (default; one API key → 100+ models):
+#     base_url    = "https://openrouter.ai/api/v1"
+#     api_key_env = "OPENROUTER_API_KEY"
+#     model       = "anthropic/claude-sonnet-4.5"   # or "openai/gpt-4o", etc.
+#
+#   OpenAI direct:
+#     base_url    = "https://api.openai.com/v1"
+#     api_key_env = "OPENAI_API_KEY"
+#     model       = "gpt-4o"
+#
+#   Ollama (local, no cost):
+#     base_url    = "http://localhost:11434/v1"
+#     api_key_env = "OLLAMA_API_KEY"   # any value; not validated
+#     model       = "llama3.1:8b"
+
+# base_url    = "https://openrouter.ai/api/v1"
+# api_key_env = "OPENROUTER_API_KEY"
+# model       = "anthropic/claude-sonnet-4.5"
+
+# Optional extra HTTP headers. OpenRouter accepts "HTTP-Referer" and
+# "X-Title" for attribution (not required, just nicer in their dashboard).
+# extra_headers = { "HTTP-Referer" = "https://github.com/you/your-fork", "X-Title" = "Jarvis" }
+
+# Append-only JSONL audit log (timestamps + token counts + cost + latency).
+# Empty string disables. Inspect with:
+#   tail -f ~/Jarvis_Logs/llm_calls.jsonl | jq '.'
+# audit_log = "~/Jarvis_Logs/llm_calls.jsonl"
+
+# Per-request timeout in seconds (total, including streaming).
+# timeout_s = 120.0
+
+# Custom LLM presets. Each [llm.presets.<name>] becomes selectable via
+# `--llm-preset <name>`. Required: base_url, api_key_env, model.
+# Optional: description, extra_headers. Shadows built-ins with the same
+# name. List all with `./jarvis_dual --list-llm-presets`.
+#
+# [llm.presets.my-jarvis]
+# description = "OpenRouter Sonnet with my fork attribution"
+# base_url    = "https://openrouter.ai/api/v1"
+# api_key_env = "OPENROUTER_API_KEY"
+# model       = "anthropic/claude-sonnet-4.5"
+# extra_headers = { "HTTP-Referer" = "https://github.com/me/fork", "X-Title" = "Jarvis (my fork)" }
+
+[summarize]
+# Post-session pipeline (§5.18): turns the transcript into a summary
+# + decisions + action items using the LLM configured above.
+# By default OFF. The recommended flow is to label speakers first
+# (interactive TUI), re-finalize the transcript with the real names,
+# and THEN summarize manually — so the LLM sees `Alice`/`Bob` instead
+# of `SPEAKER_01`/`SPEAKER_02`. Set this to true to skip the manual
+# step and summarize automatically right after the session ends.
+# auto = false
+
+# Skip re-running when the transcript hash hasn't changed. Use
+# `--re-summarize <id>` to force regardless.
+# idempotent = true
+
+# Output language. "auto" = match the transcript's metadata.language
+# (default; recommended). Otherwise an ISO code: "en", "es", "fr", ...
+# language = "auto"
+
+# Max times the pipeline retries when the model returns a malformed
+# JSON payload (next attempt includes the error message for correction).
+# max_retries = 2
 """
 
 

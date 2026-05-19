@@ -1,0 +1,497 @@
+"""Post-session summarize pipeline (§5.18).
+
+Takes an existing session's `.md` transcript + `.json` metadata, sends
+them through the configured `LLMClient`, validates the response against
+a JSON schema, and writes back to the same session folder:
+
+    <session>.summary.md             ← flowing narrative (200-400 words)
+    <session>.decisions.json         ← [{id, text, owner, context, source_ts}]
+    <session>.action_items.json      ← [{id, task, assignee, due, source_ts, source_speaker}]
+    <session>.summary.metrics.json   ← {provider, model, tokens, cost, latency, retries}
+    <session>.summary.hash           ← sha256(transcript) for idempotency
+
+Triggered automatically at the end of a normal session (unless
+`auto = false` or `--no-summarize` is passed) and on demand via
+`jarvis_dual --summarize <session_id>`.
+
+The LLM response is expected to be split by a literal `---JSON---`
+separator line into the prose summary (first part) and a JSON payload
+(second part). The JSON is then validated with `pydantic`. On schema
+failure, the pipeline retries up to `cfg.summarize.max_retries` times,
+each retry feeding the previous error back as a correction prompt.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from pydantic import BaseModel, Field, ValidationError
+
+from ..config import Config
+from ..llm import (
+    LLMAuthError,
+    LLMClient,
+    LLMConfigError,
+    LLMError,
+    LLMRateLimitError,
+    LLMTransportError,
+    Response,
+    make_client,
+)
+from ..storage import resolve_session_dir
+
+JSON_SEPARATOR = "---JSON---"
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.MULTILINE)
+
+
+# ---------------------------------------------------------------------------
+# Pydantic models for schema validation
+# ---------------------------------------------------------------------------
+
+
+class _Decision(BaseModel):
+    id: str
+    text: str
+    owner: str | None = None
+    context: str | None = None
+    source_ts: str | None = None
+
+
+class _ActionItem(BaseModel):
+    id: str
+    task: str
+    assignee: str | None = None
+    due: str | None = None
+    source_ts: str | None = None
+    source_speaker: str | None = None
+
+
+class _Payload(BaseModel):
+    decisions: list[_Decision] = Field(default_factory=list)
+    action_items: list[_ActionItem] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Result + custom exceptions
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class SummaryMetrics:
+    provider: str
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cost_usd: float | None = None
+    latency_ms: float = 0.0
+    retries: int = 0
+    schema_errors: list[str] = field(default_factory=list)
+    transcript_chars: int = 0
+    transcript_sha256: str = ""
+    timestamp: float = 0.0
+
+
+@dataclass
+class SummaryResult:
+    summary_md: str
+    decisions: list[dict]
+    action_items: list[dict]
+    metrics: SummaryMetrics
+    outputs: dict[str, Path]  # kind → path written
+
+
+class SummarizeError(Exception):
+    """Pipeline-level error (input missing, transcript too long, etc.)."""
+
+
+class SummarySchemaError(SummarizeError):
+    """LLM returned a response that does not match the expected schema."""
+
+
+# ---------------------------------------------------------------------------
+# Default prompts
+# ---------------------------------------------------------------------------
+
+
+DEFAULT_SYSTEM_PROMPT = """You are an expert meeting note-taker. You receive a meeting transcript and produce a STRUCTURED summary plus extracted decisions and action items.
+
+Output language: {language}.
+
+OUTPUT FORMAT (STRICT — follow exactly):
+
+1. First, a flowing narrative summary in {language}, 200-400 words,
+   plain prose (no bullets, no headers, no markdown formatting beyond
+   blank lines between paragraphs). Cover: main topics discussed,
+   relevant context, tone of the meeting.
+
+2. Then, on its own line, the literal separator:
+{separator}
+
+3. Then, ONE JSON object — and nothing else after it — with this exact shape:
+
+{{
+  "decisions": [
+    {{
+      "id": "d1",
+      "text": "Concrete decision that was made (in {language}).",
+      "owner": "Speaker name (matches the transcript) OR null",
+      "context": "Brief context: why it was decided (in {language}) OR null",
+      "source_ts": "Timestamp HH:MM:SS from the transcript OR null"
+    }}
+  ],
+  "action_items": [
+    {{
+      "id": "a1",
+      "task": "Concrete task to be done (in {language}).",
+      "assignee": "Speaker name responsible OR null",
+      "due": "Explicit due date if mentioned (free text) OR null",
+      "source_ts": "Timestamp HH:MM:SS from the transcript OR null",
+      "source_speaker": "Speaker who proposed the action OR null"
+    }}
+  ]
+}}
+
+RULES:
+- The narrative AND the JSON values must be in {language}.
+- Speaker names should match those used in the transcript (e.g. SPEAKER_01, or real names if mapped).
+- If there are no decisions, return "decisions": [].
+- If there are no action items, return "action_items": [].
+- Do NOT add any text after the JSON object.
+- Do NOT wrap the JSON in ```code fences```.
+- Generate sequential ids: d1, d2, ... for decisions; a1, a2, ... for action items.
+"""
+
+
+_USER_PROMPT_TEMPLATE = """Meeting transcript follows. Produce the summary and the JSON as instructed.
+
+{transcript_md}"""
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+
+def summarize_session(
+    cfg: Config,
+    session_id: str,
+    *,
+    client: LLMClient | None = None,
+    force: bool = False,
+    printer: Callable[[str], None] = print,
+) -> SummaryResult | None:
+    """Run the summarize pipeline on `session_id`. Returns None if skipped.
+
+    Args:
+        cfg: fully-loaded `Config`.
+        session_id: the session identifier (e.g. `session_20260519_093222`).
+        client: optional pre-built `LLMClient`. If `None`, one is built
+            from `cfg` via `make_client`. Pass a `MockLLMClient` to test
+            without hitting a real provider.
+        force: ignore idempotency and re-run even if the hash matches.
+        printer: where to send progress messages (default: `print`).
+
+    Returns:
+        `SummaryResult` on success, `None` if skipped (idempotency hit).
+
+    Raises:
+        SummarizeError: input missing / transcript too long / schema retries exhausted.
+        LLMError (or subclasses): provider-level failure.
+        FileNotFoundError: session directory or transcript not found.
+    """
+    session_dir = resolve_session_dir(cfg.paths.sessions_dir, session_id)
+    transcript_path = session_dir / f"{session_id}.md"
+    metadata_path = session_dir / f"{session_id}.json"
+
+    if not transcript_path.exists():
+        raise FileNotFoundError(
+            f"Transcript not found at {transcript_path}. "
+            f"Has the session been finalized?"
+        )
+
+    transcript_md = transcript_path.read_text(encoding="utf-8")
+    transcript_hash = hashlib.sha256(transcript_md.encode("utf-8")).hexdigest()
+
+    hash_path = session_dir / f"{session_id}.summary.hash"
+    if (
+        cfg.summarize.idempotent
+        and not force
+        and hash_path.exists()
+        and hash_path.read_text(encoding="utf-8").strip() == transcript_hash
+    ):
+        printer(
+            f"⏭️  Summary up-to-date for {session_id} "
+            f"(transcript hash matches). Use --re-summarize to force."
+        )
+        return None
+
+    # Resolve language: 'auto' = read from metadata.
+    language = cfg.summarize.language
+    if language.strip().lower() == "auto":
+        language = _detect_language(metadata_path) or "the transcript language"
+
+    # Effective token caps (0 = inherit from [llm]).
+    max_in = cfg.summarize.max_input_tokens or cfg.llm.max_input_tokens
+    max_out = cfg.summarize.max_output_tokens or cfg.llm.max_output_tokens
+
+    # Rough size check: ~4 chars per token. We only guardrail, not block
+    # exactly. The provider returns the real count after the call.
+    est_tokens = len(transcript_md) // 4
+    if est_tokens > max_in:
+        raise SummarizeError(
+            f"Transcript estimated at {est_tokens:,} tokens, which exceeds "
+            f"max_input_tokens={max_in:,}. The single-shot pipeline is not "
+            f"appropriate for transcripts this large. Enable the map-reduce "
+            f"pipeline (§7.2, not implemented in the MVP) or split the "
+            f"session into smaller chunks."
+        )
+
+    client = client or make_client(cfg)
+
+    printer(f"📝 Summarizing {session_id} (≈{est_tokens:,} input tokens, "
+            f"lang={language}) ...")
+
+    system_prompt = (cfg.summarize.system_prompt or DEFAULT_SYSTEM_PROMPT).format(
+        language=language,
+        separator=JSON_SEPARATOR,
+    )
+    user_prompt = _USER_PROMPT_TEMPLATE.format(transcript_md=transcript_md)
+
+    summary_md, payload, response, retries, schema_errors = _call_with_retries(
+        client,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        max_output_tokens=max_out,
+        max_retries=cfg.summarize.max_retries,
+        printer=printer,
+    )
+
+    metrics = SummaryMetrics(
+        provider=cfg.llm.provider,
+        model=response.model,
+        input_tokens=response.input_tokens,
+        output_tokens=response.output_tokens,
+        cache_read_tokens=response.cache_read_tokens,
+        cache_creation_tokens=response.cache_creation_tokens,
+        cost_usd=response.cost_usd,
+        latency_ms=response.latency_ms,
+        retries=retries,
+        schema_errors=schema_errors,
+        transcript_chars=len(transcript_md),
+        transcript_sha256=transcript_hash,
+        timestamp=time.time(),
+    )
+
+    outputs = _write_outputs(
+        session_dir, session_id, summary_md, payload, metrics, transcript_hash
+    )
+
+    printer(
+        f"✓ Summary written for {session_id}: "
+        f"{response.input_tokens} in / {response.output_tokens} out, "
+        f"{response.latency_ms:.0f} ms"
+        + (f", ${response.cost_usd:.4f}" if response.cost_usd else "")
+        + (f", {retries} retry/ies" if retries else "")
+    )
+    for kind, path in outputs.items():
+        printer(f"   • {kind}: {path}")
+
+    return SummaryResult(
+        summary_md=summary_md,
+        decisions=[d.model_dump() for d in payload.decisions],
+        action_items=[a.model_dump() for a in payload.action_items],
+        metrics=metrics,
+        outputs=outputs,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Internals
+# ---------------------------------------------------------------------------
+
+
+def _detect_language(metadata_path: Path) -> str | None:
+    """Read `metadata.language` from the session JSON. Returns None if missing."""
+    if not metadata_path.exists():
+        return None
+    try:
+        data = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    md = (data.get("metadata") or {})
+    lang = md.get("language")
+    if not lang or str(lang).strip().lower() == "auto":
+        return None
+    # Normalize common ISO codes to descriptive names so the LLM gets a
+    # clear signal in the prompt.
+    canonical = {
+        "en": "English",
+        "es": "Spanish",
+        "pt": "Portuguese",
+        "fr": "French",
+        "de": "German",
+        "it": "Italian",
+        "ja": "Japanese",
+        "zh": "Chinese",
+    }
+    return canonical.get(str(lang).strip().lower(), str(lang))
+
+
+def _call_with_retries(
+    client: LLMClient,
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    max_output_tokens: int,
+    max_retries: int,
+    printer: Callable[[str], None],
+) -> tuple[str, _Payload, Response, int, list[str]]:
+    """Call the LLM up to `1 + max_retries` times until schema validates.
+
+    Returns `(summary_md, payload, last_response, retries_done, errors)`.
+
+    Raises:
+        SummarySchemaError: all attempts failed schema validation.
+        Any LLMError subclass: provider-level error (propagates).
+    """
+    errors: list[str] = []
+    prompt = user_prompt
+    last_response: Response | None = None
+    last_error: str | None = None
+
+    for attempt in range(max_retries + 1):
+        if attempt > 0:
+            printer(f"   ↻ Retry {attempt}/{max_retries} after schema error...")
+            prompt = (
+                f"{user_prompt}\n\n"
+                f"--- IMPORTANT ---\n"
+                f"Your previous response was invalid. Error: {last_error}\n"
+                f"Return ONLY the narrative summary, then the literal "
+                f"separator `{JSON_SEPARATOR}` on its own line, then a "
+                f"single valid JSON object with the schema described in the "
+                f"system prompt. Do NOT include anything else."
+            )
+
+        last_response = client.complete(
+            prompt,
+            system=system_prompt,
+            max_tokens=max_output_tokens,
+        )
+
+        try:
+            summary, payload = _parse_response(last_response.text)
+            return summary, payload, last_response, attempt, errors
+        except (SummarySchemaError, ValidationError) as e:
+            last_error = str(e)[:400]
+            errors.append(last_error)
+
+    raise SummarySchemaError(
+        f"LLM response failed schema validation after "
+        f"{max_retries + 1} attempt(s). Last error: {last_error}"
+    )
+
+
+def _parse_response(text: str) -> tuple[str, _Payload]:
+    """Split `text` on `---JSON---` and parse the JSON tail with pydantic."""
+    if JSON_SEPARATOR not in text:
+        raise SummarySchemaError(
+            f"Response missing the `{JSON_SEPARATOR}` separator line. "
+            f"Got {len(text)} chars; first 200 chars: {text[:200]!r}"
+        )
+    summary, json_str = text.split(JSON_SEPARATOR, 1)
+    summary = summary.strip()
+    if not summary:
+        raise SummarySchemaError("Narrative summary (before the separator) is empty.")
+
+    # Strip optional ```json ... ``` fences in case the model insists.
+    json_str = _CODE_FENCE_RE.sub("", json_str).strip()
+    if not json_str:
+        raise SummarySchemaError("JSON payload (after the separator) is empty.")
+
+    try:
+        raw = json.loads(json_str)
+    except json.JSONDecodeError as e:
+        raise SummarySchemaError(f"JSON decode error: {e}") from e
+
+    if not isinstance(raw, dict):
+        raise SummarySchemaError(
+            f"JSON payload must be an object, got {type(raw).__name__}."
+        )
+
+    payload = _Payload.model_validate(raw)
+    return summary, payload
+
+
+def _write_outputs(
+    session_dir: Path,
+    session_id: str,
+    summary_md: str,
+    payload: _Payload,
+    metrics: SummaryMetrics,
+    transcript_hash: str,
+) -> dict[str, Path]:
+    """Persist all derived files atomically (write to tmp + rename)."""
+    base = session_dir / session_id
+
+    summary_path = base.with_name(f"{session_id}.summary.md")
+    decisions_path = base.with_name(f"{session_id}.decisions.json")
+    actions_path = base.with_name(f"{session_id}.action_items.json")
+    metrics_path = base.with_name(f"{session_id}.summary.metrics.json")
+    hash_path = base.with_name(f"{session_id}.summary.hash")
+
+    _atomic_write_text(summary_path, summary_md.rstrip() + "\n")
+    _atomic_write_text(
+        decisions_path,
+        json.dumps(
+            [d.model_dump() for d in payload.decisions],
+            indent=2,
+            ensure_ascii=False,
+        ) + "\n",
+    )
+    _atomic_write_text(
+        actions_path,
+        json.dumps(
+            [a.model_dump() for a in payload.action_items],
+            indent=2,
+            ensure_ascii=False,
+        ) + "\n",
+    )
+    _atomic_write_text(
+        metrics_path,
+        json.dumps(asdict(metrics), indent=2, ensure_ascii=False) + "\n",
+    )
+    _atomic_write_text(hash_path, transcript_hash + "\n")
+
+    return {
+        "summary": summary_path,
+        "decisions": decisions_path,
+        "action_items": actions_path,
+        "metrics": metrics_path,
+        "hash": hash_path,
+    }
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Best-effort atomic write via a sibling tmp file + rename."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    tmp.replace(path)
+
+
+__all__ = [
+    "DEFAULT_SYSTEM_PROMPT",
+    "JSON_SEPARATOR",
+    "SummarizeError",
+    "SummaryMetrics",
+    "SummaryResult",
+    "SummarySchemaError",
+    "summarize_session",
+]

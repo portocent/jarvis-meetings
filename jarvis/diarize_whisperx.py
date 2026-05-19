@@ -84,11 +84,23 @@ class WhisperXDiarizer(Diarizer):
 
         python_bin = self._resolve_python_bin()
         runner = self._resolve_runner_script()
-        if python_bin is None or runner is None:
+        if python_bin is None:
             print(
-                "⚠️  WhisperX: no se encontró el intérprete Python o el script runner. "
-                "Reinstalá con:\n"
-                "    ./scripts/setup.sh --recreate\n"
+                "⚠️  WhisperX: no se encontró ningún Python con `whisperx` instalado.\n"
+                f"   sys.executable: {sys.executable}\n"
+                "   Verificá uno de estos:\n"
+                "     a) Arrancá Jarvis con `.venv/bin/python jarvis_dual.py ...`\n"
+                "        (o usá el wrapper `./jarvis ...`)\n"
+                "     b) Reinstalá deps: `./scripts/setup.sh --recreate`\n"
+                "     c) Si usás un venv custom, exportá: JARVIS_WHISPERX_PYTHON=/path/to/python\n"
+                "Skip WhisperX, transcripción live preservada.",
+                file=sys.stderr,
+            )
+            return []
+        if runner is None:
+            print(
+                "⚠️  WhisperX: no se encontró el script runner `tools/run_whisperx.py`. "
+                "Reinstalá con:\n    ./scripts/setup.sh --recreate\n"
                 "Skip WhisperX, transcripción live preservada.",
                 file=sys.stderr,
             )
@@ -138,6 +150,10 @@ class WhisperXDiarizer(Diarizer):
             "--batch-size", str(self.cfg.batch_size),
             "--hf-token-env", self.cfg.hf_token_env,
         ]
+        # Propagar cpu_threads cuando WhisperX corre en CPU. Usamos el del
+        # bloque whisper (compartido); el usuario lo seteó vía CLI o config.
+        if device == "cpu":
+            cmd += ["--cpu-threads", str(self.whisper_cfg.cpu_threads or 0)]
         if num_sp:
             cmd += ["--num-speakers", str(num_sp)]
         if min_sp:
@@ -215,14 +231,18 @@ class WhisperXDiarizer(Diarizer):
             1. $JARVIS_WHISPERX_PYTHON (env override).
             2. cfg.python_bin si está seteado (legacy: usuarios con
                .venv-whisperx aislado).
-            3. sys.executable (default desde 2026-05-17: mismo venv que Jarvis).
+            3. sys.executable SI tiene whisperx importable (caso ideal:
+               el usuario arrancó Jarvis con .venv/bin/python directamente).
+            4. .venv/bin/python del repo si existe Y tiene whisperx.
+               (caso típico: el usuario arrancó Jarvis con `python jarvis_dual.py`
+               usando el python del sistema, que NO tiene whisperx.)
+            5. None (no se encuentra ningún python con whisperx).
         """
         env_override = os.environ.get("JARVIS_WHISPERX_PYTHON")
         if env_override:
             p = Path(env_override)
             if p.exists() and os.access(p, os.X_OK):
                 return p
-        # Legacy: cfg.python_bin con path explícito (venv aislado opcional).
         if self.cfg.python_bin:
             candidates = [
                 Path(self.cfg.python_bin),
@@ -231,8 +251,32 @@ class WhisperXDiarizer(Diarizer):
             for c in candidates:
                 if c.exists() and os.access(c, os.X_OK):
                     return c
-        # Default: mismo intérprete que corre Jarvis (venv unificado).
-        return Path(sys.executable)
+
+        repo_root = Path(__file__).resolve().parent.parent
+        candidates_with_check = [
+            Path(sys.executable),
+            repo_root / ".venv" / "bin" / "python",
+            repo_root / ".venv" / "Scripts" / "python.exe",  # Windows/WSL edge case
+        ]
+        for c in candidates_with_check:
+            if not (c.exists() and os.access(c, os.X_OK)):
+                continue
+            if self._has_whisperx(c):
+                return c
+
+        return None
+
+    @staticmethod
+    def _has_whisperx(python_bin: Path) -> bool:
+        """¿El intérprete tiene `whisperx` importable? Subprocess corto (~200ms)."""
+        try:
+            r = subprocess.run(
+                [str(python_bin), "-c", "import whisperx"],
+                capture_output=True, timeout=10, check=False,
+            )
+            return r.returncode == 0
+        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+            return False
 
     def _resolve_runner_script(self) -> Path | None:
         candidates = [

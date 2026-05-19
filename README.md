@@ -70,7 +70,10 @@ export HF_TOKEN=hf_xxx   # generar en https://hf.co/settings/tokens
 # 5. Validar que todo esté OK (debería decir "Todo verde").
 .venv/bin/python tools/doctor.py
 
-# 6. Correr.
+# 6. Correr (usá el wrapper `./jarvis_dual` para que SIEMPRE use .venv).
+./jarvis_dual --diarize whisperx
+
+# Alternativa explícita (equivalente):
 .venv/bin/python jarvis_dual.py --diarize whisperx
 ```
 

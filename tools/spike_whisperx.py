@@ -20,12 +20,65 @@ import sys
 import time
 from pathlib import Path
 
-import whisperx
-from whisperx.diarize import DiarizationPipeline, assign_word_speakers
+# IMPORTANTE: setup_cuda_libs() + env vars de threading deben correr ANTES de
+# importar whisperx/torch para que:
+#   1. CT2 encuentre libcublas.so.12 (bundled con torch).
+#   2. OpenMP/MKL/OpenBLAS respeten OMP_NUM_THREADS al iniciar (si se setea
+#      después, los pools ya están creados y no surten efecto).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from jarvis.config import setup_cuda_libs  # noqa: E402
+
+setup_cuda_libs()
+
+
+def _pre_import_threading_env(n_threads: int | None) -> None:
+    """Setea env vars de threading ANTES de importar torch/numpy/whisperx.
+
+    Solo aplica si n_threads > 0. CT2 maneja su propio pool aparte (via
+    `threads=` en load_model), pero BLAS subyacente (OpenMP/MKL/OpenBLAS)
+    debe configurarse acá para que torch alignment + pyannote saturen los
+    cores en CPU.
+    """
+    if not n_threads or n_threads <= 0:
+        return
+    n = str(n_threads)
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(var, n)
+
+
+# Parse temprano solo --cpu-threads para setear env antes de imports pesados.
+# El parser completo se ejecuta dentro de main() de nuevo.
+_early = argparse.ArgumentParser(add_help=False)
+_early.add_argument("--cpu-threads", type=int, default=0)
+_early_args, _ = _early.parse_known_args()
+if _early_args.cpu_threads == 0:
+    _early_args.cpu_threads = os.cpu_count() or 1
+_pre_import_threading_env(_early_args.cpu_threads)
+
+import whisperx  # noqa: E402
+from whisperx.diarize import DiarizationPipeline, assign_word_speakers  # noqa: E402
 
 
 def log(msg: str) -> None:
     print(f"[spike] {msg}", file=sys.stderr, flush=True)
+
+
+def resolve_device_auto(device: str, compute_type: str) -> tuple[str, str]:
+    """Resuelve 'auto' a (device, compute_type) según GPU disponible.
+
+    Mismo criterio que `jarvis.config.resolve_device` pero standalone para
+    no arrastrar el dataclass de WhisperConfig.
+    """
+    if device == "auto":
+        try:
+            import ctranslate2  # type: ignore
+            device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+        except Exception:
+            device = "cpu"
+    if compute_type == "auto":
+        compute_type = "float16" if device == "cuda" else "int8"
+    return device, compute_type
 
 
 def parse_args() -> argparse.Namespace:
@@ -39,12 +92,17 @@ def parse_args() -> argparse.Namespace:
         "--lang", default="en", help="Idioma forzado (en/es/...). Default: en.",
     )
     p.add_argument(
-        "--device", default="cpu", choices=["cpu", "cuda"],
-        help="Device (default: cpu, igual que tu test anterior).",
+        "--device", default="auto", choices=["auto", "cpu", "cuda"],
+        help="Device: 'auto' (default) detecta GPU NVIDIA; 'cpu' o 'cuda' fuerzan.",
     )
     p.add_argument(
-        "--compute-type", default="int8",
-        help="compute_type de CTranslate2 (default: int8).",
+        "--compute-type", default="auto",
+        help="compute_type de CTranslate2. 'auto' (default) = float16 en cuda, int8 en cpu.",
+    )
+    p.add_argument(
+        "--cpu-threads", type=int, default=0,
+        help="Threads de CPU (solo aplica si device=cpu). 0 = autodetect "
+             "(os.cpu_count(), típico 24 en desktops modernos).",
     )
     p.add_argument(
         "--max-speakers", type=int, default=None,
@@ -78,6 +136,20 @@ def main() -> None:
         print(f"❌ Falta ${args.hf_token_env}", file=sys.stderr)
         sys.exit(1)
 
+    args.device, args.compute_type = resolve_device_auto(args.device, args.compute_type)
+    if args.cpu_threads == 0:
+        args.cpu_threads = os.cpu_count() or 1
+    log(f"Device resuelto: {args.device} · compute_type: {args.compute_type}")
+    if args.device == "cpu":
+        log(f"CPU threads: {args.cpu_threads} (CTranslate2 + torch + BLAS)")
+        # Para torch: alignment (wav2vec2) y pyannote inferencia.
+        try:
+            import torch  # noqa: PLC0415
+            torch.set_num_threads(args.cpu_threads)
+            torch.set_num_interop_threads(max(1, args.cpu_threads // 2))
+        except Exception:
+            pass
+
     out_path = args.out or args.wav.with_suffix(".whisperx.md")
 
     # --- Paso 1: cargar el WAV (resample a 16k mono) ---
@@ -90,10 +162,14 @@ def main() -> None:
     # --- Paso 2: transcribir con faster-whisper (vía WhisperX wrapper) ---
     t_transcribe_start = time.monotonic()
     log(f"Cargando modelo Whisper '{args.model}' en {args.device}/{args.compute_type}...")
-    model = whisperx.load_model(
-        args.model, device=args.device, compute_type=args.compute_type,
-        language=args.lang,
-    )
+    load_kwargs = {
+        "device": args.device,
+        "compute_type": args.compute_type,
+        "language": args.lang,
+    }
+    if args.device == "cpu":
+        load_kwargs["threads"] = args.cpu_threads
+    model = whisperx.load_model(args.model, **load_kwargs)
     log("Transcribiendo (batched VAD)...")
     transcribe_result = model.transcribe(audio, batch_size=16, language=args.lang)
     n_segs_raw = len(transcribe_result["segments"])

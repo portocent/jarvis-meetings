@@ -76,6 +76,9 @@ def parse_args() -> argparse.Namespace:
                         "WhisperX; OK en GPUs con ≥10 GB libres). El runner "
                         "hace retry automático bajando a batch//2 ante CUDA OOM "
                         "hasta 2 antes de abortar.")
+    p.add_argument("--cpu-threads", type=int, default=0,
+                   help="Threads de CPU (solo aplica si device=cpu). 0 = "
+                        "autodetect (os.cpu_count()).")
     p.add_argument("--num-speakers", type=int, default=None)
     p.add_argument("--min-speakers", type=int, default=None)
     p.add_argument("--max-speakers", type=int, default=None)
@@ -85,6 +88,22 @@ def parse_args() -> argparse.Namespace:
         help="Override del pipeline de diarización (default: el que WhisperX elija).",
     )
     return p.parse_args()
+
+
+def _setup_cpu_threading(n_threads: int) -> int:
+    """Configura threading para que CPU sature todos los cores disponibles.
+
+    Setea BLAS env vars (OMP/MKL/OpenBLAS) que afectan torch alignment y
+    pyannote. Para CTranslate2 (Whisper) usar `threads=` en `load_model`
+    aparte. Llamar ANTES de importar torch/whisperx para que tenga efecto.
+    """
+    if n_threads <= 0:
+        n_threads = os.cpu_count() or 1
+    n_str = str(n_threads)
+    for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(var, n_str)
+    return n_threads
 
 
 def main() -> None:
@@ -97,12 +116,28 @@ def main() -> None:
         die(f"Falta el token de Hugging Face en ${args.hf_token_env}")
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
 
-    # Imports pesados después de validar argv.
+    # Setup threading ANTES de imports pesados (BLAS/OpenMP leen env vars al init).
+    if args.device == "cpu":
+        effective_threads = _setup_cpu_threading(args.cpu_threads)
+    else:
+        effective_threads = 0
+
+    # Imports pesados después de validar argv y setear env.
     import whisperx
     from whisperx.diarize import DiarizationPipeline, assign_word_speakers
 
+    if args.device == "cpu":
+        # torch (alignment wav2vec2 + pyannote diarization) usa sus propios pools.
+        try:
+            import torch
+            torch.set_num_threads(effective_threads)
+            torch.set_num_interop_threads(max(1, effective_threads // 2))
+        except Exception:
+            pass
+
     t0 = time.monotonic()
-    log(f"audio={args.audio.name}  model={args.model}  device={args.device}")
+    log(f"audio={args.audio.name}  model={args.model}  device={args.device}"
+        + (f"  cpu_threads={effective_threads}" if args.device == "cpu" else ""))
 
     # --- Cargar audio (resample 16k mono) ---
     audio = whisperx.load_audio(str(args.audio))
@@ -111,10 +146,16 @@ def main() -> None:
 
     # --- Whisper transcribe (batched VAD) ---
     t_w = time.monotonic()
-    asr = whisperx.load_model(
-        args.model, device=args.device, compute_type=args.compute_type,
-        language=args.lang,
-    )
+    load_kwargs: dict = {
+        "device": args.device,
+        "compute_type": args.compute_type,
+        "language": args.lang,
+    }
+    if args.device == "cpu":
+        # CT2 default es threads=4. Para CPUs de 16-32 cores subir esto
+        # da 2-3× speedup sin tradeoffs.
+        load_kwargs["threads"] = effective_threads
+    asr = whisperx.load_model(args.model, **load_kwargs)
     # Retry-on-OOM: si CUDA OOM, bajar batch_size a la mitad hasta 2. Esto evita
     # abortar la sesión por VRAM ocupada por otros procesos (browser, IDE, etc.).
     batch = args.batch_size

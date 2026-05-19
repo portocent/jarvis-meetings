@@ -1,341 +1,342 @@
 # Jarvis — Roadmap
 
-Lista viva de mejoras propuestas para el pipeline de transcripción local antes de
-conectar con Claude para reportes, resúmenes y Q&A de reuniones.
+Living list of proposed improvements to the local transcription pipeline
+before connecting it to Claude for meeting reports, summaries, and Q&A.
 
-Marca cada checkbox conforme se vaya implementando.
+Tick each checkbox as the item is implemented.
 
 ---
 
-## 0. Base ya implementada en `jarvis_dual.py`
+## 0. Foundation already implemented in `jarvis_dual.py`
 
-Estado de las mejoras aplicadas en las iteraciones previas sobre el script
-original.
+Status of the improvements applied in previous iterations on top of the
+original script.
 
-### Estabilidad y arranque
+### Stability and startup
 
-- [x] `LD_LIBRARY_PATH` de CUDA configurado **antes** de importar `faster-whisper`
-- [x] `pyaudio` eliminado (no se usaba)
-- [x] Manejo limpio de `Ctrl+C` con `signal.SIGINT` + handler propio
-- [x] `ffmpeg` lanzado con `start_new_session=True` (Python controla su lifecycle)
-- [x] Cierre escalonado de `ffmpeg`: `SIGINT (5s) → SIGTERM (3s) → SIGKILL`
-- [x] `pactl` con manejo de errores explícito (no `except:` desnudo)
+- [x] CUDA `LD_LIBRARY_PATH` configured **before** importing `faster-whisper`
+- [x] `pyaudio` removed (it was unused)
+- [x] Clean `Ctrl+C` handling via `signal.SIGINT` + custom handler
+- [x] `ffmpeg` launched with `start_new_session=True` (Python controls its lifecycle)
+- [x] Staged shutdown of `ffmpeg`: `SIGINT (5s) → SIGTERM (3s) → SIGKILL`
+- [x] `pactl` with explicit error handling (no bare `except:`)
 
-### Captura de audio
+### Audio capture
 
-- [x] `amix` con `duration=longest` y `normalize=0` (no se corta al pausar audio)
-- [x] Ganancias independientes (`MIC_GAIN`, `SYSTEM_GAIN`)
-- [x] Pre-procesado en `ffmpeg` por entrada: `highpass=80 → afftdn → dynaudnorm`
-- [x] Grabación maestra `.wav` siempre en disco (respaldo + fuente del single-pass)
-- [x] Chequeo de RMS **antes** de escribir el chunk
+- [x] `amix` with `duration=longest` and `normalize=0` (does not cut when audio pauses)
+- [x] Independent gains (`MIC_GAIN`, `SYSTEM_GAIN`)
+- [x] Per-input preprocessing in `ffmpeg`: `highpass=80 → afftdn → dynaudnorm`
+- [x] Master `.wav` recording always on disk (backup + source for the single-pass)
+- [x] RMS check **before** writing the chunk
 
 ### Chunking
 
-- [x] Chunking por silencio (VAD propio en Python, no por tiempo fijo)
-- [x] Pre-roll de 300 ms para no cortar el ataque de las palabras
-- [x] Cierre por silencio sostenido (≥ 700 ms)
-- [x] Tope duro de 30 s (`MAX_CHUNK_MS`) para no exceder ventana de Whisper
+- [x] Silence-based chunking (custom VAD in Python, not fixed time windows)
+- [x] 300 ms pre-roll so the attack of words is not clipped
+- [x] Close on sustained silence (≥ 700 ms)
+- [x] Hard cap of 30 s (`MAX_CHUNK_MS`) to stay within the Whisper window
 
-### Transcripción
+### Transcription
 
-- [x] Modelo `large-v3` en CUDA con `compute_type="float16"`
-- [x] Pregunta de idioma al iniciar: `es` / `en` / `auto`, default `es`
-- [x] Modo `auto` restringe detección a `{es, en}` (no confunde con pt/it/ca)
-- [x] `temperature=[0.0, 0.2, 0.4, 0.6]` con fallback automático
-- [x] `condition_on_previous_text=False` (corta cadenas de alucinaciones)
-- [x] Umbrales permisivos para acentos: `log_prob_threshold=-1.5`,
+- [x] `large-v3` model on CUDA with `compute_type="float16"`
+- [x] Language prompt at startup: `es` / `en` / `auto`, default `es`
+- [x] `auto` mode restricts detection to `{es, en}` (does not confuse with pt/it/ca)
+- [x] `temperature=[0.0, 0.2, 0.4, 0.6]` with automatic fallback
+- [x] `condition_on_previous_text=False` (cuts off hallucination chains)
+- [x] Permissive thresholds for accents: `log_prob_threshold=-1.5`,
       `compression_ratio_threshold=2.6`, `no_speech_threshold=0.6`
-- [x] Filtrado por `no_speech_prob` / `avg_logprob`, no por longitud de string
-- [x] Rolling context (últimas frases como `initial_prompt`)
-- [x] Glosario abierto eliminado (sustituido por `proper_nouns` quirúrgicos)
-- [x] Lista de nombres propios / términos configurables vía CLI (`--names`,
-      `--names-file`), prompt interactivo o TOML — inyectados en
-      `initial_prompt` para reconocer nombres en otro idioma sin contaminar el
-      dominio (ej. "Jacobo" en una conversación en inglés)
-- [x] Filtro post-Whisper anti-alucinación con blacklist de firmas de
-      subtítulos ("Subtitles by …", "Thanks for watching", "Gracias por ver",
-      "♪", "[Music]", …) — overridable desde TOML
-- [x] Timestamps reales por segmento (offset del chunk + `seg.start/end`)
+- [x] Filtering by `no_speech_prob` / `avg_logprob`, not by string length
+- [x] Rolling context (last sentences as `initial_prompt`)
+- [x] Open-ended glossary removed (replaced with surgical `proper_nouns`)
+- [x] List of proper nouns / terms configurable via CLI (`--names`,
+      `--names-file`), interactive prompt or TOML — injected into
+      `initial_prompt` to recognize names from another language without
+      contaminating the domain (e.g. "Jacobo" inside an English conversation)
+- [x] Post-Whisper anti-hallucination filter with a blacklist of subtitle
+      signatures ("Subtitles by …", "Thanks for watching", "Gracias por ver",
+      "♪", "[Music]", …) — overridable from TOML
+- [x] Real per-segment timestamps (chunk offset + `seg.start/end`)
 
-### Salidas
+### Outputs
 
-- [x] Log diario `~/Jarvis_Logs/jarvis_log_YYYY-MM-DD.txt`
-- [x] Por sesión en `~/Jarvis_Logs/sessions/`:
-  - [x] `session_*.mic.wav` (master del micrófono)
-  - [x] `session_*.others.wav` (master del sistema)
-  - [x] `session_*.txt` (texto con timestamps + speaker)
-  - [x] `session_*.json` (segmentos con `lang`, `speaker`, métricas, metadata)
+- [x] Daily log `~/Jarvis_Logs/jarvis_log_YYYY-MM-DD.txt`
+- [x] Per session in `~/Jarvis_Logs/sessions/`:
+  - [x] `session_*.mic.wav` (microphone master)
+  - [x] `session_*.others.wav` (system master)
+  - [x] `session_*.txt` (text with timestamps + speaker)
+  - [x] `session_*.json` (segments with `lang`, `speaker`, metrics, metadata)
   - [x] `session_*.srt`
-  - [x] `session_*.md` (estructurado para LLM downstream)
+  - [x] `session_*.md` (structured for downstream LLM use)
 
-### Portabilidad
+### Portability
 
 - [x] Linux + PipeWire/PulseAudio (default automatic)
-- [x] macOS (avfoundation) — requiere `JARVIS_MONITOR` (BlackHole)
-- [x] Windows (dshow) — requiere `JARVIS_MIC`/`JARVIS_MONITOR`
-- [x] Autodetección de CUDA libs vía `site.getsitepackages()` (no Python-version-hardcoded)
-- [x] Autodetección de compute device (`cuda/float16` si hay GPU, `cpu/int8` si no)
-- [x] Override por `--device` / `--compute-type` / `--model`
+- [x] macOS (avfoundation) — requires `JARVIS_MONITOR` (BlackHole)
+- [x] Windows (dshow) — requires `JARVIS_MIC`/`JARVIS_MONITOR`
+- [x] CUDA libs auto-detection via `site.getsitepackages()` (not Python-version-hardcoded)
+- [x] Compute device auto-detection (`cuda/float16` if GPU present, `cpu/int8` otherwise)
+- [x] Override via `--device` / `--compute-type` / `--model`
 
-### Robustez
+### Robustness
 
-- [x] Health-check post-Popen de ambos ffmpeg (detecta sink/source inválido en 800 ms)
-- [x] Mensaje de error útil con stderr del ffmpeg fallido
-- [x] Cleanup garantizado de transcriber si la captura falla en el arranque
+- [x] Post-Popen health check on both ffmpeg processes (detects invalid sink/source within 800 ms)
+- [x] Useful error message with stderr from the failing ffmpeg
+- [x] Guaranteed cleanup of transcriber if capture fails at startup
 
-### Stats por hablante (en `.md`)
+### Per-speaker stats (in `.md`)
 
-- [x] Tabla con `segments | words | talk_time | talk_% | words/min` por hablante
-- [x] Útil para que Claude responda "¿quién dominó la reunión?"
+- [x] Table with `segments | words | talk_time | talk_% | words/min` per speaker
+- [x] Useful so Claude can answer "who dominated the meeting?"
 
 ---
 
-## 1. Sin esto, Claude verá una pared de texto
+## 1. Without this, Claude will see a wall of text
 
-### 1.1 Separación de hablantes ("tú" vs "los demás")
+### 1.1 Speaker separation ("you" vs "the others")
 
-- [x] Dos pipelines paralelos de `ffmpeg`: uno para `monitor`, otro para `mic`
-- [x] Chunker por silencio independiente para cada pipeline
-- [x] Campo `speaker: "you" | "others"` en cada segmento del JSON
-- [x] TXT/MD final con turnos entrelazados por timestamp
+- [x] Two parallel `ffmpeg` pipelines: one for `monitor`, one for `mic`
+- [x] Independent silence-based chunker for each pipeline
+- [x] Field `speaker: "you" | "others"` in each JSON segment
+- [x] Final TXT/MD with turns interleaved by timestamp
 
-### 1.2 Esquema de salida pensado para LLM
+### 1.2 Output schema designed for LLMs
 
-- [x] Salida adicional `session_*.md` con estructura clara para Claude
-- [x] Header con metadata (duración, app, idioma, participantes, parámetros)
-- [x] Cuerpo con turnos `[hh:mm:ss - hh:mm:ss] (speaker) texto`
-- [x] Sección final de "Quality flags" (segmentos low-conf, chunks al tope, etc.)
+- [x] Additional `session_*.md` output with clear structure for Claude
+- [x] Header with metadata (duration, app, language, participants, parameters)
+- [x] Body with turns `[hh:mm:ss - hh:mm:ss] (speaker) text`
+- [x] Final "Quality flags" section (low-conf segments, chunks at the cap, etc.)
 
-### 1.3 Metadata de sesión enriquecida
+### 1.3 Enriched session metadata
 
 - [x] `started_at`, `ended_at`, `duration_s`
-- [x] `source_app` detectado (Zoom/Meet/Teams/Slack) vía `hyprctl`/`swaymsg`/`xdotool`
-- [x] `meeting_title` (ventana activa al iniciar)
-- [x] `device_mic`, `device_monitor` (nombres pactl reales)
-- [x] Versión del modelo + parámetros de Whisper usados
-- [x] `proper_nouns` activos en la sesión (auditoría / contexto para el LLM)
-- [x] Estadísticas: `n_segments`, `n_low_confidence`, `bookmarks`
-- [x] `silence_ratio` (implementado en §4.14 — tracking en `capture.py::_StreamCapture`)
-- [x] `hallucinations_dropped` exportado (implementado en §4.14 — con
-      desglose `hallucinations_by_pattern` en `Transcriber`)
+- [x] `source_app` detected (Zoom/Meet/Teams/Slack) via `hyprctl`/`swaymsg`/`xdotool`
+- [x] `meeting_title` (active window at startup)
+- [x] `device_mic`, `device_monitor` (real pactl names)
+- [x] Model version + Whisper parameters used
+- [x] `proper_nouns` active in the session (audit / context for the LLM)
+- [x] Statistics: `n_segments`, `n_low_confidence`, `bookmarks`
+- [x] `silence_ratio` (implemented in §4.14 — tracking in `capture.py::_StreamCapture`)
+- [x] `hallucinations_dropped` exported (implemented in §4.14 — with
+      `hallucinations_by_pattern` breakdown in `Transcriber`)
 
 ---
 
-## 2. Para que sea realmente usable día a día
+## 2. To make it truly usable day to day
 
-### 2.4 CLI args y modo no interactivo
+### 2.4 CLI args and non-interactive mode
 
-- [x] `argparse` con flags: `--lang`, `--mode`, `--title`, `--no-confirm`
-- [x] Flags adicionales: `--device`, `--compute-type`, `--model`
-- [x] Mantener flujo interactivo como default si no hay args
-- [x] Help text útil (`--help`)
+- [x] `argparse` with flags: `--lang`, `--mode`, `--title`, `--no-confirm`
+- [x] Additional flags: `--device`, `--compute-type`, `--model`
+- [x] Keep interactive flow as default if no args provided
+- [x] Useful help text (`--help`)
 
-### 2.5 Bookmarks en vivo
+### 2.5 Live bookmarks
 
-- [x] FIFO en `/tmp/jarvis.fifo` para bookmarks con label
-- [x] Señal `SIGUSR1` para bookmarks sin label
-- [x] Atajo de teclado del WM que escriba al FIFO (documentado en README
-      sección "Bookmarks durante la sesión" para Hyprland / sway / i3)
-- [x] Campo `bookmarks: [{ts, label, offset_s}]` en el JSON y MD
+- [x] FIFO at `/tmp/jarvis.fifo` for labeled bookmarks
+- [x] `SIGUSR1` signal for bookmarks without label
+- [x] WM keyboard shortcut that writes to the FIFO (documented in the README
+      "Bookmarks during the session" section for Hyprland / sway / i3)
+- [x] Field `bookmarks: [{ts, label, offset_s}]` in JSON and MD
 
-### 2.6 Robustez ante cambios de dispositivo
+### 2.6 Robustness against device changes
 
-- [ ] Watcher con `pactl subscribe` que detecte cambio de default sink/source
-- [ ] Reinicio automático de `ffmpeg` ante cambio mid-session
-- [ ] Reconexión si `ffmpeg` muere antes de Ctrl+C
+- [ ] Watcher with `pactl subscribe` that detects default sink/source changes
+- [ ] Automatic `ffmpeg` restart on mid-session change
+- [ ] Reconnection if `ffmpeg` dies before Ctrl+C
 
-### 2.7 Configuración externa
+### 2.7 External configuration
 
-- [x] `~/.config/jarvis/config.toml` con XDG / APPDATA discovery
-- [x] Loader TOML con merge tipo-checkeado sobre defaults y warnings legibles
-- [x] Modelo, idioma default, beam, thresholds, ganancias, VAD, paths
-- [x] `proper_nouns` y `hallucination_blacklist` en TOML
-- [x] Ruta de logs configurable (`[paths]`)
-- [x] `--init-config` para crear template comentado con `--force` para overwrite
-- [x] `--config PATH` para usar archivo alternativo
-- [x] Prioridad explícita: defaults < TOML < flags CLI
-- ~~Bloque `[claude]` preparado para credenciales/endpoints~~ **obsoleto**:
-  Goose maneja credenciales de Claude para el agente conversacional. El
-  pipeline post-sesión usa el bloque `[llm]` + `[llm.claude]` definido
-  en §5.17.
+- [x] `~/.config/jarvis/config.toml` with XDG / APPDATA discovery
+- [x] TOML loader with type-checked merge over defaults and readable warnings
+- [x] Model, default language, beam, thresholds, gains, VAD, paths
+- [x] `proper_nouns` and `hallucination_blacklist` in TOML
+- [x] Configurable log path (`[paths]`)
+- [x] `--init-config` to create a commented template, with `--force` for overwrite
+- [x] `--config PATH` to use an alternative file
+- [x] Explicit priority: defaults < TOML < CLI flags
+- ~~`[claude]` block prepared for credentials/endpoints~~ **obsolete**:
+  Goose handles Claude credentials for the conversational agent. The
+  post-session pipeline uses the `[llm]` + `[llm.claude]` block defined
+  in §5.17.
 
 ---
 
-## 3. Arquitectura para que Claude se integre limpio mañana
+## 3. Architecture so Claude integrates cleanly tomorrow
 
-### 3.8 Separar en módulos
+### 3.8 Split into modules
 
 - [x] `capture.py` — ffmpeg + VAD + chunking
-- [x] `transcribe.py` — `WhisperModel` + worker + filtros (alucinaciones)
+- [x] `transcribe.py` — `WhisperModel` + worker + filters (hallucinations)
 - [x] `storage.py` — WAV master, JSON, TXT, SRT, MD
 - [x] `detect.py` — source app, window title, devices (cross-platform)
-- [x] `cli.py` — entrada interactiva + args
-- [x] `configfile.py` — loader TOML con merge sobre defaults
-- [x] `diarize.py` — interfaz + `NoopDiarizer` (scaffolding pyannote)
-- [x] `display.py` — status line ANSI con degrade off-TTY
-- [x] `bookmarks.py` — `SIGUSR1` + FIFO labeled
-- ~~`pipelines/claude.py` — preparado para el siguiente paso~~ **obsoleto**:
-  reemplazado por `jarvis/pipelines/summarize.py` (§5.18) que invoca al
-  `LLMClient` (§5.17) en modo single-shot. La integración interactiva con
-  Claude para el agente conversacional vive en Goose, no acá.
-- [x] `config.py` — dataclasses para todos los parámetros
-- [x] Cargar config desde `~/.config/jarvis/config.toml` (override de defaults)
+- [x] `cli.py` — interactive entry point + args
+- [x] `configfile.py` — TOML loader with merge over defaults
+- [x] `diarize.py` — interface + `NoopDiarizer` (pyannote scaffolding)
+- [x] `display.py` — ANSI status line with off-TTY degradation
+- [x] `bookmarks.py` — `SIGUSR1` + labeled FIFO
+- ~~`pipelines/claude.py` — prepared for the next step~~ **obsolete**:
+  replaced by `jarvis/pipelines/summarize.py` (§5.18), which invokes the
+  `LLMClient` (§5.17) in single-shot mode. The interactive integration with
+  Claude for the conversational agent lives in Goose, not here.
+- [x] `config.py` — dataclasses for every parameter
+- [x] Load config from `~/.config/jarvis/config.toml` (override of defaults)
 
-### 3.9 Diarización con `pyannote-audio` (múltiples voces externas)
+### 3.9 Diarization with `pyannote-audio` (multiple external voices)
 
-**Andamiaje listo** (sin pyannote real). Dividido en dos bloques con
-prioridad distinta tras el análisis de dependencias con §5.18:
+**Scaffolding ready** (without real pyannote). Split into two blocks with
+different priority after the dependency analysis with §5.18:
 
-**Bloque A — Backend Pyannote básico (Fase B.1, pre-pipeline IA)** — **✅ código completado, falta validar con audio real**
+**Block A — Basic Pyannote backend (Phase B.1, pre-AI pipeline)** — **✅ code completed, pending validation with real audio**
 
-Prioridad alta: bloquea que `summary.md` / `decisions.json` /
-`action_items.json` salgan con `owner` real en vez de null o
-`SPEAKER_03` genérico.
+High priority: blocks `summary.md` / `decisions.json` /
+`action_items.json` from being emitted with real `owner` instead of null or
+generic `SPEAKER_03`.
 
-- [x] Campo `speaker_id: str | None` en `TranscribedSegment`
-- [x] Lista `speakers: list[SpeakerProfile]` en JSON output
-- [x] MD agrupa transcript por `speaker_id or speaker` (Carlos vs
+- [x] `speaker_id: str | None` field in `TranscribedSegment`
+- [x] `speakers: list[SpeakerProfile]` list in JSON output
+- [x] MD groups transcript by `speaker_id or speaker` (Carlos vs
       SPEAKER_00 vs others)
-- [x] Tabla `Per speaker` muestra `speaker` y `role` por separado
-- [x] Interfaz `Diarizer` + `NoopDiarizer` por defecto
-- [x] Flag CLI `--diarize {noop,pyannote}`
-- [x] Hook en `cli.py` que llama al diarizer antes de `finalize()`
-- [x] Crear `jarvis/diarize_pyannote.py` con `PyannoteDiarizer`
-      implementando la interfaz existente (carga lazy de `pyannote.audio`
-      para no introducir la dep como obligatoria)
-- [x] Procesamiento offline del WAV `*.others.wav` al cerrar sesión,
-      antes del finalize
-- [x] Asignación de `speaker_id: "SPEAKER_00", "SPEAKER_01", ...` por
-      máximo solapamiento temporal; auto-detect del número de speakers
-      con override opcional vía `--num-speakers N`
-- [x] Bloque `[diarize.pyannote]` en config (pipeline, hf_token_env,
-      device, num/min/max_speakers) + template en `--init-config`
-- [x] Mapping semi-manual: `<session>.speakers.toml` editable
-      post-sesión; auto-creación de template con stats por SPEAKER_XX
-      al terminar la diarización
-- [x] TUI interactivo `--label-speakers <session_id>` con `rich` + `ffplay`:
-      lista SPEAKER_XX detectados, reproduce top-N fragmentos por duración
-      (slice del WAV sin temp files), permite asignar nombres con `name <X>`.
-      Guarda al `.speakers.toml` en cada cambio (durable contra Ctrl+C) y
-      ofrece auto re-finalize al salir. Reduce ~10× el tiempo de etiquetado
-      vs editar a mano cuando el usuario no reconoce voces solo por texto
-  - [x] **Playback interruptible**: `ffplay` lanzado vía `Popen` no-bloqueante
-        con polling de stdin via `select.select` cada 200ms. Enter durante la
-        reproducción termina el fragmento y vuelve al prompt
-  - [x] **Robustez de TTY** (fix del `^M` en input): `termios` + `tty` para
-        forzar modo cooked al entrar al TUI y restaurarlo al salir.
-        Defensa contra sounddevice/portaudio/torch dejando la terminal en
-        raw mode tras los imports. `_sanitize()` adicional como red de
-        seguridad para limpiar control chars del input
-  - [x] **Visual feedback de progreso**: checkmarks `✓` para speakers
-        asignados / `·` para pendientes, conditional green styling de filas
-        asignadas, contador `7/8 con nombre` en el título con coloreado
-        dinámico (gris/amarillo/verde), summary en footer
-  - [x] **Auto-detección de WAV correcto por speaker**: rol `you` → mic.wav,
-        rol `others` (SPEAKER_XX) → others.wav. Aviso explícito si el WAV
-        necesario no existe (sesión sin mic o sin system)
-  - [x] **TOML round-trip seguro**: `read_speakers_toml` + `write_speakers_toml`
-        con escape de comillas, preservación de comentarios de stats, no pisa
-        nombres ya editados
-- [x] **Layout por sesión: una carpeta por reunión** (2026-05-19). Cada
-      sesión vive en `sessions_dir/<id>/` agrupando todos sus archivos
+- [x] `Per speaker` table shows `speaker` and `role` separately
+- [x] `Diarizer` interface + `NoopDiarizer` by default
+- [x] CLI flag `--diarize {noop,pyannote}`
+- [x] Hook in `cli.py` that calls the diarizer before `finalize()`
+- [x] Create `jarvis/diarize_pyannote.py` with `PyannoteDiarizer`
+      implementing the existing interface (lazy import of `pyannote.audio`
+      so the dep is not mandatory)
+- [x] Offline processing of the `*.others.wav` WAV at session close,
+      before finalize
+- [x] Assignment of `speaker_id: "SPEAKER_00", "SPEAKER_01", ...` by
+      maximum temporal overlap; auto-detection of the number of speakers
+      with an optional override via `--num-speakers N`
+- [x] `[diarize.pyannote]` block in config (pipeline, hf_token_env,
+      device, num/min/max_speakers) + template in `--init-config`
+- [x] Semi-manual mapping: `<session>.speakers.toml` editable
+      post-session; auto-creation of a template with per-SPEAKER_XX stats
+      when diarization completes
+- [x] Interactive TUI `--label-speakers <session_id>` with `rich` + `ffplay`:
+      lists detected SPEAKER_XX, plays top-N fragments by duration
+      (slice of the WAV without temp files), allows assigning names via `name <X>`.
+      Saves to `.speakers.toml` on every change (durable against Ctrl+C) and
+      offers automatic re-finalize on exit. Reduces labeling time ~10× vs
+      editing by hand when the user cannot recognize voices from text alone
+  - [x] **Interruptible playback**: `ffplay` launched via non-blocking `Popen`
+        with stdin polling via `select.select` every 200 ms. Enter during
+        playback ends the fragment and returns to the prompt
+  - [x] **TTY robustness** (fix for `^M` in input): `termios` + `tty` to
+        force cooked mode on entering the TUI and restore it on exit.
+        Defends against sounddevice/portaudio/torch leaving the terminal in
+        raw mode after imports. Additional `_sanitize()` as a safety net to
+        strip control chars from input
+  - [x] **Visual progress feedback**: checkmarks `✓` for assigned speakers /
+        `·` for pending, conditional green styling of assigned rows,
+        `7/8 named` counter in the title with dynamic coloring
+        (gray/yellow/green), summary in the footer
+  - [x] **Auto-detection of the correct WAV per speaker**: role `you` → mic.wav,
+        role `others` (SPEAKER_XX) → others.wav. Explicit warning if the WAV
+        needed is missing (session without mic or without system)
+  - [x] **Safe TOML round-trip**: `read_speakers_toml` + `write_speakers_toml`
+        with quote escaping, preservation of stats comments, does not overwrite
+        already-edited names
+- [x] **Per-session layout: one folder per meeting** (2026-05-19). Each
+      session lives in `sessions_dir/<id>/`, grouping all its files
       (`.wav` / `.json` / `.md` / `.txt` / `.srt` / `.metrics.json` /
-      `.speakers.toml` / `.bak`). Mejora ergonomía (zipear/compartir/borrar
-      una reunión = una operación) y mantiene `ls sessions/` legible. Helper
-      `resolve_session_dir()` soporta el layout legacy plano para no romper
-      sesiones anteriores; comando `--migrate-sessions` (con `--dry-run`)
-      las mueve cuando el usuario quiere unificar
-- [x] Comando `jarvis --re-finalize <session_id>` que regenera
-      MD/TXT/SRT aplicando el mapping editado; el JSON conserva los
-      IDs crudos como source of truth
-- [x] Documentación de setup HF + flujo `speakers.toml` en README,
-      con secciones de performance esperada
-- [x] Flags `--no-mic` / `--no-system` para tests aislados de
-      diarización (capturar solo el output del sistema sin que el mic
-      añada un "speaker fantasma") — implementado en `DualCapture` con
-      guarda de mutua exclusión
-- [x] Modo CPU-only con threading explícito (`--cpu`, `--cpu-threads N`,
-      `cpu_threads` en `[whisper]` y `[diarize.pyannote]`): propaga el
-      mismo techo de cores a CTranslate2 y a torch para que el pipeline
-      corra en MacBooks y PCs sin GPU sin re-escribir nada
-- [ ] (Pendiente del usuario) Aceptar términos de
-      `pyannote/speaker-diarization-3.1` y `pyannote/segmentation-3.0`
-      en HF + exportar `HF_TOKEN` + `pip install pyannote.audio>=3.3`
-- [ ] (Pendiente del usuario) Smoke test sobre 2 reuniones reales:
-      ¿los segmentos atribuidos coinciden con quién habló? (criterio
-      subjetivo, no métrica formal en esta etapa)
+      `.speakers.toml` / `.bak`). Improves ergonomics (zipping/sharing/deleting
+      a meeting = one operation) and keeps `ls sessions/` readable. Helper
+      `resolve_session_dir()` supports the legacy flat layout so previous
+      sessions are not broken; `--migrate-sessions` command (with `--dry-run`)
+      moves them when the user wants to unify
+- [x] `jarvis --re-finalize <session_id>` command that regenerates
+      MD/TXT/SRT applying the edited mapping; the JSON keeps the raw
+      IDs as source of truth
+- [x] Documentation of HF setup + `speakers.toml` flow in the README,
+      with expected performance sections
+- [x] `--no-mic` / `--no-system` flags for isolated diarization tests
+      (capture only the system output without the mic adding a "phantom
+      speaker") — implemented in `DualCapture` with a mutual-exclusion
+      guard
+- [x] CPU-only mode with explicit threading (`--cpu`, `--cpu-threads N`,
+      `cpu_threads` in `[whisper]` and `[diarize.pyannote]`): propagates the
+      same core ceiling to CTranslate2 and torch so the pipeline can run
+      on MacBooks and PCs without a GPU without rewriting anything
+- [ ] (Pending from the user) Accept terms of
+      `pyannote/speaker-diarization-3.1` and `pyannote/segmentation-3.0`
+      on HF + export `HF_TOKEN` + `pip install pyannote.audio>=3.3`
+- [ ] (Pending from the user) Smoke test on 2 real meetings:
+      do the attributed segments match who actually spoke? (subjective
+      criterion, no formal metric at this stage)
 
-**Bloque B — Voice fingerprinting automático (Fase E, post-MVP)**
+**Block B — Automatic voice fingerprinting (Phase E, post-MVP)**
 
-Prioridad media: elimina el paso manual de editar `speakers.yaml` por
-sesión. No bloquea valor real porque el mapping manual es ~1 min por
-persona y se hace una vez (la cara queda en `voices.json` global).
+Medium priority: removes the manual step of editing `speakers.yaml` per
+session. Does not block real value because the manual mapping is ~1 min per
+person and is done once (the identity is then kept in a global
+`voices.json`).
 
-- [ ] Extraer embeddings de speaker con `pyannote/embedding` por cada
-      cluster identificado en la sesión
-- [ ] `~/.config/jarvis/voices.json` con embeddings centroide por
-      persona + cosine matching threshold configurable
-- [ ] Aprendizaje incremental: si el mapping manual de §3.9-A asignó
-      `SPEAKER_00 → María`, agregar/actualizar el centroide de María
-      con el embedding promedio de esa sesión
-- [ ] Auto-mapping en sesiones siguientes: si un cluster matchea > 0.75
-      cosine vs un centroide conocido, asignar directamente; si no,
-      mantener `SPEAKER_NN` y pedir mapping manual
+- [ ] Extract speaker embeddings with `pyannote/embedding` for each
+      cluster identified in the session
+- [ ] `~/.config/jarvis/voices.json` with centroid embeddings per
+      person + configurable cosine matching threshold
+- [ ] Incremental learning: if the manual mapping from §3.9-A assigned
+      `SPEAKER_00 → María`, add/update María's centroid with the
+      average embedding of that session
+- [ ] Auto-mapping in subsequent sessions: if a cluster matches > 0.75
+      cosine against a known centroid, assign directly; otherwise,
+      keep `SPEAKER_NN` and request manual mapping
 
-### 3.10 Embeddings + vector store local (Q&A histórico) — **superseded por §5.19**
+### 3.10 Embeddings + local vector store (historical Q&A) — **superseded by §5.19**
 
-> ⚠️ Esta subsección quedó obsoleta tras el diseño de la Capa de IA. La
-> decisión final está en **§5.19** (LEANN como vector store, embedding
-> `intfloat/multilingual-e5-large`). Se mantiene acá por trazabilidad
-> histórica.
+> ⚠️ This subsection became obsolete after the AI Layer design. The
+> final decision is in **§5.19** (LEANN as vector store, embedding
+> `intfloat/multilingual-e5-large`). Kept here for historical
+> traceability.
 
-- [ ] ~~Embeddings por segmento al cerrar sesión (bge-m3 local o OpenAI)~~
-      → ver §5.19
-- [ ] ~~Persistencia en SQLite + sqlite-vec o ChromaDB~~
-      → reemplazado por LEANN
-- [ ] ~~Retrieval top-K como contexto para Claude~~
-      → ver cascada en §5.22
+- [ ] ~~Per-segment embeddings at session close (local bge-m3 or OpenAI)~~
+      → see §5.19
+- [ ] ~~Persistence in SQLite + sqlite-vec or ChromaDB~~
+      → replaced by LEANN
+- [ ] ~~Top-K retrieval as context for Claude~~
+      → see cascade in §5.22
 
-### 3.11 Detección automática de inicio/fin de reunión — **N/A (workflow web)**
+### 3.11 Automatic detection of meeting start/end — **N/A (web workflow)**
 
-> ⚠️ No aplica al workflow actual: las reuniones se acceden desde el navegador
-> (no hay ventana nativa de Zoom/Meet/Teams para detectar). El start/stop de
-> Jarvis se mantiene manual. Si en el futuro se decide auto-detectar por
-> título de tab del browser, reabrir esta sección.
+> ⚠️ Does not apply to the current workflow: meetings are accessed from the
+> browser (no native Zoom/Meet/Teams window to detect). Jarvis start/stop
+> stays manual. If browser tab title auto-detection is later considered,
+> reopen this section.
 
-- ~~Hook Hyprland al abrir ventana de Zoom/Meet/Teams~~ N/A
-- ~~Cierre al cerrar la ventana del cliente de videollamada~~ N/A
-- [ ] Fallback opcional: cierre por silencio absoluto sostenido > 30 s
-      (posible incluso con workflow web; evaluar después de §5.18 si el
-      start/stop manual molesta)
+- ~~Hyprland hook on opening a Zoom/Meet/Teams window~~ N/A
+- ~~Close on closing the video-call client window~~ N/A
+- [ ] Optional fallback: close on sustained absolute silence > 30 s
+      (possible even with the web workflow; evaluate after §5.18 if the
+      manual start/stop becomes annoying)
 
 ---
 
 ## 4. Polish
 
-### 4.12 Display en vivo
+### 4.12 Live display
 
-- [x] Línea de estado con elapsed, q-size, n_segments (you/others), low-conf
-- [x] Implementado con cursor ANSI (`\r\033[K`) — degrada a prints si no es TTY
-- [x] RMS instantáneo por stream (`lvl mic=X mon=Y`, ventana móvil de 5 s)
-- [x] Health check inicial informativo (3 s) + lazy warning a 60 s solo si el
-      mic acumuló actividad y el monitor sigue casi mudo (reduce falsos
-      positivos cuando la llamada arranca en silencio)
+- [x] Status line with elapsed, q-size, n_segments (you/others), low-conf
+- [x] Implemented with ANSI cursor (`\r\033[K`) — degrades to plain prints if not a TTY
+- [x] Instantaneous RMS per stream (`lvl mic=X mon=Y`, 5 s rolling window)
+- [x] Informative initial health check (3 s) + lazy warning at 60 s only if
+      the mic accumulated activity and the monitor stays almost mute
+      (reduces false positives when the call starts in silence)
 
-### 4.13 Notificación de escritorio al terminar
+### 4.13 Desktop notification on completion
 
-- [x] `notify-send` con ruta al `.md` generado (Linux)
-- [x] Fallback `terminal-notifier` y `osascript` en macOS
+- [x] `notify-send` with the path to the generated `.md` (Linux)
+- [x] `terminal-notifier` and `osascript` fallback on macOS
 
-### 4.14 Logs de calidad (`session_*.metrics.json`) — **✅ completado**
+### 4.14 Quality logs (`session_*.metrics.json`) — **✅ completed**
 
-Consolida `silence_ratio` y `hallucinations_dropped` de §1.3 + métricas
-nuevas en un único artefacto por sesión. **Bloqueador real para tunear
-Whisper/VAD con datos en vez de intuición**, y prerequisito para confiar en
-que el summarizer (§5.18) recibe transcripts limpios.
+Consolidates `silence_ratio` and `hallucinations_dropped` from §1.3 + new
+metrics in a single per-session artifact. **Real blocker for tuning
+Whisper/VAD with data instead of intuition**, and a prerequisite to trust
+that the summarizer (§5.18) receives clean transcripts.
 
-- [x] Crear `jarvis/storage.py::write_metrics()` que produzca
-      `session_*.metrics.json` al finalizar, con schema:
+- [x] Create `jarvis/storage.py::write_metrics()` that produces
+      `session_*.metrics.json` on finalize, with schema:
       ```json
       {
         "whisper": {
@@ -363,187 +364,187 @@ que el summarizer (§5.18) recibe transcripts limpios.
         }
       }
       ```
-- [x] **§1.3 silence_ratio**: instrumentado en `_StreamCapture` con
-      `frames_total` / `frames_silent` por stream; expuesto vía
+- [x] **§1.3 silence_ratio**: instrumented in `_StreamCapture` with
+      `frames_total` / `frames_silent` per stream; exposed via
       `DualCapture.metrics()`
-- [x] **§1.3 hallucinations_dropped**: exportado vía `Transcriber.metrics()`
-      con desglose `hallucinations_by_pattern` (Counter por entrada de
-      blacklist; pseudo-pattern `<empty_after_normalize>` para texto que
-      queda vacío al normalizar)
-- [x] Tracking de `temperature_fallback` en `transcribe.py`: cuenta
-      `temperature_fallback_count` y desglose por step (`0.2`, `0.4`, `0.6`)
-      usando `seg.temperature` de faster-whisper
-- [ ] Tests unitarios del schema con `pydantic` o `jsonschema` (opcional;
-      el schema está validado con smoke test que cubre edge cases)
-- [x] Documentar interpretación en README (sección "Métricas de calidad"
-      con tabla síntoma → acción + ejemplos `jq`)
+- [x] **§1.3 hallucinations_dropped**: exported via `Transcriber.metrics()`
+      with `hallucinations_by_pattern` breakdown (Counter per blacklist
+      entry; pseudo-pattern `<empty_after_normalize>` for text that becomes
+      empty after normalization)
+- [x] `temperature_fallback` tracking in `transcribe.py`: counts
+      `temperature_fallback_count` and breakdown by step (`0.2`, `0.4`, `0.6`)
+      using `seg.temperature` from faster-whisper
+- [ ] Unit tests of the schema with `pydantic` or `jsonschema` (optional;
+      the schema is validated with a smoke test covering edge cases)
+- [x] Document interpretation in the README ("Quality metrics" section
+      with a symptom → action table and `jq` examples)
 
-### 4.14.1 Atajo WM al FIFO de bookmarks (§2.5 cierre) — **✅ completado**
+### 4.14.1 WM shortcut to the bookmarks FIFO (§2.5 wrap-up) — **✅ completed**
 
-Cerrar el último item pendiente de §2.5. Ya está toda la infra del FIFO,
-solo falta el binding.
+Closes the last pending item of §2.5. The FIFO infrastructure is already
+there; only the binding is missing.
 
-- [x] Bindings Hyprland documentados en README (adaptados a Omarchy):
-      - `SUPER+B` → `pkill -USR1` (sin label, libre en Omarchy)
-      - `SUPER+ALT+B` → `walker -d -I` → escribe al FIFO (con label).
-        **Nota**: en Omarchy `SUPER+SHIFT+B` está ocupado por
-        `omarchy-launch-browser`, por eso usamos `SUPER+ALT+B`
-      - Tabla con equivalentes para `wofi`/`rofi`/`fuzzel`/`dmenu` si el
-        usuario no usa walker
-- [x] Snippet equivalente para sway (`bindsym`); nota sobre i3
-- [x] Comando de validación documentado: `hyprctl reload && hyprctl configerrors`
-- [ ] (Pendiente para el usuario) Copiar los bindings a su
-      `~/.config/hypr/bindings.conf` (NO `hyprland.conf` en Omarchy)
-      y validar con `hyprctl reload && hyprctl configerrors`
+- [x] Hyprland bindings documented in the README (adapted to Omarchy):
+      - `SUPER+B` → `pkill -USR1` (without label, free in Omarchy)
+      - `SUPER+ALT+B` → `walker -d -I` → writes to the FIFO (with label).
+        **Note**: in Omarchy `SUPER+SHIFT+B` is taken by
+        `omarchy-launch-browser`, hence we use `SUPER+ALT+B`
+      - Table with equivalents for `wofi`/`rofi`/`fuzzel`/`dmenu` if the
+        user does not use walker
+- [x] Equivalent snippet for sway (`bindsym`); note about i3
+- [x] Validation command documented: `hyprctl reload && hyprctl configerrors`
+- [ ] (Pending from the user) Copy the bindings into their
+      `~/.config/hypr/bindings.conf` (NOT `hyprland.conf` on Omarchy)
+      and validate with `hyprctl reload && hyprctl configerrors`
 
-### 4.15 PII / redacción opcional antes de enviar a Claude — **superseded por §5.23**
+### 4.15 Optional PII / redaction before sending to Claude — **superseded by §5.23**
 
-> ⚠️ Movido a §5.23 con stack concreto (`presidio-analyzer`, whitelist desde
-> `proper_nouns`, toggle por perfil de Goose). Se mantiene acá por trazabilidad.
+> ⚠️ Moved to §5.23 with a concrete stack (`presidio-analyzer`, whitelist
+> from `proper_nouns`, toggle per Goose profile). Kept here for historical
+> traceability.
 
-- [ ] ~~Capa configurable con `presidio-analyzer` o regex~~ → ver §5.23
-- [ ] ~~Toggle vía config~~ → ver §5.23 (toggle `redact_before_remote` por perfil)
+- [ ] ~~Configurable layer with `presidio-analyzer` or regex~~ → see §5.23
+- [ ] ~~Toggle via config~~ → see §5.23 (`redact_before_remote` toggle per profile)
 
-### 4.16 Backup cifrado — **superseded por §5.23**
+### 4.16 Encrypted backup — **superseded by §5.23**
 
-> ⚠️ Consolidado en §5.23 junto con el resto de medidas de privacidad/seguridad.
+> ⚠️ Consolidated into §5.23 along with the rest of the privacy/security
+> measures.
 
-- [ ] ~~`age` o `gocryptfs` sobre `~/Jarvis_Logs/`~~ → ver §5.23
+- [ ] ~~`age` or `gocryptfs` over `~/Jarvis_Logs/`~~ → see §5.23
 
-### 4.17 Reproducibilidad, diagnóstico y tooling — **✅ completado 2026-05-17 / 19**
+### 4.17 Reproducibility, diagnostics, and tooling — **✅ completed 2026-05-17 / 19**
 
-Subsección creada retroactivamente para documentar la infra que se construyó
-en el camino y no estaba en el roadmap original. **Habilitador silencioso
-de las Fases B/C/D**: sin esto, compartir el proyecto entre máquinas o
-debuggear un CUDA OOM exigía horas de yak-shaving.
+Subsection created retroactively to document the infrastructure that was
+built along the way and was not in the original roadmap. **Silent enabler
+for Phases B/C/D**: without this, sharing the project across machines or
+debugging a CUDA OOM took hours of yak-shaving.
 
-**Gestión de dependencias reproducible (`uv` + lockfiles)**
+**Reproducible dependency management (`uv` + lockfiles)**
 
-- [x] Migración del proyecto a `uv` con Python 3.13 dedicado en `.venv/`
-      (resuelve incompatibilidad PEP 668 de Arch + Python 3.14)
-- [x] Pipeline `requirements/*.in` (high-level) + `*.lock` (resueltos
-      deterministas) compilados con `uv pip compile`
-- [x] **Unificación de venvs** (2026-05-17 tarde): pineamos
-      `torch>=2.7,<2.9` (CU12 nativo) y mergeamos WhisperX al venv
-      principal. Resultado: −7 GB de disco, 1 solo lockfile, setup en
-      ~3 min en máquina limpia
-- [x] `requirements/README.md` con workflow `compile → sync` y cuándo
-      recompilar
-- [x] Lockfiles versionados en git para garantizar bit-perfect reproducción
+- [x] Project migrated to `uv` with a dedicated Python 3.13 in `.venv/`
+      (resolves the PEP 668 incompatibility of Arch + Python 3.14)
+- [x] Pipeline `requirements/*.in` (high-level) + `*.lock` (deterministic
+      resolved) compiled with `uv pip compile`
+- [x] **Venv unification** (2026-05-17 afternoon): pinned
+      `torch>=2.7,<2.9` (native CU12) and merged WhisperX into the main
+      venv. Result: −7 GB of disk, a single lockfile, setup in
+      ~3 min on a clean machine
+- [x] `requirements/README.md` with `compile → sync` workflow and when
+      to recompile
+- [x] Lockfiles versioned in git to guarantee bit-perfect reproduction
 
-**Bootstrap cross-platform**
+**Cross-platform bootstrap**
 
-- [x] `scripts/setup.sh` idempotente: detecta OS/arch, instala `uv` si
-      falta, crea venv, sincroniza lock, valida ffmpeg/portaudio.
-      Soporta `--recreate` para nuke + rebuild
-- [x] Wrapper shell `./jarvis_dual` que SIEMPRE invoca
-      `.venv/bin/python jarvis_dual.py` — elimina la clase de bugs
-      donde el usuario corre `python jarvis_dual.py` con el sistema y
-      WhisperX no se encuentra (problema reportado por el usuario el
+- [x] `scripts/setup.sh` idempotent: detects OS/arch, installs `uv` if
+      missing, creates venv, syncs lock, validates ffmpeg/portaudio.
+      Supports `--recreate` for nuke + rebuild
+- [x] Shell wrapper `./jarvis_dual` that ALWAYS invokes
+      `.venv/bin/python jarvis_dual.py` — eliminates the bug class where
+      the user runs `python jarvis_dual.py` against the system Python
+      and WhisperX is not found (problem reported by the user on
       2026-05-19)
 
-**Diagnóstico (`tools/doctor.py`)**
+**Diagnostics (`tools/doctor.py`)**
 
-- [x] Verifica Python, ffmpeg, ffplay, pactl, sounddevice
-- [x] Detecta GPU CUDA + versión + libs disponibles
-- [x] Comprueba presencia de `whisperx`, `pyannote.audio`, `faster_whisper`
-      en el venv activo
-- [x] Imprime resumen accionable: qué está OK, qué falta, comandos
-      sugeridos para arreglar
+- [x] Verifies Python, ffmpeg, ffplay, pactl, sounddevice
+- [x] Detects CUDA GPU + version + available libs
+- [x] Checks presence of `whisperx`, `pyannote.audio`, `faster_whisper`
+      in the active venv
+- [x] Prints an actionable summary: what is OK, what is missing, suggested
+      commands to fix it
 
-**Manejo robusto de CUDA (CU12 vs CU13)**
+**Robust CUDA handling (CU12 vs CU13)**
 
-- [x] `setup_cuda_libs()` con detección dual: busca
-      `nvidia/cublas/lib`, `nvidia/cu12/lib`, `nvidia/cu13/lib` y los
-      agrega todos al `LD_LIBRARY_PATH` antes de importar
+- [x] `setup_cuda_libs()` with dual detection: searches
+      `nvidia/cublas/lib`, `nvidia/cu12/lib`, `nvidia/cu13/lib` and
+      adds them all to `LD_LIBRARY_PATH` before importing
       faster-whisper / WhisperX
-- [x] Coexistencia limpia: `torch 2.8` (CU12) + `nvidia-cublas-cu12`
-      explícito + WhisperX usando CU12 sin conflictos
-- [x] Banner de device al arrancar (`_print_device_banner`) que
-      muestra GPU detectada / fallback a CPU + razón, eliminando la
-      duda silenciosa "¿está usando la GPU realmente?"
+- [x] Clean coexistence: `torch 2.8` (CU12) + explicit `nvidia-cublas-cu12`
+      + WhisperX using CU12 with no conflicts
+- [x] Device banner at startup (`_print_device_banner`) that shows the
+      detected GPU / fallback to CPU + reason, eliminating the silent
+      doubt "is it really using the GPU?"
 
-**Tooling de análisis**
+**Analysis tooling**
 
-- [x] `tools/compare_models.py` — comparativa Whisper `large-v3` vs
-      `medium` vs `small` sobre el mismo WAV (CPU o CUDA): mide load
-      time, transcribe time, realtime factor, Jaccard de vocabulario
-      vs baseline, dump de primeras N líneas para inspección manual.
-      **Justificó datamente** el snappy-mode auto-tune de WhisperX
-      (Jaccard 0.953 medium vs large-v3 en podcast técnico)
-- [x] `tools/spike_whisperx.py` — runner standalone para procesar un
-      WAV con WhisperX y emitir `.whisperx.md`. Auto-detecta GPU,
-      soporta `--cpu-threads`, hace pre-import threading env setup
-- [x] `tools/run_whisperx.py` — subprocess oficial invocado por
-      `WhisperXDiarizer` con contract JSON estable, retry-on-OOM
+- [x] `tools/compare_models.py` — comparison of Whisper `large-v3` vs
+      `medium` vs `small` on the same WAV (CPU or CUDA): measures load
+      time, transcribe time, realtime factor, Jaccard vocabulary
+      against baseline, dump of the first N lines for manual
+      inspection. **Justified with data** the snappy-mode auto-tune of
+      WhisperX (Jaccard 0.953 medium vs large-v3 on a technical podcast)
+- [x] `tools/spike_whisperx.py` — standalone runner to process a WAV
+      with WhisperX and emit `.whisperx.md`. Auto-detects GPU,
+      supports `--cpu-threads`, does pre-import threading env setup
+- [x] `tools/run_whisperx.py` — official subprocess invoked by
+      `WhisperXDiarizer` with a stable JSON contract, retry-on-OOM
       (batch halving), CPU threading optimization, error parsing
-      con hints accionables
+      with actionable hints
 
 ---
 
-## 5. Capa de IA (post-transcripción)
+## 5. AI Layer (post-transcription)
 
-Stack que se monta **encima** del pipeline de captura/transcripción ya
-existente (§0-§4). La fase local-de-grabación produce los `.md/.json` por
-sesión; esta capa los convierte en un asistente conversacional con acceso a
-contexto histórico, Jira, Bitbucket, Confluence y agenda.
+Stack built **on top of** the existing capture/transcription pipeline
+(§0-§4). The local recording phase produces the per-session `.md/.json`;
+this layer turns them into a conversational assistant with access to
+historical context, Jira, Bitbucket, Confluence, and calendar.
 
-**Stack de referencia para el MVP (Claude-only)**:
+**Reference stack for the MVP (Claude-only)**:
 
-| Componente | Elección | Notas |
+| Component | Choice | Notes |
 |---|---|---|
-| LLM | **Claude Sonnet 4.5** vía ACP (subscripción) | fallback automático a Anthropic API key |
-| Reranker | `BAAI/bge-reranker-v2-m3` | ~1.2GB, on-demand, cross-encoder en CPU/GPU (no LLM) |
-| Embeddings (RAG) | `intfloat/multilingual-e5-large` | ~1.4GB, on-demand durante index, CPU/GPU |
-| RAG | **LEANN** (graph-based, MCP-native) | 97% menos storage que FAISS |
-| Agente | **Goose** (Rust, MCP-native) | CLI + desktop |
-| PII (opcional) | **presidio-analyzer** | local, sin LLM, opt-in por perfil |
+| LLM | **Claude Sonnet 4.5** via ACP (subscription) | automatic fallback to Anthropic API key |
+| Reranker | `BAAI/bge-reranker-v2-m3` | ~1.2 GB, on-demand, cross-encoder on CPU/GPU (no LLM) |
+| Embeddings (RAG) | `intfloat/multilingual-e5-large` | ~1.4 GB, on-demand during index, CPU/GPU |
+| RAG | **LEANN** (graph-based, MCP-native) | 97% less storage than FAISS |
+| Agent | **Goose** (Rust, MCP-native) | CLI + desktop |
+| PII (optional) | **presidio-analyzer** | local, no LLM, opt-in per profile |
 
-> **Decisión de arquitectura (2026-05-17)**: arrancar con **Claude como único
-> LLM** del MVP. Razones:
-> 1. La subscripción ACP ya está paga → costo marginal cero por token.
-> 2. Simplicidad operativa: un solo cliente, sin orquestación multi-modelo.
-> 3. Contexto 200K → la reunión entera entra en una llamada, sin
->    map-reduce ni chunker.
+> **Architecture decision (2026-05-17)**: start with **Claude as the only
+> LLM** of the MVP. Reasons:
+> 1. The ACP subscription is already paid → marginal cost per token is zero.
+> 2. Operational simplicity: a single client, no multi-model orchestration.
+> 3. 200K context → the entire meeting fits into one call, with no
+>    map-reduce or chunker.
 >
-> La **capa de modelos locales (Ollama: Gemma 3 12B QAT, Qwen 2.5
-> 7B/3B)** está completamente diseñada y queda como **mejora opcional
-> post-MVP** en §7. Se activa cuando aparezca alguna de estas señales:
-> rate limits ACP recurrentes, necesidad de procesamiento offline /
-> air-gapped, costo desbordado si se cae la subscripción, o latencia
-> inaceptable en sub-tareas (router/reranker conceptual). Mientras
-> tanto, mantenemos esa parte fuera del crítico para no inflar la
-> complejidad.
+> The **local-model layer (Ollama: Gemma 3 12B QAT, Qwen 2.5
+> 7B/3B)** is fully designed and kept as an **optional post-MVP improvement**
+> in §7. It gets activated when any of these signals appears:
+> recurring ACP rate limits, need for offline / air-gapped processing,
+> runaway cost if the subscription is dropped, or unacceptable latency in
+> sub-tasks (router/conceptual reranker). In the meantime, we keep that
+> part outside the critical path so we do not inflate complexity.
 
-**Patrón general del MVP**: `LEANN local → reranker local → Claude`. Sin
-routing, sin cascada de modelos, sin chunker. El ahorro de tokens viene del
-prompt caching de Anthropic y del reranker local (mandar 5 chunks en vez de
-50), no de pre-procesar con LLMs locales.
+**General MVP pattern**: `local LEANN → local reranker → Claude`. No
+routing, no model cascade, no chunker. Token savings come from Anthropic
+prompt caching and the local reranker (sending 5 chunks instead of 50),
+not from pre-processing with local LLMs.
 
-### 5.17 Cliente Claude unificado (`jarvis/llm/claude.py`)
+### 5.17 Unified Claude client (`jarvis/llm/claude.py`)
 
-Abstracción única para invocar Claude. El `LLMClient` queda diseñado para
-poder enchufar otros proveedores en el futuro (ver §7), pero el MVP
-solo implementa Claude.
+Single abstraction to invoke Claude. The `LLMClient` is designed so other
+providers can be plugged in later (see §7), but the MVP only implements
+Claude.
 
-- [ ] Clase `LLMClient` con interfaz uniforme
+- [ ] `LLMClient` class with uniform interface
       `complete(messages, *, max_tokens, cache_breakpoints=None) → Response`.
-      Mantener la abstracción explícita aunque hoy solo haya una
-      implementación, para no tener que refactorear cuando aparezca otra
-- [ ] Cliente ACP (subscripción): wrapper sobre el endpoint de Claude Agent
-      Protocol, con session reuse para aprovechar caching de Anthropic
-- [ ] Cliente Anthropic API: con `anthropic` SDK oficial, `api_key` desde
-      env `ANTHROPIC_API_KEY`
-- [ ] **Política de fallback automático**: intentar ACP primero. Si recibe
-      429 o `overloaded_error`, hacer reintentos exponenciales (3
-      máximos). Si sigue fallando, fallback a la API key. Loguear el
-      switch visible en el agente
-- [ ] Bloque `[llm]` en `~/.config/jarvis/config.toml`:
+      Keep the abstraction explicit even though today there is only one
+      implementation, so no refactor is needed when another appears
+- [ ] ACP client (subscription): wrapper around the Claude Agent
+      Protocol endpoint, with session reuse to leverage Anthropic caching
+- [ ] Anthropic API client: using the official `anthropic` SDK, `api_key`
+      from env `ANTHROPIC_API_KEY`
+- [ ] **Automatic fallback policy**: try ACP first. If it returns 429 or
+      `overloaded_error`, perform exponential retries (max 3). If it still
+      fails, fall back to the API key. Log the switch visibly in the agent
+- [ ] `[llm]` block in `~/.config/jarvis/config.toml`:
       ```toml
       [llm]
-      provider = "claude"          # único valor soportado por el MVP
+      provider = "claude"          # only value supported by the MVP
       model = "claude-sonnet-4-5"
-      max_input_tokens = 180000    # margen sobre 200K
+      max_input_tokens = 180000    # margin over 200K
       max_output_tokens = 8192
 
       [llm.claude]
@@ -551,67 +552,66 @@ solo implementa Claude.
       api_key_env = "ANTHROPIC_API_KEY"
       fallback_to_api = true       # auto-fallback ACP → API on 429
       ```
-- [ ] Tracking de tokens y costo equivalente por llamada
-      (entrada en `agent_audit/`, ver §5.23)
-- [ ] Mock client para tests: `jarvis/llm/mock.py` que graba
-      `(prompt_hash, response)` y los reproduce para tests deterministas
-- [ ] Hook en `cli.py` que descarga Whisper (`del model;
-      torch.cuda.empty_cache()`) al cerrar sesión, antes del pipeline
-      post-sesión. Libera VRAM aunque el LLM sea remoto: los
-      embeddings/reranker la usan al re-indexar
+- [ ] Token and equivalent-cost tracking per call
+      (entry in `agent_audit/`, see §5.23)
+- [ ] Mock client for tests: `jarvis/llm/mock.py` that records
+      `(prompt_hash, response)` and replays them for deterministic tests
+- [ ] Hook in `cli.py` that unloads Whisper (`del model;
+      torch.cuda.empty_cache()`) on session close, before the post-session
+      pipeline. Frees VRAM even if the LLM is remote: embeddings/reranker
+      use it during re-indexing
 
-### 5.18 Pipeline post-sesión (`jarvis/pipelines/summarize.py`)
+### 5.18 Post-session pipeline (`jarvis/pipelines/summarize.py`)
 
-Con Claude 200K de contexto, una reunión típica (hasta 4-6 h ≈ 60–90k
-tokens) entra **en una sola llamada**. Single-shot, sin chunker. La versión
-map-reduce con modelos locales 7-14B queda como mejora opcional en §7.2.
+With Claude's 200K context, a typical meeting (up to 4-6 h ≈ 60–90k
+tokens) fits **in a single call**. Single-shot, no chunker. The
+map-reduce version with 7-14B local models is left as an optional
+improvement in §7.2.
 
-> **Dependencia**: requiere §3.9 Bloque A (PyannoteDiarizer real)
-> completado, para que el `transcript.md` que se le pasa a Claude ya
-> tenga atribución `speaker_id` por segmento. Sin esto, los campos
-> `owner` / `assignee` de `decisions.json` / `action_items.json` salen
-> nulos o con identificadores genéricos.
+> **Dependency**: requires §3.9 Block A (real `PyannoteDiarizer`)
+> completed, so the `transcript.md` handed to Claude already has
+> `speaker_id` attribution per segment. Without it, the `owner` /
+> `assignee` fields in `decisions.json` / `action_items.json` come out
+> null or with generic identifiers.
 
-- [ ] `summarize.py`: prompt único que toma el `.md` completo + metadata
-      (lang, fecha, participantes inferidos) y devuelve:
-      - `session_*.summary.md` (200-400 palabras, narrativa fluida en
-        español)
-      - bloque JSON al final que se parsea y se escribe en archivos
-        separados:
+- [ ] `summarize.py`: single prompt that takes the full `.md` + metadata
+      (lang, date, inferred participants) and returns:
+      - `session_*.summary.md` (200-400 words, flowing narrative in Spanish)
+      - JSON block at the end that is parsed and written to separate files:
         - `session_*.decisions.json`:
           `[{id, text, owner, context, source_ts}]`
         - `session_*.action_items.json`:
           `[{id, task, assignee, due, source_ts, source_speaker}]`
-- [ ] Estructurar el prompt con **prompt caching de Anthropic**: system
-      prompt + few-shot + esquema JSON van marcados como cacheables; el
-      transcript va como input dinámico. Reduce significativamente el
-      costo de re-procesar varias sesiones seguidas
-- [ ] **Guardrail de tamaño**: si el transcript supera `max_input_tokens`
-      (config, default 180K), abortar con error claro recomendando activar
-      el pipeline map-reduce de §7.2. No hacer fallback silencioso
-- [ ] Validación de schema con `pydantic`; si parse falla, reintento (max
-      2) con prompt correctivo ("the previous response had this error,
+- [ ] Structure the prompt with **Anthropic prompt caching**: system
+      prompt + few-shot + JSON schema marked as cacheable; the transcript
+      goes as dynamic input. Significantly reduces the cost of
+      re-processing several sessions back-to-back
+- [ ] **Size guardrail**: if the transcript exceeds `max_input_tokens`
+      (config, default 180K), abort with a clear error recommending to
+      enable the map-reduce pipeline in §7.2. Do not silently fall back
+- [ ] Schema validation with `pydantic`; if parsing fails, retry (max 2)
+      with a corrective prompt ("the previous response had this error,
       return only valid JSON for the schema below")
-- [ ] Hook en `cli.finalize()` que dispara el pipeline en background
-      (subprocess detached) sin bloquear el cierre de la CLI
-- [ ] Idempotencia: si `summary.md` existe y el hash del `transcript.md`
-      no cambió, no re-procesar. Flag `--re-summarize` para forzar
-- [ ] CLI standalone `jarvis summarize <session_id|path>` para re-correr
+- [ ] Hook in `cli.finalize()` that triggers the pipeline in the
+      background (detached subprocess) without blocking the CLI shutdown
+- [ ] Idempotency: if `summary.md` exists and the `transcript.md` hash has
+      not changed, do not re-process. `--re-summarize` flag to force
+- [ ] Standalone CLI `jarvis summarize <session_id|path>` to re-run
       ad-hoc
-- [ ] Métricas en `session_*.summary.metrics.json`:
+- [ ] Metrics in `session_*.summary.metrics.json`:
       `{provider, model, input_tokens, output_tokens, cache_read_tokens,
       cache_write_tokens, latency_ms, cost_estimate_usd, retries_json}`
 
-### 5.19 Indexación RAG con LEANN
+### 5.19 RAG indexing with LEANN
 
-Búsqueda semántica sobre todo el histórico (raw + summaries + decisions +
+Semantic search over the full history (raw + summaries + decisions +
 action_items).
 
-- [ ] `uv tool install leann-core --with leann` (instalación global)
-- [ ] Validar embedding multilingüe: `intfloat/multilingual-e5-large`
-      (default propuesto) vs `BAAI/bge-m3` (alternativa con mejor recall
-      en queries cortas)
-- [ ] Build inicial:
+- [ ] `uv tool install leann-core --with leann` (global install)
+- [ ] Validate multilingual embedding: `intfloat/multilingual-e5-large`
+      (proposed default) vs `BAAI/bge-m3` (alternative with better recall
+      on short queries)
+- [ ] Initial build:
       ```
       leann build meetings \
         --docs ~/Jarvis_Logs/sessions \
@@ -619,510 +619,509 @@ action_items).
         --embedding-mode sentence-transformers \
         --backend hnsw
       ```
-- [ ] Estructura **single-index con metadata** (no múltiples índices):
+- [ ] **Single-index with metadata** structure (not multiple indexes):
       `{type: raw|summary|decision|action_item, session_id, ts, speaker,
-      source_app, lang}` — aprovecha el metadata filtering nativo de LEANN
-- [ ] Daemon systemd `leann-watch-meetings.service` con `leann watch meetings`
-      (detecta cambios incrementales vía Merkle tree, re-indexa solo lo nuevo)
-- [ ] Estrategia de retrieval: priorizar `type=summary` con boost,
-      bajar a `type=raw` solo si el match es < threshold
-- [ ] Validación CLI: `leann search meetings "qué decidimos sobre rollout"`
-- [ ] Documentar latencia típica de re-index (segundos por sesión nueva)
+      source_app, lang}` — leverages LEANN's native metadata filtering
+- [ ] systemd daemon `leann-watch-meetings.service` running `leann watch meetings`
+      (detects incremental changes via Merkle tree, re-indexes only what is new)
+- [ ] Retrieval strategy: prioritize `type=summary` with a boost, drop
+      to `type=raw` only if the match is < threshold
+- [ ] CLI validation: `leann search meetings "what did we decide about rollout"`
+- [ ] Document typical re-index latency (seconds per new session)
 
-### 5.20 MCP servers (extensiones del agente)
+### 5.20 MCP servers (agent extensions)
 
-Cada uno expone capacidades como tools al agente. Goose los registra vía
-config y los invoca según necesidad.
+Each one exposes capabilities as tools to the agent. Goose registers them
+via config and invokes them as needed.
 
-- [ ] **`leann_mcp`** (incluido en LEANN): habilitar para semantic search
-      sobre el índice `meetings`
-- [ ] **`jarvis-control` MCP (nuevo, propio)** en `jarvis/mcp/control.py`,
-      escrito con `mcp` SDK de Python, expone:
+- [ ] **`leann_mcp`** (included in LEANN): enable for semantic search
+      over the `meetings` index
+- [ ] **`jarvis-control` MCP (new, in-house)** at `jarvis/mcp/control.py`,
+      written with the Python `mcp` SDK, exposes:
       - `start_recording(title, lang, names)`
       - `stop_recording()`
       - `list_sessions(filter, limit, since, until)`
       - `get_session(session_id) → {md, summary, decisions, action_items}`
-      - `add_bookmark(label)` (escribe al FIFO existente)
-      - `get_session_status()` → estado del proceso actual
-- [ ] **Atlassian Remote MCP** (oficial, OAuth) — cubre Jira + Confluence
-- [ ] **Bitbucket MCP** — oficial Atlassian o community según instancia
-      (Cloud vs Server/Data Center)
-- [ ] **Calendar MCP** — Google Calendar (`mcp-google-calendar`) o CalDAV
-      según proveedor de agenda real
-- [ ] **filesystem MCP** apuntando a `~/Jarvis_Logs/sessions/` y `~/Notes/`
-      (read-only) — fallback / acceso directo cuando RAG no alcanza
-- [ ] Opcional: middleware/MCP de **redacción PII** pre-prompt (§5.23)
-- [ ] Documentar en `mcp/README.md` qué hace cada server y qué scopes pide
+      - `add_bookmark(label)` (writes to the existing FIFO)
+      - `get_session_status()` → status of the current process
+- [ ] **Atlassian Remote MCP** (official, OAuth) — covers Jira + Confluence
+- [ ] **Bitbucket MCP** — official Atlassian or community depending on the
+      instance (Cloud vs Server/Data Center)
+- [ ] **Calendar MCP** — Google Calendar (`mcp-google-calendar`) or CalDAV
+      depending on the actual calendar provider
+- [ ] **filesystem MCP** pointing at `~/Jarvis_Logs/sessions/` and `~/Notes/`
+      (read-only) — fallback / direct access when RAG falls short
+- [ ] Optional: middleware/MCP for **PII redaction** pre-prompt (§5.23)
+- [ ] Document in `mcp/README.md` what each server does and what scopes it asks for
 
-### 5.21 Agente Goose
+### 5.21 Goose agent
 
-Runtime que orquesta MCP + invoca a Claude.
+Runtime that orchestrates MCP + invokes Claude.
 
-- [ ] Instalar Goose CLI (`download_cli.sh`); desktop opcional
-- [ ] Configurar provider via **ACP** (subscripción Claude existente) como
-      default — sin costo extra por token
-- [ ] Configurar provider **Anthropic API key** como fallback (cuando se
-      tocan rate limits de la subscripción)
-- [ ] Perfiles de agente en `~/.config/goose/profiles/`:
+- [ ] Install Goose CLI (`download_cli.sh`); desktop optional
+- [ ] Configure provider via **ACP** (existing Claude subscription) as
+      default — no extra cost per token
+- [ ] Configure provider **Anthropic API key** as fallback (for when
+      hitting subscription rate limits)
+- [ ] Agent profiles in `~/.config/goose/profiles/`:
       - `meetings`: leann + jarvis-control + filesystem
       - `tickets`: leann + atlassian + bitbucket
-      - `daily`: todos los MCP (uso general)
-      - `code-review`: bitbucket + filesystem (sin leann/meetings)
-- [ ] System prompt por perfil:
-      - responder en español rioplatense
-      - citar fuentes (`[session_2026-05-12_sprint-retro]`, `[JIRA-PROJ-123]`)
-      - no inventar; si no encuentra contexto, decirlo explícitamente
-- [ ] Smoke test E2E: pregunta cross-meeting + cross-ticket
-      ("¿qué decidimos sobre el rollout y qué tickets de Jira tocó eso?")
-- [ ] CLI wrapper `jarvis ask "..."` que invoca Goose con perfil `daily`
-- [ ] CLI `jarvis chat` (REPL multi-turno con contexto persistente)
+      - `daily`: all MCPs (general use)
+      - `code-review`: bitbucket + filesystem (no leann/meetings)
+- [ ] Per-profile system prompt:
+      - reply in Rioplatense Spanish
+      - cite sources (`[session_2026-05-12_sprint-retro]`, `[JIRA-PROJ-123]`)
+      - do not invent; if context is missing, say so explicitly
+- [ ] E2E smoke test: cross-meeting + cross-ticket question
+      ("what did we decide about the rollout and which Jira tickets did it touch?")
+- [ ] CLI wrapper `jarvis ask "..."` that invokes Goose with the `daily` profile
+- [ ] CLI `jarvis chat` (multi-turn REPL with persistent context)
 
-### 5.22 Optimizaciones del pipeline RAG (Claude-only)
+### 5.22 RAG pipeline optimizations (Claude-only)
 
-Reduce consumo de subscripción Claude y latencia **sin introducir LLMs
-locales**. La versión con router/compresor local (Qwen 3B / Gemma 3 12B)
-queda como mejora opcional en §7.3.
+Reduce Claude subscription consumption and latency **without introducing
+local LLMs**. The version with a local router/compressor (Qwen 3B /
+Gemma 3 12B) is left as an optional improvement in §7.3.
 
-- [ ] **Reranker local** (`bge-reranker-v2-m3` vía sentence-transformers):
-      post-LEANN reordena top-50 a top-5 por relevancia real (no solo
-      similitud semántica). Cross-encoder en CPU/GPU, ~200ms para 50
-      pares. **Acá ahorrás más que con cualquier truco LLM**: pasás de
-      mandar 50 chunks a mandar 5
-- [ ] **Prompt caching de Anthropic**: estructurar system prompt +
-      few-shot + glosario + lista de personas en la sección cacheable
-      (TTL 5 min, 1h con extended caching). Reduce ~80% el costo de
-      tokens repetidos en consultas seguidas
-- [ ] **Caché de respuestas frecuentes**: hash de
-      `(prompt_canonicalizado + contexto_recuperado)` → respuesta
-      cacheada por 24h en `~/.cache/jarvis/agent_cache.sqlite`. Hit
-      cuesta 0 tokens
-- [ ] Métricas trackedeas: `tokens_remote_per_query`,
+- [ ] **Local reranker** (`bge-reranker-v2-m3` via sentence-transformers):
+      post-LEANN, reorders top-50 to top-5 by real relevance (not just
+      semantic similarity). Cross-encoder on CPU/GPU, ~200 ms for 50
+      pairs. **This is where you save the most over any LLM trick**: you
+      go from sending 50 chunks to sending 5
+- [ ] **Anthropic prompt caching**: structure system prompt +
+      few-shot + glossary + people list in the cacheable section
+      (TTL 5 min, 1 h with extended caching). Reduces ~80% of the cost of
+      repeated tokens across back-to-back queries
+- [ ] **Frequent-response cache**: hash of
+      `(canonicalized_prompt + retrieved_context)` → response cached for
+      24 h in `~/.cache/jarvis/agent_cache.sqlite`. Hits cost 0 tokens
+- [ ] Tracked metrics: `tokens_remote_per_query`,
       `tokens_cached_per_query`, `cache_hit_ratio`, `rerank_skipped`
-      (cuando RAG devolvió < 5 chunks), `latencia_p50/p95`,
+      (when RAG returned < 5 chunks), `latency_p50/p95`,
       `cost_estimate_per_query`
-- [ ] Dashboard simple (TUI con `rich` o `textual`) que muestre el
-      ahorro real: tokens enviados vs evitados por caching/rerank,
-      costo equivalente vs costo cacheado
+- [ ] Simple dashboard (TUI with `rich` or `textual`) that shows the
+      real savings: tokens sent vs avoided by caching/rerank,
+      equivalent cost vs cached cost
 
-### 5.23 PII / consentimiento / seguridad
+### 5.23 PII / consent / security
 
-- [ ] **Aviso de grabación**: toggle en `config.toml` para anunciar al inicio
-      de la sesión (texto/audio configurable). Considerar requisitos legales
-      locales (consentimiento explícito según jurisdicción)
-- [ ] **PII redaction opcional pre-prompt remoto**: `presidio-analyzer`
-      para detectar y tachar emails, teléfonos, DNIs, IBANs, CBUs, nombres
-      no whitelisted (whitelist = `proper_nouns` configurados)
-- [ ] Toggle `redact_before_remote = true|false` por perfil de Goose
-- [ ] Audit log de queries enviadas a Claude (qué chunks, qué tools,
-      qué prompt final) → `~/Jarvis_Logs/agent_audit/YYYY-MM-DD.jsonl`
-- [ ] Backup cifrado de `~/Jarvis_Logs/` con `age` o `gocryptfs`
-      (consolida §4.16 existente)
-- [ ] Política de retención: rotar logs > 90 días a backup encriptado
-      separado o purgar según preferencia
+- [ ] **Recording notice**: toggle in `config.toml` to announce it at the
+      start of the session (text/audio configurable). Consider local legal
+      requirements (explicit consent depending on jurisdiction)
+- [ ] **Optional PII redaction before remote prompt**: `presidio-analyzer`
+      to detect and redact emails, phones, national IDs, IBANs, CBUs,
+      names not on the whitelist (whitelist = configured `proper_nouns`)
+- [ ] `redact_before_remote = true|false` toggle per Goose profile
+- [ ] Audit log of queries sent to Claude (which chunks, which tools,
+      which final prompt) → `~/Jarvis_Logs/agent_audit/YYYY-MM-DD.jsonl`
+- [ ] Encrypted backup of `~/Jarvis_Logs/` with `age` or `gocryptfs`
+      (consolidates the existing §4.16)
+- [ ] Retention policy: rotate logs > 90 days to a separate encrypted
+      backup or purge depending on preference
 
-### 5.24 Observabilidad y rate limits
+### 5.24 Observability and rate limits
 
-- [ ] Métricas por sesión de agente: latencia por capa (retrieval →
-      rerank → Claude), tokens enviados, tools llamadas, tasa de cache
-      hits (Anthropic prompt cache + cache de respuestas)
-- [ ] Detección de rate-limit Claude ACP (HTTP 429 / mensaje específico)
-      → fallback automático a Anthropic API key con aviso visible al
-      usuario
-- [ ] **Degradación elegante** (sin LLM local en el MVP): si Claude no
-      responde por ACP **ni** por API, devolver al usuario los chunks
-      rerankeados crudos ("retrieval-only response") con disclaimer claro
-      de que no hubo síntesis. No inventar resúmenes
-- [ ] Dashboard de consumo diario / semanal: tokens enviados, tokens
-      cacheados, costo equivalente Anthropic API (incluso usando ACP, para
-      saber cuánto "vale" tu uso), tasa de fallback ACP→API, tasa de
-      degradación retrieval-only
-- [ ] Alerta opcional (notify-send) cuando el costo equivalente del mes
-      supera un umbral configurable: señal temprana de que conviene
-      activar §7.2 (pipeline local) o §7.3 (cascada local)
+- [ ] Per-agent-session metrics: latency per layer (retrieval →
+      rerank → Claude), tokens sent, tools called, cache hit ratio
+      (Anthropic prompt cache + response cache)
+- [ ] Claude ACP rate-limit detection (HTTP 429 / specific message)
+      → automatic fallback to the Anthropic API key with a visible
+      notice to the user
+- [ ] **Graceful degradation** (no local LLM in the MVP): if Claude does
+      not respond via ACP **nor** via API, return the reranked raw chunks
+      to the user ("retrieval-only response") with a clear disclaimer
+      that no synthesis was performed. Do not invent summaries
+- [ ] Daily / weekly consumption dashboard: tokens sent, tokens cached,
+      equivalent Anthropic API cost (even when using ACP, so you know how
+      much your usage "is worth"), ACP→API fallback rate, retrieval-only
+      degradation rate
+- [ ] Optional alert (notify-send) when the equivalent monthly cost
+      exceeds a configurable threshold: early signal that it is worth
+      activating §7.2 (local pipeline) or §7.3 (local cascade)
 
-### 5.25 UX / interfaz
+### 5.25 UX / interface
 
-- [ ] CLI `jarvis ask "..."` (one-shot, perfil `daily`)
-- [ ] CLI `jarvis chat` (REPL interactivo, contexto multi-turno persistente
-      vía Goose sessions)
-- [ ] Plantillas de reporte invocables: `jarvis report daily`,
+- [ ] CLI `jarvis ask "..."` (one-shot, `daily` profile)
+- [ ] CLI `jarvis chat` (interactive REPL, multi-turn persistent context
+      via Goose sessions)
+- [ ] Invocable report templates: `jarvis report daily`,
       `jarvis report retro <session_id>`, `jarvis report oncall`,
       `jarvis report weekly`
-- [ ] (Opcional) Hook Goose Desktop como GUI principal
-- [ ] (Opcional avanzado, fuera de v1) Capa de voz bidireccional:
-      Piper TTS + wake word (`openWakeWord`) + STT streaming —
-      proyecto aparte con su propio loop conversacional, no confundir
-      con la grabación de reuniones del §0-§4
+- [ ] (Optional) Goose Desktop hook as the primary GUI
+- [ ] (Optional advanced, out of v1) Bidirectional voice layer:
+      Piper TTS + wake word (`openWakeWord`) + streaming STT —
+      a separate project with its own conversational loop, not to be
+      confused with the meeting recording in §0-§4
 
 ---
 
-## 6. Notas de actualización sobre secciones previas
+## 6. Update notes on previous sections
 
-### 6.26 §3.10 obsoleto
+### 6.26 §3.10 obsolete
 
-§3.10 ("Embeddings + vector store local") queda **superseded por §5.19**.
-La decisión de stack es LEANN (no SQLite+sqlite-vec ni ChromaDB) por:
-- 97% menos storage en personal data (relevante para escalar a años
-  de reuniones)
-- Servidor MCP integrado (`leann_mcp`) — pegamento gratis con Goose
-- `leann watch` con detección incremental vía Merkle tree
-- Sin servicio adicional que mantener (vs ChromaDB server)
+§3.10 ("Embeddings + local vector store") is **superseded by §5.19**.
+The stack decision is LEANN (not SQLite+sqlite-vec nor ChromaDB) because:
+- 97% less storage on personal data (relevant for scaling to years of
+  meetings)
+- Integrated MCP server (`leann_mcp`) — free glue with Goose
+- `leann watch` with incremental detection via Merkle tree
+- No additional service to maintain (vs ChromaDB server)
 
-### 6.27 §5 (legacy stub) reemplazado
+### 6.27 §5 (legacy stub) replaced
 
-El §5 original ("Integración con Claude — siguiente fase") era un stub de 5
-ítems. Reemplazado por §5.17-§5.25 con stack concreto y subdivisión por
-componente.
+The original §5 ("Claude integration — next phase") was a 5-item stub.
+Replaced by §5.17-§5.25 with a concrete stack and per-component
+subdivision.
 
-### 6.28 Capa de LLM local movida a §7 (mejoras opcionales) — 2026-05-17
+### 6.28 Local LLM layer moved to §7 (optional improvements) — 2026-05-17
 
-**Decisión**: el diseño completo de la capa local con Ollama (Gemma 3 12B
-QAT, Qwen 2.5 7B/3B, map-reduce, cascada con router/compresor) queda
-**fuera del MVP** pero **preservado íntegro** en §7. El MVP arranca con
-Claude-only (§5.17-§5.18 reescritos) para minimizar tiempo a primer valor
-real y complejidad operativa.
+**Decision**: the full design of the local layer with Ollama (Gemma 3 12B
+QAT, Qwen 2.5 7B/3B, map-reduce, cascade with router/compressor) is kept
+**out of the MVP** but **fully preserved** in §7. The MVP starts with
+Claude-only (§5.17-§5.18 rewritten) to minimize time to first real value
+and operational complexity.
 
-Activadores para promover §7 al camino crítico:
-- Rate limits de ACP se vuelven recurrentes (>1/semana).
-- Necesidad de procesamiento offline o air-gapped.
-- Volumen de uso desborda la subscripción y obliga a API key con
-  factura mensual > umbral aceptable.
-- Latencia inaceptable en sub-tareas (router, reranker conceptual,
-  compresor de chunks).
+Triggers to promote §7 to the critical path:
+- ACP rate limits become recurrent (>1/week).
+- Need for offline or air-gapped processing.
+- Usage volume overflows the subscription and forces an API key with a
+  monthly bill > acceptable threshold.
+- Unacceptable latency in sub-tasks (router, conceptual reranker,
+  chunk compressor).
 
-Hasta que alguno se cumpla, §7 queda como referencia de diseño lista
-para ejecutar, sin tareas activas.
+Until one of these is met, §7 stays as a design reference ready to
+execute, with no active tasks.
 
 ---
 
-## 7. Mejoras opcionales (post-MVP)
+## 7. Optional improvements (post-MVP)
 
-Cada subsección acá representa un eje de mejora **completamente
-diseñado pero deliberadamente diferido**. No bloquean el MVP. Se
-activan cuando un activador concreto lo justifique (ver §6.28).
+Each subsection here represents an improvement axis **fully designed but
+deliberately deferred**. They do not block the MVP. They get activated
+when a concrete trigger justifies it (see §6.28).
 
-### 7.1 Stack de modelos locales con Ollama
+### 7.1 Local model stack with Ollama
 
-Hardware budget: 4070 12GB con Whisper offloaded post-sesión
-(~11.5GB libres).
+Hardware budget: 4070 12GB with Whisper offloaded post-session
+(~11.5 GB free).
 
-- [ ] Instalar Ollama y systemd unit con flags de eficiencia:
+- [ ] Install Ollama and a systemd unit with efficiency flags:
       `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`
-      (~40% menos KV cache), `OLLAMA_KEEP_ALIVE=30m`
-- [ ] `ollama pull gemma3:12b-it-qat` — summarizer principal
-- [ ] `ollama pull qwen2.5:7b-instruct-q5_K_M` — extractor JSON
+      (~40% less KV cache), `OLLAMA_KEEP_ALIVE=30m`
+- [ ] `ollama pull gemma3:12b-it-qat` — main summarizer
+- [ ] `ollama pull qwen2.5:7b-instruct-q5_K_M` — JSON extractor
 - [ ] `ollama pull qwen2.5:3b-instruct-q4_K_M` — router
-      (alternativa: `gemma4:e4b`)
-- [ ] **Smoke test comparativo** (Gemma 3 12B vs Qwen 14B Q4 vs
-      Mistral Nemo) sobre 2-3 reuniones reales — elegir summarizer
-      ganador con datos
-- [ ] Bloque `[ollama]` en `~/.config/jarvis/config.toml` con
-      `base_url`, modelos por slot, `keep_alive`, `ctx_size`
-- [ ] Extender `LLMClient` (§5.17) con `provider = "ollama"` para que
-      `pipelines/summarize.py` y el agente puedan enrutar a local sin
-      cambios estructurales
+      (alternative: `gemma4:e4b`)
+- [ ] **Comparative smoke test** (Gemma 3 12B vs Qwen 14B Q4 vs
+      Mistral Nemo) over 2-3 real meetings — pick the winning
+      summarizer with data
+- [ ] `[ollama]` block in `~/.config/jarvis/config.toml` with
+      `base_url`, models per slot, `keep_alive`, `ctx_size`
+- [ ] Extend `LLMClient` (§5.17) with `provider = "ollama"` so
+      `pipelines/summarize.py` and the agent can route to local without
+      structural changes
 
-### 7.2 Pipeline post-sesión map-reduce con modelos locales
+### 7.2 Post-session map-reduce pipeline with local models
 
-Reemplaza el single-shot a Claude de §5.18 cuando uno corre el pipeline
-con `provider=ollama`. Necesario porque los modelos 7-14B degradan
-calidad > 10k tokens en una sola llamada.
+Replaces the single-shot to Claude of §5.18 when the pipeline runs with
+`provider=ollama`. Needed because 7-14B models degrade quality > 10k
+tokens in a single call.
 
-- [ ] `chunker.py`: split del `.md` por bloques de ~3000 tokens con
-      overlap de ~200; respetar bordes de turno (no cortar a mitad de
-      frase)
-- [ ] `map.py`: por cada chunk, prompt al summarizer que devuelve
-      `{topics, key_points, quotes_relevantes}` en JSON
-- [ ] `reduce.py`: agrega todos los maps + transcript-clave referenciado
-      → prompt final que produce `session_*.summary.md` (200-400
-      palabras, narrativa fluida en español)
-- [ ] `extract.py`: pasada con Qwen 7B (`format=json` de Ollama) que
-      produce `decisions.json` y `action_items.json` con los mismos
-      schemas que §5.18
-- [ ] Métricas extendidas en `session_*.summary.metrics.json`: tiempo
-      total, tokens por chunk, reintentos JSON, modelo usado por etapa
+- [ ] `chunker.py`: split the `.md` into blocks of ~3000 tokens with
+      ~200 overlap; respect turn boundaries (do not cut mid-sentence)
+- [ ] `map.py`: for each chunk, prompt the summarizer to return
+      `{topics, key_points, relevant_quotes}` as JSON
+- [ ] `reduce.py`: aggregate all maps + referenced key transcript →
+      final prompt that produces `session_*.summary.md` (200-400 words,
+      flowing narrative in Spanish)
+- [ ] `extract.py`: pass with Qwen 7B (Ollama `format=json`) that
+      produces `decisions.json` and `action_items.json` with the same
+      schemas as §5.18
+- [ ] Extended metrics in `session_*.summary.metrics.json`: total time,
+      tokens per chunk, JSON retries, model used per stage
 
-### 7.3 Cascada de modelos (ahorro agresivo de tokens remotos)
+### 7.3 Model cascade (aggressive remote-token savings)
 
-Reduce consumo de subscripción Claude y latencia con preprocesamiento
-local. Objetivo: 30-40% de queries resueltas 100% local; el resto con
-~5-10x menos tokens que naive RAG.
+Reduce Claude subscription consumption and latency with local
+preprocessing. Goal: 30-40% of queries resolved 100% locally; the rest
+with ~5-10× fewer tokens than naive RAG.
 
-- [ ] **Router local** (Qwen 3B / Gemma 4 E4B): clasifica intent
+- [ ] **Local router** (Qwen 3B / Gemma 4 E4B): classifies intent
       `{meeting_query, code_query, agenda_query, trivial, chat_general}`.
-      Si `trivial` o `chat_general` corto, responde local; si no, escala
-      a Claude
-- [ ] **Query rewriter** (mismo modelo o Qwen 7B): expande la pregunta
-      en 2-3 sub-queries optimizadas para LEANN antes del retrieval
-- [ ] **Compresor de chunks** (Gemma 3 12B): toma los 5 top
-      rerankeados y los destila a 1 bloque de 500-800 tokens con los
-      hechos relevantes para la query antes de mandar a Claude
-- [ ] Métricas extendidas: `local_only_ratio`, `compression_ratio`,
+      If `trivial` or short `chat_general`, respond locally; otherwise
+      escalate to Claude
+- [ ] **Query rewriter** (same model or Qwen 7B): expands the question
+      into 2-3 sub-queries optimized for LEANN before retrieval
+- [ ] **Chunk compressor** (Gemma 3 12B): takes the top-5 reranked and
+      distills them into a 500-800 token block with the facts relevant
+      to the query before sending to Claude
+- [ ] Extended metrics: `local_only_ratio`, `compression_ratio`,
       `tokens_saved_per_query`
-- [ ] Toggle en config: `[pipeline] cascade = "off" | "rerank_only"
-      | "full"` para activar gradualmente
+- [ ] Toggle in config: `[pipeline] cascade = "off" | "rerank_only"
+      | "full"` to activate gradually
 
-### 7.5 Backend WhisperX para diarización word-level — **✅ implementado 2026-05-17**
+### 7.5 WhisperX backend for word-level diarization — **✅ implemented 2026-05-17**
 
-Re-pass opcional al cierre con [WhisperX](https://github.com/m-bain/whisperX)
-(faster-whisper + wav2vec2 alignment + diarización integrada). Mejora la
-atribución de speakers en overlap / turn-taking rápido al asignar speaker
-a nivel de PALABRA en lugar de segmento entero.
+Optional re-pass at close with [WhisperX](https://github.com/m-bain/whisperX)
+(faster-whisper + wav2vec2 alignment + integrated diarization). Improves
+speaker attribution on overlap / fast turn-taking by assigning speaker at
+the WORD level instead of the whole segment.
 
-**Histórico — venv unificado (2026-05-17 tarde)**: inicialmente WhisperX vivía
-en un `.venv-whisperx/` aparte porque pineaba `torch~=2.8` y requería
-`requires_python<3.14`, incompatible con torch ≥2.10 del venv principal.
-Al diagnosticar problemas de duplicación CUDA (CU12 vs CU13), re-pineamos
-Jarvis a `torch>=2.7,<2.9` (que sí trae CU12 nativo y es compatible con
-CTranslate2). Esto permitió MERGEAR WhisperX al mismo venv. Resultado:
-~7 GB de disco ahorrados, un solo lockfile, setup más simple. Se conserva
-el subprocess para aislar VRAM (Jarvis libera el modelo live antes del
-re-pass) pero ya NO requiere venv aparte.
+**History note — unified venv (2026-05-17 afternoon)**: initially WhisperX
+lived in a separate `.venv-whisperx/` because it pinned `torch~=2.8` and
+required `requires_python<3.14`, incompatible with torch ≥2.10 of the main
+venv. Once we diagnosed CUDA duplication issues (CU12 vs CU13), we
+re-pinned Jarvis to `torch>=2.7,<2.9` (which does ship native CU12 and is
+compatible with CTranslate2). That made it possible to MERGE WhisperX
+into the same venv. Result: ~7 GB of disk saved, a single lockfile,
+simpler setup. The subprocess is kept to isolate VRAM (Jarvis frees the
+live model before the re-pass) but no longer requires a separate venv.
 
-Activación spike comparativo (2026-05-17, audio de podcast con 3 speakers,
-turn-taking limpio sin overlap real):
+Comparative spike activation (2026-05-17, podcast audio with 3 speakers,
+clean turn-taking without real overlap):
 
-| Pipeline | Speakers | Turnos | Coincidencia attribution | Wall-time |
+| Pipeline | Speakers | Turns | Attribution match | Wall-time |
 |---|---|---|---|---|
 | pyannote (default) | 3 | 76 | baseline | live (0 s extra) |
-| WhisperX (re-pass) | 3 | 73 | 100% en transiciones | +192.7 s (1.68× realtime CPU) |
+| WhisperX (re-pass) | 3 | 73 | 100% on transitions | +192.7 s (1.68× realtime CPU) |
 
-WhisperX ganó en agrupación de segments (menos fragmentación) y menos
-repeticiones espurias de Whisper. La mejora en overlap no se pudo validar
-con ese audio; queda pendiente segundo spike con audio de retrospectiva /
-debate.
+WhisperX won on segment grouping (less fragmentation) and fewer spurious
+Whisper repetitions. The improvement on overlap could not be validated
+with that audio; a second spike with retrospective / debate audio is
+pending.
 
-- [x] Spike `tools/spike_whisperx.py` que procesa WAV y emite `.whisperx.md`
-      con turnos por speaker
-- [x] Setup de venv aislado con `uv venv --python 3.13 .venv-whisperx`
-      (deprecado más tarde: WhisperX ahora vive en `.venv` unificado)
-- [x] Backend `whisperx` en `make_diarizer` que invoca subprocess y
-      reemplaza segmentos `others` con los enriquecidos word-level
-- [x] Re-segmentación por cambio de speaker dentro de un mismo turno de
-      Whisper (caso `"yeah no that is right"` → 2 turnos separados)
-- [x] CLI `--diarize whisperx`, config `[diarize.whisperx]` con override
-      de modelo, device, diar_model
-- [x] Fallback no-fatal: si el subprocess falla, transcripción live se preserva
-- [x] Auto-tune "live snappy" cuando backend=whisperx: baja a `medium` +
-      `min_silence_ms=400` + `max_chunk_ms=10000` automáticamente para
-      reducir latencia live ~3×, respaldado por re-pass `large-v3` al
-      cierre. Respeta overrides explícitos del usuario (config.toml o CLI)
-      via tracking de `cfg.user_overrides`. Justificación empírica:
-      Jaccard medium vs large-v3 = 0.953 sobre podcast técnico en inglés,
-      −2 palabras únicas en vocabulario (validado en RTX 4070 con
-      `tools/compare_models.py`)
-- [x] Reproceso completo offline `--reprocess-whisperx <SESSION_ID>` que
-      re-transcribe `mic.wav` + `others.wav` desde cero, mergea por
-      timestamp y regenera todos los outputs (`.json/.txt/.srt/.md/.metrics`).
-      Útil para sesiones grabadas sin `--diarize whisperx` o donde la
-      diarización falló por OOM / HF_TOKEN ausente. Hace backup defensivo
-      del JSON original como `.json.bak.<timestamp>`. Refactor reusable:
-      extrajo `WhisperXDiarizer.run_on_wav()` (no-merge) y movió
-      `write_speakers_template()` de `PyannoteDiarizer` a `jarvis/diarize.py`
-      como función libre. Bonus: fix bug donde el backend WhisperX live
-      anunciaba "template creado" pero no lo escribía
-- [x] Unificación live ↔ reprocess: el flujo live con `--diarize whisperx`
-      ahora también re-procesa el `mic.wav` con WhisperX (antes mantenía
-      los segments del pipeline live de faster-whisper, lo que daba output
-      inconsistente entre live y reprocess sobre el mismo audio). El
-      streaming live queda como feedback visual puro; el output final
-      siempre lo produce WhisperX vía el helper compartido
-      `run_whisperx_on_session_wavs()`. Garantiza que
-      `jarvis_dual --diarize whisperx` y `jarvis_dual --reprocess-whisperx`
-      produzcan outputs equivalentes sobre el mismo audio (módulo backups
-      y métricas de capture/VAD que solo existen en live). Fallback
-      preservado: si WhisperX falla sobre ambos WAVs en live, se conservan
-      los segments del pipeline live como respaldo
-- [x] Bench en GPU NVIDIA: con cuda el re-pass baja de ~3 min a ~100 s
-      sobre audio de 57 min (33× realtime). Suficiente para hacerlo
-      candidato como default en GPUs ≥8 GB VRAM en una fase futura
-- [x] **Liberación de VRAM antes del re-pass**: `Transcriber.unload()` +
-      `torch.cuda.empty_cache()` al cerrar la captura, antes de lanzar
-      WhisperX. Libera ~1.96 GB (modelo `medium` del live) para que el
-      `large-v3` del re-pass entre cómodo en GPUs de 8-12 GB sin OOM
-- [x] **Retry-on-OOM** en `tools/run_whisperx.py`: si CUDA OOM con
-      `batch_size=N`, reintenta con `batch_size=N/2` hasta llegar a 2.
-      Cubre el edge case donde una sesión muy larga acumula activations
-- [x] **CPU threading optimization completo** para WhisperX:
-      `--cpu-threads N` (default auto = todos los cores) en
-      `tools/spike_whisperx.py` y `tools/run_whisperx.py`; setea
+- [x] Spike `tools/spike_whisperx.py` that processes a WAV and emits
+      `.whisperx.md` with per-speaker turns
+- [x] Isolated venv setup with `uv venv --python 3.13 .venv-whisperx`
+      (deprecated later: WhisperX now lives in the unified `.venv`)
+- [x] `whisperx` backend in `make_diarizer` that invokes the subprocess
+      and replaces `others` segments with the word-level enriched ones
+- [x] Re-segmentation by speaker change within a single Whisper turn
+      (case `"yeah no that is right"` → 2 separate turns)
+- [x] CLI `--diarize whisperx`, config `[diarize.whisperx]` with override
+      of model, device, diar_model
+- [x] Non-fatal fallback: if the subprocess fails, the live transcription is preserved
+- [x] "Live snappy" auto-tune when backend=whisperx: drops to `medium` +
+      `min_silence_ms=400` + `max_chunk_ms=10000` automatically to reduce
+      live latency ~3×, backed by `large-v3` re-pass at close. Respects
+      explicit user overrides (config.toml or CLI) via `cfg.user_overrides`
+      tracking. Empirical justification: medium vs large-v3 Jaccard = 0.953
+      on an English technical podcast, −2 unique words in vocabulary
+      (validated on RTX 4070 with `tools/compare_models.py`)
+- [x] Full offline reprocess `--reprocess-whisperx <SESSION_ID>` that
+      re-transcribes `mic.wav` + `others.wav` from scratch, merges by
+      timestamp, and regenerates every output
+      (`.json/.txt/.srt/.md/.metrics`). Useful for sessions recorded
+      without `--diarize whisperx` or where diarization failed because of
+      OOM / missing HF_TOKEN. Makes a defensive backup of the original
+      JSON as `.json.bak.<timestamp>`. Reusable refactor: extracted
+      `WhisperXDiarizer.run_on_wav()` (no-merge) and moved
+      `write_speakers_template()` from `PyannoteDiarizer` to
+      `jarvis/diarize.py` as a free function. Bonus: fix bug where the
+      live WhisperX backend announced "template created" but did not
+      actually write it
+- [x] Unification live ↔ reprocess: the live flow with `--diarize whisperx`
+      now also re-processes `mic.wav` with WhisperX (previously it kept
+      the segments from the live faster-whisper pipeline, which produced
+      inconsistent output between live and reprocess on the same audio).
+      Live streaming stays as pure visual feedback; the final output is
+      always produced by WhisperX via the shared helper
+      `run_whisperx_on_session_wavs()`. Guarantees that
+      `jarvis_dual --diarize whisperx` and `jarvis_dual --reprocess-whisperx`
+      produce equivalent outputs on the same audio (modulo backups and
+      capture/VAD metrics that only exist in live). Fallback preserved:
+      if WhisperX fails on both WAVs in live, the segments from the live
+      pipeline are kept as a backup
+- [x] Bench on NVIDIA GPU: with cuda the re-pass drops from ~3 min to
+      ~100 s on 57 min of audio (33× realtime). Enough to make it a
+      candidate as default on GPUs ≥8 GB VRAM in a future phase
+- [x] **VRAM release before the re-pass**: `Transcriber.unload()` +
+      `torch.cuda.empty_cache()` on closing the capture, before launching
+      WhisperX. Frees ~1.96 GB (the live `medium` model) so the re-pass
+      `large-v3` fits comfortably on 8-12 GB GPUs without OOM
+- [x] **Retry-on-OOM** in `tools/run_whisperx.py`: if CUDA OOMs with
+      `batch_size=N`, retry with `batch_size=N/2` down to 2. Covers the
+      edge case where a very long session accumulates activations
+- [x] **Full CPU threading optimization** for WhisperX:
+      `--cpu-threads N` (default auto = all cores) in
+      `tools/spike_whisperx.py` and `tools/run_whisperx.py`; sets
       `OMP_NUM_THREADS` / `MKL_NUM_THREADS` / `OPENBLAS_NUM_THREADS` /
-      `NUMEXPR_NUM_THREADS` ANTES de los imports (necesario para que
-      los kernels nativos los lean), `torch.set_num_threads()` +
-      `torch.set_num_interop_threads()`, y pasa `threads=` a
-      `whisperx.load_model`. Aprovecha MacBooks sin GPU y PCs Linux/
-      Windows sin CUDA al máximo
-- [x] **Tracking `cfg.user_overrides`**: el auto-tune snappy-mode
-      solo aplica si el usuario NO seteó explícitamente esos
-      parámetros (en `config.toml` o CLI). Si el usuario fijó
-      `whisper.model_size = "large-v3"` en su config, Jarvis lo
-      respeta y no degrada a `medium` aunque el backend sea WhisperX
-- [x] **Smart `_resolve_python_bin`** en `WhisperXDiarizer`: prioriza
-      `JARVIS_WHISPERX_PYTHON` env var → `cfg.python_bin` → chequea
-      si `sys.executable` tiene WhisperX importable → fallback a
-      `REPO_ROOT/.venv/bin/python`. Eliminó la clase de bugs donde el
-      usuario invocaba `python jarvis_dual.py` con el sistema sin
-      WhisperX y el subprocess fallaba con `ModuleNotFoundError`
-- [x] **Error parsing accionable** en `WhisperXDiarizer`: detecta
-      patrones comunes en stderr del subprocess (CUDA OOM, HF_TOKEN
-      missing, model not found) y reformatea el error con hints
-      específicos en vez del traceback crudo de WhisperX
-- [x] **Fix de phantom speaker `others`**: segments donde pyannote no
-      logra asignar speaker_id ahora reciben `SPEAKER_UNKNOWN` en lugar
-      del rol genérico `others`. Eliminó una entrada espuria en la
-      tabla "per speaker" del MD final
-- [x] **Backup defensivo del JSON** en `--reprocess-whisperx`: antes de
-      regenerar, copia el JSON original como `<id>.json.bak.<YYYYMMDD_HHMMSS>`.
-      Permite undo si el reprocess sale peor que el live
+      `NUMEXPR_NUM_THREADS` BEFORE the imports (necessary so the native
+      kernels read them), `torch.set_num_threads()` +
+      `torch.set_num_interop_threads()`, and passes `threads=` to
+      `whisperx.load_model`. Makes the most of GPU-less MacBooks and
+      Linux/Windows PCs without CUDA
+- [x] **`cfg.user_overrides` tracking**: the snappy-mode auto-tune only
+      applies if the user has NOT explicitly set those parameters (in
+      `config.toml` or CLI). If the user pinned
+      `whisper.model_size = "large-v3"` in their config, Jarvis respects
+      it and does not degrade to `medium` even when the backend is
+      WhisperX
+- [x] **Smart `_resolve_python_bin`** in `WhisperXDiarizer`: prioritizes
+      `JARVIS_WHISPERX_PYTHON` env var → `cfg.python_bin` → checks
+      whether `sys.executable` has WhisperX importable → falls back to
+      `REPO_ROOT/.venv/bin/python`. Eliminated the bug class where the
+      user invoked `python jarvis_dual.py` against the system without
+      WhisperX and the subprocess failed with `ModuleNotFoundError`
+- [x] **Actionable error parsing** in `WhisperXDiarizer`: detects
+      common patterns in the subprocess stderr (CUDA OOM, missing
+      HF_TOKEN, model not found) and reformats the error with specific
+      hints instead of the raw WhisperX traceback
+- [x] **Phantom `others` speaker fix**: segments where pyannote fails
+      to assign a `speaker_id` now receive `SPEAKER_UNKNOWN` instead of
+      the generic `others` role. Eliminated a spurious entry in the
+      "per speaker" table of the final MD
+- [x] **Defensive JSON backup** in `--reprocess-whisperx`: before
+      regenerating, copy the original JSON as
+      `<id>.json.bak.<YYYYMMDD_HHMMSS>`. Allows undo if the reprocess
+      turns out worse than the live result
 - [x] **Metadata refresh post-reprocess**: `_resolve_effective_whisperx_runtime`
-      en `jarvis/reprocess.py` resuelve `auto/auto/auto` a los valores
-      reales (`large-v3 / cuda / float16`) para que el MD regenerado no
-      muestre metadata stale del run live anterior
-- [x] **`run_whisperx_on_session_wavs` helper compartido** en
-      `jarvis/reprocess.py`: orquesta WhisperX sobre mic+others
-      independientes (mic con `num_speakers=1` para evitar
-      sobre-segmentación; others con hints del usuario). Reusable
-      desde el flujo live (cli.py post-finalize) y el offline
-      (`--reprocess-whisperx`), garantizando outputs equivalentes
-- [ ] Segundo spike con audio que SÍ tenga overlap real (retrospectiva,
-      backchannels, interrupciones), para cuantificar el beneficio de
+      in `jarvis/reprocess.py` resolves `auto/auto/auto` to the real
+      values (`large-v3 / cuda / float16`) so the regenerated MD does
+      not display stale metadata from the previous live run
+- [x] **`run_whisperx_on_session_wavs` shared helper** in
+      `jarvis/reprocess.py`: orchestrates WhisperX over independent
+      mic+others (mic with `num_speakers=1` to avoid
+      over-segmentation; others with user hints). Reusable from the
+      live flow (cli.py post-finalize) and the offline flow
+      (`--reprocess-whisperx`), guaranteeing equivalent outputs
+- [ ] Second spike with audio that DOES have real overlap (retrospectives,
+      backchannels, interruptions), to quantify the benefit of
       word-level vs segment-level attribution
 
-### 7.4 Backend MLX-Whisper para Apple Silicon (GPU del Mac)
+### 7.4 MLX-Whisper backend for Apple Silicon (Mac GPU)
 
-Hoy faster-whisper / CTranslate2 NO soporta MPS, así que en Mac la
-transcripción siempre cae a CPU (kernels ARM/NEON). Es funcional —
-`medium` corre 3-5× tiempo real en M3/M4 — pero deja la GPU dormida.
+Today faster-whisper / CTranslate2 does NOT support MPS, so on Mac
+transcription always falls back to CPU (ARM/NEON kernels). It works —
+`medium` runs 3-5× realtime on M3/M4 — but leaves the GPU idle.
 [MLX-Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
-es el backend canónico de Apple para esto: 5-8× tiempo real en M1,
-mayor en M4. Trade-off: dependencia adicional y formato de modelo
-distinto (no comparte cache con faster-whisper).
+is Apple's canonical backend for this: 5-8× realtime on M1, higher on M4.
+Trade-off: an additional dependency and a different model format (no
+shared cache with faster-whisper).
 
-- [ ] Crear interfaz `WhisperBackend` que abstraiga la cara común
-      (`load(model_size, device, compute_type)`, `transcribe(wav)`).
-      `FasterWhisperBackend` envuelve lo actual sin cambios de
-      comportamiento; `MlxWhisperBackend` es el nuevo
-- [ ] Detección automática en `resolve_device()`: en macOS Apple
-      Silicon + `device == "auto"` proponer `mlx` como backend
-      preferido si está instalado, con flag CLI `--whisper-backend
-      {faster, mlx}` para override
-- [ ] Mapeo de tamaños/cuantizaciones: MLX usa repos propios
-      (`mlx-community/whisper-large-v3-mlx-q4`, etc.); resolver el
-      alias `medium` → repo MLX equivalente
-- [ ] Documentar trade-off de RAM (MLX comparte memoria unificada con
-      la GPU, así que `large-v3` en M4 con 16 GB requiere tener libres
-      ~6-8 GB)
-- [ ] (Stretch) Soporte para
+- [ ] Create a `WhisperBackend` interface that abstracts the common
+      surface (`load(model_size, device, compute_type)`,
+      `transcribe(wav)`). `FasterWhisperBackend` wraps the current code
+      with no behavior change; `MlxWhisperBackend` is the new one
+- [ ] Automatic detection in `resolve_device()`: on macOS Apple Silicon
+      + `device == "auto"`, propose `mlx` as the preferred backend if
+      installed, with a CLI flag `--whisper-backend {faster, mlx}` for
+      override
+- [ ] Map of sizes/quantizations: MLX uses its own repos
+      (`mlx-community/whisper-large-v3-mlx-q4`, etc.); resolve the
+      `medium` alias → equivalent MLX repo
+- [ ] Document the RAM trade-off (MLX shares unified memory with the
+      GPU, so `large-v3` on a 16 GB M4 needs ~6-8 GB free)
+- [ ] (Stretch) Support for
       [whisper.cpp + CoreML](https://github.com/ggerganov/whisper.cpp)
-      como segundo backend Mac (más portable pero ~30-40% más lento
-      que MLX)
-- [ ] Benchmark en M4 vs CPU: documentar speedup real en README y
-      decidir si pasamos el default Mac de CPU a MLX
+      as a second Mac backend (more portable but ~30-40% slower than
+      MLX)
+- [ ] Benchmark M4 vs CPU: document the real speedup in the README and
+      decide whether to switch the Mac default from CPU to MLX
 
-> **Por qué post-MVP**: el speedup es real pero el camino CPU
-> funciona hoy para reuniones en vivo. Priorizamos cerrar el pipeline
-> Claude (Fase B+) antes de fragmentar la matriz de backends.
+> **Why post-MVP**: the speedup is real but the CPU path works today for
+> live meetings. We prioritize closing the Claude pipeline (Phase B+)
+> before fragmenting the backend matrix.
 
 ---
 
-## Próximos hitos sugeridos (orden propuesto, actualizado)
+## Suggested next milestones (proposed order, updated)
 
-**Fase A — quick wins de transcripción pre-IA** — **✅ COMPLETADA**
+**Phase A — pre-AI transcription quick wins** — **✅ COMPLETED**
 
-1. **§4.14.1 — Atajo WM al FIFO de bookmarks** ✅
-   - Bindings Hyprland documentados en README
-   - Snippets equivalentes para sway / i3
-   - Resta: copiar al `~/.config/hypr/hyprland.conf` personal
+1. **§4.14.1 — WM shortcut to the bookmarks FIFO** ✅
+   - Hyprland bindings documented in the README
+   - Equivalent snippets for sway / i3
+   - Remaining: copy into the personal `~/.config/hypr/hyprland.conf`
 
-2. **§4.14 + §1.3 consolidados — `session_*.metrics.json`** ✅
+2. **§4.14 + §1.3 consolidated — `session_*.metrics.json`** ✅
    - `DualCapture.metrics()` → silence_ratio, RMS p50/p95/mean, chunks
-     emitidos vs chunks al tope (síntoma de VAD malo)
-   - `Transcriber.metrics()` → hallucinations desglosadas por patrón
-     blacklist, temperature_fallback por step (0.2/0.4/0.6)
-   - `write_metrics()` en `storage.py` con histogramas de avg_logprob y
-     no_speech_prob, llamado desde `cli.py::main()` post-shutdown
-   - Sección "Métricas de calidad" en README con tabla síntoma → acción
-     y ejemplos `jq`
+     emitted vs chunks at the cap (symptom of bad VAD)
+   - `Transcriber.metrics()` → hallucinations broken down per blacklist
+     pattern, temperature_fallback per step (0.2/0.4/0.6)
+   - `write_metrics()` in `storage.py` with histograms of avg_logprob and
+     no_speech_prob, called from `cli.py::main()` post-shutdown
+   - "Quality metrics" section in the README with a symptom → action
+     table and `jq` examples
 
-3. **§4.17 — Reproducibilidad, diagnóstico y tooling** ✅
-   - `uv` + lockfiles (`base.in/.lock`) versionados; setup en máquina
-     limpia ~3 min
-   - Unificación de venv (Jarvis + WhisperX en uno solo, −7 GB)
-   - `scripts/setup.sh` cross-platform + wrapper `./jarvis_dual`
-   - `tools/doctor.py` para diagnosticar entorno
-   - `setup_cuda_libs()` con detección dual CU12/CU13 +
-     `_print_device_banner` al arranque
+3. **§4.17 — Reproducibility, diagnostics, and tooling** ✅
+   - `uv` + lockfiles (`base.in/.lock`) versioned; setup on a clean
+     machine ~3 min
+   - Venv unification (Jarvis + WhisperX in a single one, −7 GB)
+   - `scripts/setup.sh` cross-platform + `./jarvis_dual` wrapper
+   - `tools/doctor.py` to diagnose the environment
+   - `setup_cuda_libs()` with dual CU12/CU13 detection +
+     `_print_device_banner` at startup
    - Tooling: `compare_models.py`, `spike_whisperx.py`, `run_whisperx.py`
 
-**Fase A.bis — postergados conscientemente** (NO hacer hasta que muerda):
+**Phase A.bis — consciously deferred** (DO NOT do until it bites):
 
-- §2.6 (hot-swap de devices) — complejo, ROI bajo para uso personal. Esperar
-  a que falle en una reunión real para priorizar.
-- §3.11 (detección automática de inicio/fin) — N/A actual (workflow web).
-  Reabrir solo si se decide auto-detectar por título de tab del browser.
+- §2.6 (device hot-swap) — complex, low ROI for personal use. Wait for
+  it to fail in a real meeting before prioritizing.
+- §3.11 (automatic start/end detection) — N/A currently (web workflow).
+  Reopen only if browser tab title auto-detection is considered.
 
-**Fase B — capa de IA mínima viable (Claude-only)** (orden estricto,
-cada paso depende del anterior):
+**Phase B — minimum viable AI layer (Claude-only)** (strict order, each
+step depends on the previous one):
 
-2. **PyannoteDiarizer backend (§3.9 Bloque A)** — implementación real
-   de pyannote-audio + mapping semi-manual `speakers.yaml`. **Va
-   antes** del pipeline de IA porque el extractor genera `owner` /
-   `assignee` por segmento; sin diarización real esos campos salen
-   nulos o `SPEAKER_03` y el valor del extractor cae fuerte. Mover
-   esto a Fase E sería garantizar re-procesar todo después.
-3. **Cliente Claude unificado (§5.17)** — `LLMClient` con ACP +
-   fallback API key, mock para tests, config y métricas básicas.
-4. **Pipeline post-sesión single-shot (§5.18)** — `summarize.py` que
-   manda el `.md` completo (ya con speakers reales gracias a B.2) a
-   Claude y devuelve `summary.md` + `decisions.json` +
-   `action_items.json` con `owner`/`assignee` poblados desde el
-   inicio. **Acá empezás a tener valor real.**
-5. **LEANN + indexación (§5.19)** — single-index con metadata
-   (incluyendo `speaker`) + daemon watch. Como el `transcript.md` ya
-   tiene speakers correctos, el índice se construye limpio sin
-   re-indexar después.
-6. **MCP `jarvis-control` (§5.20)** — ~150 LOC en Python, el único
-   MCP que escribís vos. Resto son terceros.
-7. **Goose + ACP (§5.21)** — agente online con perfil `meetings`.
-   Primer chat real funcionando.
+2. **PyannoteDiarizer backend (§3.9 Block A)** — real implementation of
+   pyannote-audio + semi-manual `speakers.yaml` mapping. **Goes before**
+   the AI pipeline because the extractor produces `owner` /
+   `assignee` per segment; without real diarization those fields come
+   out null or `SPEAKER_03` and the value of the extractor drops
+   sharply. Moving this to Phase E would guarantee re-processing
+   everything afterward.
+3. **Unified Claude client (§5.17)** — `LLMClient` with ACP + API key
+   fallback, mock for tests, config, and basic metrics.
+4. **Single-shot post-session pipeline (§5.18)** — `summarize.py` that
+   sends the full `.md` (already with real speakers thanks to B.2) to
+   Claude and returns `summary.md` + `decisions.json` +
+   `action_items.json` with `owner`/`assignee` populated from the
+   start. **This is where you start getting real value.**
+5. **LEANN + indexing (§5.19)** — single-index with metadata
+   (including `speaker`) + watch daemon. Since `transcript.md` already
+   has correct speakers, the index is built clean without re-indexing
+   later.
+6. **MCP `jarvis-control` (§5.20)** — ~150 LOC in Python, the only
+   MCP you write. The rest are third-party.
+7. **Goose + ACP (§5.21)** — online agent with the `meetings` profile.
+   First real chat working.
 
-**Fase C — integraciones externas**:
+**Phase C — external integrations**:
 
-8. **Atlassian + Bitbucket MCP (§5.20)** — OAuth, sin código propio.
-   Perfil `tickets`.
-9. **Calendar MCP (§5.20)** — según proveedor.
+8. **Atlassian + Bitbucket MCP (§5.20)** — OAuth, no in-house code.
+   `tickets` profile.
+9. **Calendar MCP (§5.20)** — depending on provider.
 
-**Fase D — optimización y producción**:
+**Phase D — optimization and production**:
 
-10. **Optimizaciones RAG (§5.22)** — reranker local + prompt caching
-    Anthropic + caché de respuestas. Reduce el consumo
-    significativamente sin tocar el stack.
-11. **PII + audit + observabilidad (§5.23, §5.24)** — antes de
-    cualquier uso con información sensible de clientes.
+10. **RAG optimizations (§5.22)** — local reranker + Anthropic prompt
+    caching + response cache. Significantly reduces consumption
+    without touching the stack.
+11. **PII + audit + observability (§5.23, §5.24)** — before any usage
+    involving sensitive customer data.
 
-**Fase E — mejoras de transcripción** (en paralelo o post-Fase D según
-uso):
+**Phase E — transcription improvements** (in parallel with or after
+Phase D depending on usage):
 
-12. **Voice fingerprinting (§3.9 Bloque B)** — auto-mapping
-    `SPEAKER_NN → persona conocida` por embedding centroide. Elimina
-    el paso manual de editar `speakers.yaml`. Sin esto, manejás
-    nombres editando ese archivo una vez por sesión nueva con
-    voces nuevas.
-13. **Hot-swap de devices (§2.6)** — postergado conscientemente
-    (ver Fase A.bis).
-14. **Voz bidireccional (§5.25)** — proyecto aparte, opcional
-    avanzado.
+12. **Voice fingerprinting (§3.9 Block B)** — auto-mapping
+    `SPEAKER_NN → known person` by centroid embedding. Removes the
+    manual step of editing `speakers.yaml`. Without this, you manage
+    names by editing that file once per new session with new voices.
+13. **Device hot-swap (§2.6)** — consciously deferred (see Phase A.bis).
+14. **Bidirectional voice (§5.25)** — separate project, optional
+    advanced.
 
-**Fase F — opcional (modelos locales)** — activar solo si algún
-activador de §6.28 se cumple:
+**Phase F — optional (local models)** — activate only if one of the
+triggers in §6.28 is met:
 
-15. **Stack local Ollama (§7.1)** — instalación + smoke test
-    comparativo de summarizers. Habilita §7.2 y §7.3.
-16. **Pipeline map-reduce con modelos locales (§7.2)** — alternativa
-    al single-shot Claude de §5.18 cuando se opera offline o sin
-    subscripción disponible.
-17. **Cascada con router/compresor local (§7.3)** — ahorro agresivo de
-    tokens remotos para alto volumen.
+15. **Local Ollama stack (§7.1)** — installation + comparative smoke
+    test of summarizers. Enables §7.2 and §7.3.
+16. **Map-reduce pipeline with local models (§7.2)** — alternative to
+    the single-shot Claude of §5.18 when operating offline or without
+    an available subscription.
+17. **Cascade with local router/compressor (§7.3)** — aggressive
+    remote-token savings for high volume.
 
-Estado del control de versiones: repo `git` inicializado en `main`,
-identidad local configurada, commit inicial con toda la base.
+Version control status: `git` repo initialized on `main`, local identity
+configured, initial commit with the full base.

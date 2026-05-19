@@ -1,11 +1,11 @@
-"""Captura paralela mic + monitor con VAD por stream.
+"""Parallel mic + monitor capture with per-stream VAD.
 
-Dos procesos `ffmpeg` independientes:
-  - mic       → master `*.mic.wav` + s16le en stdout para chunking en vivo.
-  - monitor   → master `*.others.wav` + s16le en stdout para chunking en vivo.
+Two independent `ffmpeg` processes:
+  - mic       → master `*.mic.wav` + s16le on stdout for live chunking.
+  - monitor   → master `*.others.wav` + s16le on stdout for live chunking.
 
-Cada stream tiene su propio hilo VAD-by-RMS que emite `CaptureChunk` con
-`speaker = "you" | "others"` a un callback (la cola del transcriptor).
+Each stream has its own VAD-by-RMS thread that emits `CaptureChunk` objects
+with `speaker = "you" | "others"` to a callback (the transcriber's queue).
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from .detect import AudioSources
 class CaptureChunk:
     path: Path
     speaker: str             # "you" | "others"
-    offset_s: float          # offset desde el inicio del stream
-    timestamp: str           # hora local hh:mm:ss
+    offset_s: float          # offset from the start of the stream
+    timestamp: str           # local time hh:mm:ss
 
 
 def get_rms(audio_bytes: bytes) -> float:
@@ -61,11 +61,11 @@ def build_ffmpeg_command(
     dyn_g: int,
     stream_to_stdout: bool = True,
 ) -> list[str]:
-    """Construye el comando ffmpeg para un stream con pre-procesado.
+    """Build the ffmpeg command for a single stream with pre-processing.
 
-    Aplica: highpass → afftdn → dynaudnorm → volume
-    Si `stream_to_stdout`, divide la salida (asplit) en master WAV + s16le a stdout
-    para chunking en vivo. Si no, solo escribe el master WAV.
+    Applies: highpass → afftdn → dynaudnorm → volume
+    If `stream_to_stdout`, splits the output (asplit) into master WAV +
+    s16le to stdout for live chunking. Otherwise only writes the master WAV.
     """
     base = [
         "ffmpeg", "-hide_banner", "-loglevel", "error",
@@ -102,7 +102,7 @@ def build_ffmpeg_command(
 
 
 class _StreamCapture:
-    """Lee stdout de un `ffmpeg`, hace VAD por RMS y emite CaptureChunks."""
+    """Reads an `ffmpeg` stdout, runs VAD by RMS and emits CaptureChunks."""
 
     def __init__(
         self,
@@ -121,19 +121,20 @@ class _StreamCapture:
         self.temp_dir = temp_dir
         self.keep_running = True
         self.thread = Thread(target=self._run, daemon=True, name=f"capture-{name}")
-        # Métricas de salud por stream (en vivo, lectura desde main thread):
-        # - peak_rms: máximo RMS visto desde el inicio
-        # - recent_window: deque (monotonic_ts, rms) últimos ~5 s para "nivel actual"
-        # - active_seconds: tiempo acumulado donde rms >= silence_rms (señal real)
+        # Per-stream health metrics (live, read from the main thread):
+        # - peak_rms: max RMS seen since the start
+        # - recent_window: deque (monotonic_ts, rms) for the last ~5 s, used
+        #   as the "current level"
+        # - active_seconds: cumulative time where rms >= silence_rms (real signal)
         self.peak_rms = 0.0
         self.bytes_read = 0
         self.recent_window: collections.deque[tuple[float, float]] = collections.deque()
         self.active_seconds = 0.0
 
-        # Métricas lifetime para session_*.metrics.json (lectura post-shutdown):
-        # - frames_total / frames_silent: para derivar silence_ratio
-        # - rms_history: muestreo de RMS por frame (para p50/p95/mean)
-        # - chunks_emitted / chunks_at_max_cap / chunk_durations_ms: salud de VAD
+        # Lifetime metrics for session_*.metrics.json (read post-shutdown):
+        # - frames_total / frames_silent: used to derive silence_ratio
+        # - rms_history: per-frame RMS samples (for p50/p95/mean)
+        # - chunks_emitted / chunks_at_max_cap / chunk_durations_ms: VAD health
         self.frames_total = 0
         self.frames_silent = 0
         self.rms_history: list[float] = []
@@ -174,7 +175,7 @@ class _StreamCapture:
                 if not frame:
                     break
                 if len(frame) < frame_bytes:
-                    # Frame parcial al cierre: incorporar si estábamos en speech.
+                    # Partial frame at shutdown: include it if we were in speech.
                     elapsed_bytes += len(frame)
                     if in_speech:
                         buffer.extend(frame)
@@ -187,7 +188,7 @@ class _StreamCapture:
                     self.peak_rms = rms_now
                 now_mono = time.monotonic()
                 self.recent_window.append((now_mono, rms_now))
-                # Mantener sólo los últimos ~5 segundos
+                # Keep only the last ~5 seconds.
                 while self.recent_window and now_mono - self.recent_window[0][0] > 5.0:
                     self.recent_window.popleft()
                 is_speech = rms_now >= cfg.silence_rms
@@ -238,7 +239,7 @@ class _StreamCapture:
             if in_speech and buffer:
                 self._flush(buffer, chunk_start_offset, chunk_ms)
         except Exception as e:
-            print(f"❌ [{self.name}] error en captura: {e}")
+            print(f"❌ [{self.name}] capture error: {e}")
 
     def _flush(self, buf: bytearray, offset_s: float, chunk_ms: int) -> None:
         if not buf:
@@ -248,7 +249,7 @@ class _StreamCapture:
         try:
             write_wav(fname, bytes(buf), self.audio_cfg)
         except Exception as e:
-            print(f"❌ [{self.name}] no se pudo escribir chunk: {e}")
+            print(f"❌ [{self.name}] could not write chunk: {e}")
             return
         self.chunks_emitted += 1
         self.chunk_durations_ms.append(chunk_ms)
@@ -258,10 +259,11 @@ class _StreamCapture:
 
 
 class DualCapture:
-    """Dos pipelines `ffmpeg` paralelos: mic (you) + monitor (others).
+    """Two parallel `ffmpeg` pipelines: mic (you) + monitor (others).
 
-    Si `chunking=True` (modo batch), cada stream pasa por VAD y emite chunks en vivo.
-    Si `chunking=False` (modo single), ffmpeg sólo escribe el WAV maestro.
+    If `chunking=True` (batch mode), each stream goes through VAD and emits
+    chunks live. If `chunking=False` (single mode), ffmpeg only writes the
+    master WAV.
     """
 
     def __init__(
@@ -278,8 +280,8 @@ class DualCapture:
     ) -> None:
         if not enable_mic and not enable_system:
             raise ValueError(
-                "DualCapture requiere al menos un stream activo "
-                "(enable_mic=False y enable_system=False es inválido)."
+                "DualCapture requires at least one active stream "
+                "(enable_mic=False and enable_system=False is invalid)."
             )
 
         self.sources = sources
@@ -334,9 +336,10 @@ class DualCapture:
                 start_new_session=True,
             )
 
-        # Health check: si ffmpeg muere en los primeros 800 ms (sink/source inválido,
-        # dispositivo desconectado, formato no soportado), capturamos el error con
-        # un mensaje útil en lugar de quedarnos grabando un WAV vacío en silencio.
+        # Health check: if ffmpeg dies within the first 800 ms (invalid
+        # sink/source, disconnected device, unsupported format), we catch
+        # the error with a useful message instead of silently recording an
+        # empty WAV.
         self._health_check(deadline_ms=800)
 
         if self.chunking:
@@ -359,14 +362,14 @@ class DualCapture:
                 if cap and cap.thread.is_alive():
                     return True
             return False
-        # En single, viva mientras al menos un ffmpeg siga corriendo.
+        # In single mode, alive as long as at least one ffmpeg keeps running.
         for proc in (self.mic_process, self.monitor_process):
             if proc and proc.poll() is None:
                 return True
         return False
 
     def stop(self) -> None:
-        # 1) Pedir a ffmpeg que cierre limpio (cerrará stdout y permitirá leer EOF).
+        # 1) Ask ffmpeg to shut down cleanly (it will close stdout and let us read EOF).
         for proc in (self.mic_process, self.monitor_process):
             if proc and proc.poll() is None:
                 try:
@@ -374,7 +377,7 @@ class DualCapture:
                 except Exception:
                     pass
 
-        # 2) Esperar a ffmpeg con escalado de severidad.
+        # 2) Wait for ffmpeg with escalating severity.
         for proc in (self.mic_process, self.monitor_process):
             if not proc:
                 continue
@@ -387,7 +390,7 @@ class DualCapture:
                 except subprocess.TimeoutExpired:
                     proc.kill()
 
-        # 3) Esperar a que los hilos de captura terminen su flush final.
+        # 3) Wait for the capture threads to finish their final flush.
         for cap in (self.mic_capture, self.monitor_capture):
             if cap:
                 cap.stop()
@@ -395,7 +398,7 @@ class DualCapture:
 
     @property
     def masters(self) -> dict[str, Path]:
-        """Mapa speaker→WAV maestro, solo de los streams habilitados."""
+        """speaker→master WAV map, only for the enabled streams."""
         out: dict[str, Path] = {}
         if self.enable_mic:
             out["you"] = self.mic_wav
@@ -404,7 +407,7 @@ class DualCapture:
         return out
 
     def audio_health(self) -> dict[str, dict[str, float]]:
-        """Reporte por stream: peak histórico, peak reciente (5s) y tiempo activo."""
+        """Per-stream report: lifetime peak, recent peak (5s) and active time."""
         out: dict[str, dict[str, float]] = {}
         for label, cap in (("mic", self.mic_capture), ("monitor", self.monitor_capture)):
             if cap is None:
@@ -426,16 +429,16 @@ class DualCapture:
         return out
 
     def metrics(self) -> dict[str, dict[str, float | int]]:
-        """Métricas lifetime por stream para `session_*.metrics.json`.
+        """Lifetime per-stream metrics for `session_*.metrics.json`.
 
-        Llamar SOLO después de `stop()` (los hilos ya no escriben en los
-        contadores). Computa:
-        - silence_ratio: fracción de frames silenciosos sobre el total
-        - chunks_emitted / chunks_at_max_cap: cuántos chunks salieron y
-          cuántos se cortaron por tope duro (síntoma de VAD que no detecta
-          el fin de la frase)
-        - avg_chunk_duration_ms: duración media de los chunks emitidos
-        - rms_mean / rms_p50 / rms_p95: stats del RMS por frame
+        Call ONLY after `stop()` (the threads are no longer writing to the
+        counters). Computes:
+        - silence_ratio: fraction of silent frames over the total
+        - chunks_emitted / chunks_at_max_cap: how many chunks were emitted
+          and how many were cut off at the hard cap (a symptom of VAD not
+          detecting the end of the phrase)
+        - avg_chunk_duration_ms: average duration of emitted chunks
+        - rms_mean / rms_p50 / rms_p95: per-frame RMS stats
         """
         out: dict[str, dict[str, float | int]] = {}
         for label, cap in (("mic", self.mic_capture), ("monitor", self.monitor_capture)):
@@ -484,14 +487,14 @@ class DualCapture:
         return out
 
     def _health_check(self, deadline_ms: int) -> None:
-        """Espera brevemente y verifica que ambos ffmpeg sigan vivos."""
+        """Wait briefly and verify both ffmpeg processes are still alive."""
         deadline = time.monotonic() + deadline_ms / 1000.0
         while time.monotonic() < deadline:
             problems = self._collect_dead_processes()
             if problems:
                 self._abort_with_errors(problems)
             time.sleep(0.05)
-        # Una última verificación al final del deadline.
+        # One final check at the end of the deadline.
         problems = self._collect_dead_processes()
         if problems:
             self._abort_with_errors(problems)
@@ -505,7 +508,7 @@ class DualCapture:
         return problems
 
     def _abort_with_errors(self, problems: list[tuple[str, subprocess.Popen]]) -> None:
-        # Matamos el otro proceso (si sigue vivo) y construimos un mensaje útil.
+        # Kill the other process (if still alive) and build a useful message.
         for proc in (self.mic_process, self.monitor_process):
             if proc and proc.poll() is None:
                 try:
@@ -520,10 +523,10 @@ class DualCapture:
                 stderr = proc.stderr.read() if proc.stderr else b""  # type: ignore[union-attr]
             except Exception:
                 pass
-            msg = stderr.decode(errors="replace").strip() or "(sin stderr)"
+            msg = stderr.decode(errors="replace").strip() or "(no stderr)"
             details.append(f"  [{name}] exit={proc.returncode}\n    {msg.replace(chr(10), chr(10) + '    ')}")
         raise RuntimeError(
-            "ffmpeg murió al arrancar. Posibles causas: sink/source incorrecto, "
-            "dispositivo desconectado, permisos de audio, formato no soportado.\n"
+            "ffmpeg died on startup. Possible causes: wrong sink/source, "
+            "disconnected device, audio permissions, unsupported format.\n"
             + "\n".join(details)
         )

@@ -1,12 +1,12 @@
-"""Punto de entrada CLI de Jarvis.
+"""Jarvis CLI entry point.
 
-Flujo:
-  1. Parsear args (todos opcionales).
-  2. (Si interactivo) preguntar idioma con default `es`.
-  3. Configurar libs CUDA (no-op en macOS/Windows o sin GPU).
-  4. Detectar dispositivos de audio + ventana activa + app de origen.
-  5. Arrancar Transcriber (carga el modelo) + DualCapture (dos ffmpeg).
-  6. Esperar Ctrl+C, cerrar limpio, drenar cola, escribir salidas.
+Flow:
+  1. Parse args (all optional).
+  2. (If interactive) ask for language with default `es`.
+  3. Configure CUDA libs (no-op on macOS/Windows or without GPU).
+  4. Detect audio devices + active window + source app.
+  5. Start Transcriber (loads the model) + DualCapture (two ffmpeg).
+  6. Wait for Ctrl+C, clean shutdown, drain queue, write outputs.
 """
 
 from __future__ import annotations
@@ -55,195 +55,195 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="jarvis",
         description=(
-            "Transcripción local de reuniones con Whisper. "
-            "Captura mic + audio del sistema en paralelo y etiqueta cada turno."
+            "Local meeting transcription with Whisper. "
+            "Captures mic + system audio in parallel and tags each turn."
         ),
     )
     p.add_argument(
         "--lang", choices=["es", "en", "auto"],
-        help="Idioma forzado o auto-detect restringido a es/en. Default: pregunta (es).",
+        help="Forced language or auto-detect restricted to es/en. Default: prompts (auto).",
     )
     p.add_argument(
         "--mode", choices=["batch", "single"], default="batch",
-        help="batch: chunks por silencio en vivo (default). single: transcribir al final.",
+        help="batch: live chunks split by silence (default). single: transcribe at the end.",
     )
-    p.add_argument("--title", help="Título de la reunión (metadata).")
+    p.add_argument("--title", help="Meeting title (metadata).")
     p.add_argument(
         "--mic-source",
-        help="Override del source de mic (Linux: nombre pactl. macOS: ':0'. Windows: 'audio=...').",
+        help="Override the mic source (Linux: pactl name. macOS: ':0'. Windows: 'audio=...').",
     )
     p.add_argument(
         "--monitor-source",
         help=(
-            "Override del monitor del sistema. Linux: nombre de sink (le añadimos '.monitor') "
-            "o ya un '<sink>.monitor'. macOS/Windows: nombre de device virtual de loopback."
+            "Override the system monitor. Linux: sink name (we append '.monitor') "
+            "or already a '<sink>.monitor'. macOS/Windows: name of a virtual loopback device."
         ),
     )
     p.add_argument(
         "--list-sources", action="store_true",
-        help="Lista los dispositivos de audio disponibles y sale.",
+        help="List available audio devices and exit.",
     )
     p.add_argument(
         "--no-mic", action="store_true",
-        help="No capturar micrófono ('you'). Útil para tests donde solo "
-        "querés grabar el audio del sistema (ej. probar diarización sobre "
-        "un podcast en YouTube sin que tu voz contamine el lado 'others'). "
-        "Mutuamente excluyente con --no-system.",
+        help="Do not capture microphone ('you'). Useful for tests where you only "
+        "want to record system audio (e.g. testing diarization on "
+        "a YouTube podcast without your voice polluting the 'others' side). "
+        "Mutually exclusive with --no-system.",
     )
     p.add_argument(
         "--no-system", action="store_true",
-        help="No capturar audio del sistema ('others'). Útil para dictado "
-        "puro / monólogo grabado. Mutuamente excluyente con --no-mic.",
+        help="Do not capture system audio ('others'). Useful for pure dictation "
+        "/ recorded monologue. Mutually exclusive with --no-mic.",
     )
     p.add_argument(
         "--device", choices=["auto", "cuda", "cpu"],
-        help="Override del compute device. Default: auto (cuda si hay GPU, si no cpu).",
+        help="Override the compute device. Default: auto (cuda if a GPU is present, else cpu).",
     )
     p.add_argument(
         "--cpu", action="store_true",
-        help="Atajo de --device cpu. Útil para MacBooks y PCs sin GPU. "
-        "Si no se pasa --cpu-threads, usa todos los cores disponibles.",
+        help="Shortcut for --device cpu. Useful for MacBooks and PCs without GPU. "
+        "If --cpu-threads is not passed, uses all available cores.",
     )
     p.add_argument(
         "--cpu-threads", type=int,
-        help="Número de threads para inferencia CPU (Whisper + pyannote). "
-        "0 o ausente = autodetectar (os.cpu_count()). Solo se aplica si el "
-        "device efectivo es CPU.",
+        help="Number of threads for CPU inference (Whisper + pyannote). "
+        "0 or absent = autodetect (os.cpu_count()). Only applied when the "
+        "effective device is CPU.",
     )
     p.add_argument(
         "--compute-type",
-        help="Override compute_type de faster-whisper (float16, int8_float16, int8, float32...).",
+        help="Override faster-whisper compute_type (float16, int8_float16, int8, float32...).",
     )
-    p.add_argument("--model", help="Override del modelo (large-v3, medium, small, base, tiny).")
+    p.add_argument("--model", help="Override the model (large-v3, medium, small, base, tiny).")
     p.add_argument(
         "--names",
         help=(
-            "Nombres propios o términos clave separados por coma (ej. 'Jacobo, María, BIZSYS'). "
-            "Se inyectan en el initial_prompt de Whisper para mejorar reconocimiento "
-            "de nombres en otro idioma sin contaminar el dominio."
+            "Proper nouns or key terms separated by comma (e.g. 'Jacobo, María, BIZSYS'). "
+            "Injected into Whisper's initial_prompt to improve recognition "
+            "of foreign-language names without polluting the domain."
         ),
     )
     p.add_argument(
         "--names-file",
-        help="Archivo con un nombre/término por línea. Se acumula con --names.",
+        help="File with one name/term per line. Accumulated with --names.",
     )
     p.add_argument(
         "--diarize", choices=["noop", "pyannote", "whisperx"],
-        help="Backend de diarización al cerrar sesión. Default: el del config "
-        "TOML (diarize.backend) o 'noop' si no está definido. "
-        "'pyannote' requiere `pip install pyannote.audio` + HF token. "
-        "'whisperx' es un re-pass al cierre con word-level alignment + "
-        "diarización integrada (mejor para overlap, ~1.5-2× duración audio "
-        "en CPU; se instala con el mismo `./scripts/setup.sh`).",
+        help="Diarization backend at session close. Default: the one from the TOML "
+        "config (diarize.backend) or 'noop' if not defined. "
+        "'pyannote' requires `pip install pyannote.audio` + HF token. "
+        "'whisperx' is a re-pass at close with word-level alignment + "
+        "integrated diarization (better for overlap, ~1.5-2× audio duration "
+        "on CPU; installed via the same `./scripts/setup.sh`).",
     )
     p.add_argument(
         "--num-speakers", type=int, default=None,
-        help="Pista para pyannote: número EXACTO de hablantes del lado "
-        "'others'. Usalo SOLO si lo sabés con certeza (1:1 → 2, standup "
-        "recurrente con asistencia conocida). Default: auto-detectar — "
-        "lo normal para reuniones donde no sabés cuántos hasta el final.",
+        help="Hint for pyannote: EXACT number of speakers on the "
+        "'others' side. Use ONLY if you know it for sure (1:1 → 2, recurring "
+        "standup with known attendance). Default: auto-detect — "
+        "the norm for meetings where you don't know the count until the end.",
     )
     p.add_argument(
         "--min-speakers", type=int, default=None,
-        help="Pista para pyannote: cota INFERIOR del número de hablantes "
-        "(útil si sabés que serán al menos N). Default: sin cota.",
+        help="Hint for pyannote: LOWER bound on the number of speakers "
+        "(useful if you know there will be at least N). Default: no bound.",
     )
     p.add_argument(
         "--max-speakers", type=int, default=None,
-        help="Pista para pyannote: cota SUPERIOR del número de hablantes "
-        "(útil para acotar el tamaño máximo del equipo, ej. 8). Default: "
-        "sin cota. Mejora accuracy sin necesitar el número exacto.",
+        help="Hint for pyannote: UPPER bound on the number of speakers "
+        "(useful to cap the max team size, e.g. 8). Default: "
+        "no bound. Improves accuracy without needing the exact number.",
     )
     p.add_argument(
         "--diarize-device", choices=["auto", "cuda", "cpu", "mps"],
-        help="Dispositivo para pyannote (solo si --diarize=pyannote). "
-        "Default: auto (cuda si hay GPU NVIDIA; cpu en Mac por elección "
-        "conservadora). En Apple Silicon podés probar 'mps' (experimental; "
-        "ver caveat del bug torch+M4 en README). Si falla en runtime, "
-        "Jarvis hace fallback automático a CPU sin abortar la sesión.",
+        help="Device for pyannote (only if --diarize=pyannote). "
+        "Default: auto (cuda if an NVIDIA GPU is present; cpu on Mac as a "
+        "conservative choice). On Apple Silicon you can try 'mps' (experimental; "
+        "see the torch+M4 bug caveat in the README). If it fails at runtime, "
+        "Jarvis automatically falls back to CPU without aborting the session.",
     )
     p.add_argument(
         "--re-finalize", metavar="SESSION_ID",
         help=(
-            "Modo standalone: regenerá MD/TXT/SRT de una sesión existente "
-            "aplicando el mapping de `<session>.speakers.toml` (si lo "
-            "editaste). No re-transcribe ni re-diariza."
+            "Standalone mode: regenerate MD/TXT/SRT for an existing session "
+            "applying the mapping from `<session>.speakers.toml` (if you "
+            "edited it). Does not re-transcribe or re-diarize."
         ),
     )
     p.add_argument(
         "--reprocess-whisperx", metavar="SESSION_ID",
         help=(
-            "Modo standalone: re-transcribe `<session>.mic.wav` + "
-            "`<session>.others.wav` con WhisperX (word-level alignment + "
-            "diarización integrada), los mergea por timestamp y regenera "
-            "todos los outputs (.md/.txt/.srt/.json/.metrics.json). "
-            "Útil si la sesión original corrió sin --diarize whisperx o "
-            "si la diarización falló y querés volver a intentarla con "
-            "más calidad sin perder los WAVs. "
-            "Usa hints --num-speakers/--min-speakers/--max-speakers para "
-            "guiar a pyannote sobre el `others.wav`."
+            "Standalone mode: re-transcribe `<session>.mic.wav` + "
+            "`<session>.others.wav` with WhisperX (word-level alignment + "
+            "integrated diarization), merge them by timestamp and regenerate "
+            "all outputs (.md/.txt/.srt/.json/.metrics.json). "
+            "Useful if the original session ran without --diarize whisperx or "
+            "if diarization failed and you want to retry it with "
+            "better quality without losing the WAVs. "
+            "Use --num-speakers/--min-speakers/--max-speakers hints to "
+            "guide pyannote over the `others.wav`."
         ),
     )
     p.add_argument(
         "--label-speakers", metavar="SESSION_ID",
         help=(
-            "Modo interactivo: abre una TUI con `rich` que lista los "
-            "SPEAKER_XX detectados, te deja reproducir fragmentos "
-            "representativos (vía ffplay) y asignar nombres reales que se "
-            "guardan al `<session>.speakers.toml`. Al salir ofrece correr "
-            "--re-finalize automáticamente para regenerar MD/TXT/SRT con "
-            "los nombres."
+            "Interactive mode: opens a `rich` TUI that lists the "
+            "detected SPEAKER_XX, lets you play representative "
+            "fragments (via ffplay) and assign real names that are "
+            "saved to `<session>.speakers.toml`. On exit it offers to run "
+            "--re-finalize automatically to regenerate MD/TXT/SRT with "
+            "the names."
         ),
     )
     p.add_argument(
         "--migrate-sessions", action="store_true",
         help=(
-            "Modo standalone: migra sesiones del layout legacy plano "
-            "(sessions_dir/<id>.*) al layout nested actual "
-            "(sessions_dir/<id>/<id>.*). Idempotente; las sesiones ya "
-            "migradas se ignoran. Default desde 2026-05-19 las nuevas "
-            "sesiones se guardan nested."
+            "Standalone mode: migrate sessions from the flat legacy layout "
+            "(sessions_dir/<id>.*) to the current nested layout "
+            "(sessions_dir/<id>/<id>.*). Idempotent; already-migrated "
+            "sessions are ignored. As of 2026-05-19 new sessions are "
+            "saved nested by default."
         ),
     )
     p.add_argument(
         "--dry-run", action="store_true",
-        help="Combinado con --migrate-sessions: muestra qué se movería sin tocar el disco.",
+        help="Combined with --migrate-sessions: shows what would be moved without touching disk.",
     )
     p.add_argument(
         "--config",
         help=(
-            "Ruta a un TOML de configuración. Default: ~/.config/jarvis/config.toml "
-            "si existe (no obligatorio)."
+            "Path to a config TOML file. Default: ~/.config/jarvis/config.toml "
+            "if it exists (not required)."
         ),
     )
     p.add_argument(
         "--init-config", action="store_true",
-        help="Crea un template comentado en la ruta del config y sale.",
+        help="Create a commented template at the config path and exit.",
     )
     p.add_argument(
         "--force", action="store_true",
-        help="Permite a --init-config sobrescribir un config existente.",
+        help="Allow --init-config to overwrite an existing config.",
     )
     p.add_argument(
         "--no-confirm", action="store_true",
-        help="No preguntar interactivamente (usa defaults o flags).",
+        help="Do not prompt interactively (use defaults or flags).",
     )
     return p.parse_args()
 
 
 def _ask_language(default: str) -> str:
     try:
-        raw = input(f"Idioma (es/en/auto) [{default}]: ").strip().lower()
+        raw = input(f"Language (es/en/auto) [{default}]: ").strip().lower()
     except EOFError:
         return default
     return raw if raw in ("es", "en", "auto") else default
 
 
 def _ask_proper_nouns(cfg: Config) -> None:
-    """Pregunta opcionalmente por nombres propios / términos para mejorar ASR."""
+    """Optionally ask for proper nouns / terms to improve ASR."""
     try:
         raw = input(
-            "Nombres / términos propios (separados por coma, opcional): "
+            "Proper nouns / terms (comma-separated, optional): "
         ).strip()
     except EOFError:
         return
@@ -254,10 +254,10 @@ def _ask_proper_nouns(cfg: Config) -> None:
         cfg.whisper.proper_nouns = names
 
 
-# Defaults oficiales que el auto-tune está dispuesto a sobrescribir CUANDO el
-# usuario NO los override-ó. Si en el futuro cambiamos los defaults del
-# dataclass, actualizar también esta lista para que el preset siga teniendo
-# sentido.
+# Official defaults that auto-tune is willing to overwrite WHEN the
+# user did NOT override them. If we change the dataclass defaults in
+# the future, update this list as well so the preset keeps making
+# sense.
 _WHISPERX_AUTOTUNE_TRIGGERS = {
     "whisper.model_size": "large-v3",
     "audio.min_silence_ms": 700,
@@ -266,15 +266,17 @@ _WHISPERX_AUTOTUNE_TRIGGERS = {
 
 
 def _apply_whisperx_autotune(cfg: Config, printer) -> None:
-    """Aplica preset `live snappy` cuando backend=whisperx Y el usuario no override-ó.
+    """Apply the `live snappy` preset when backend=whisperx AND the user did not override.
 
-    Justificación: con WhisperX el `.md` final se regenera al cierre usando
-    `large-v3` sobre el WAV completo, así que el pipeline LIVE solo necesita
-    ser "good enough" para feedback en pantalla. Bajamos a `medium` + VAD
-    agresivo para 3× responsiveness, sin afectar la calidad del output final.
+    Rationale: with WhisperX the final `.md` is regenerated at close
+    using `large-v3` over the full WAV, so the LIVE pipeline only needs
+    to be "good enough" for on-screen feedback. We drop to `medium` +
+    aggressive VAD for 3× responsiveness without affecting the quality
+    of the final output.
 
-    Respeta cualquier override del usuario (config.toml o flags CLI):
-    si pasaste `--model large-v3` con `--diarize whisperx`, no te lo toca.
+    Respects any user override (config.toml or CLI flags):
+    if you passed `--model large-v3` with `--diarize whisperx`, it is
+    left untouched.
     """
     if cfg.diarize.backend != "whisperx":
         return
@@ -297,22 +299,23 @@ def _apply_whisperx_autotune(cfg: Config, printer) -> None:
         cfg.audio.max_chunk_ms = 10000
         applied.append("audio.max_chunk_ms: 30000 → 10000")
 
-    # Asegurar que el re-pass use large-v3 aunque el live haya bajado a medium.
-    # Si `whisperx.model = "auto"` (default), hereda `whisper.model_size`, que
-    # acabamos de bajar a medium → forzar large-v3 explícito para preservar
-    # calidad del re-pass que es justamente el justificativo del preset.
+    # Make sure the re-pass uses large-v3 even if live dropped to medium.
+    # If `whisperx.model = "auto"` (default), it inherits
+    # `whisper.model_size`, which we just dropped to medium → force
+    # explicit large-v3 to preserve re-pass quality, which is precisely
+    # the preset's rationale.
     if ("diarize.whisperx.model" not in ov
             and cfg.diarize.whisperx.model in ("auto", "")):
         cfg.diarize.whisperx.model = "large-v3"
-        applied.append("diarize.whisperx.model: auto → large-v3 (re-pass full calidad)")
+        applied.append("diarize.whisperx.model: auto → large-v3 (full-quality re-pass)")
 
     if applied:
-        printer("⚡ WhisperX auto-tune: preset 'live snappy' (re-pass al cierre restaura calidad).")
+        printer("⚡ WhisperX auto-tune: 'live snappy' preset (re-pass at close restores quality).")
         for a in applied:
             printer(f"   • {a}")
         printer(
-            "   Para desactivarlo, set explícito en ~/.config/jarvis/config.toml "
-            "o por flag CLI."
+            "   To disable it, set explicit values in ~/.config/jarvis/config.toml "
+            "or via CLI flag."
         )
 
 
@@ -324,19 +327,21 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
     if args.device:
         cfg.whisper.device = args.device
         ov.add("whisper.device")
-    # `--cpu` es atajo: solo prevalece si el usuario no pasó --device explícito.
-    # Lo propagamos también a pyannote para emular la experiencia "sin GPU"
-    # de un Mac/laptop sin NVIDIA (a menos que el usuario fije --diarize-device
-    # explícito a algo distinto, en cuyo caso ese gana).
+    # `--cpu` is a shortcut: it only prevails if the user did not pass an
+    # explicit --device. We also propagate it to pyannote to emulate the
+    # "no-GPU" experience of a Mac/laptop without NVIDIA (unless the user
+    # sets an explicit --diarize-device to something else, in which case
+    # that wins).
     if args.cpu and not args.device:
         cfg.whisper.device = "cpu"
         ov.add("whisper.device")
         if not args.diarize_device:
             cfg.diarize.pyannote.device = "cpu"
             ov.add("diarize.pyannote.device")
-        # WhisperX (faster-whisper + wav2vec2 + pyannote) usa MUCHA VRAM con
-        # large-v3 + batch_size=8 (~6-8 GB). Si el usuario explícitamente
-        # pidió CPU para todo, respetar y no caer a CUDA por descuido.
+        # WhisperX (faster-whisper + wav2vec2 + pyannote) uses A LOT of VRAM
+        # with large-v3 + batch_size=8 (~6-8 GB). If the user explicitly
+        # asked for CPU everywhere, respect it and don't accidentally fall
+        # back to CUDA.
         if cfg.diarize.whisperx.device == "auto":
             cfg.diarize.whisperx.device = "cpu"
             ov.add("diarize.whisperx.device")
@@ -345,12 +350,12 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
         ov.add("whisper.compute_type")
     if args.cpu_threads is not None:
         if args.cpu_threads < 0:
-            print("❌ --cpu-threads debe ser >= 0.")
+            print("❌ --cpu-threads must be >= 0.")
             sys.exit(2)
         cfg.whisper.cpu_threads = args.cpu_threads
         ov.add("whisper.cpu_threads")
-        # Propagamos también a pyannote para consistencia: si el usuario pide
-        # N threads para CPU, lo querrá tanto para Whisper como para diarización.
+        # Also propagate to pyannote for consistency: if the user asks for
+        # N threads on CPU, they'll want it for both Whisper and diarization.
         cfg.diarize.pyannote.cpu_threads = args.cpu_threads
         ov.add("diarize.pyannote.cpu_threads")
     if args.model:
@@ -383,8 +388,8 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
                     if cleaned and not cleaned.startswith("#"):
                         names.append(cleaned)
         except OSError as e:
-            print(f"⚠️  No se pudo leer {args.names_file}: {e}")
-    # Deduplicar preservando orden.
+            print(f"⚠️  Could not read {args.names_file}: {e}")
+    # Deduplicate preserving order.
     seen: set[str] = set()
     deduped: list[str] = []
     for n in names:
@@ -395,7 +400,7 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
 
 
 def _split_names(raw: str) -> list[str]:
-    """Acepta separadores ',' o ';' y limpia espacios."""
+    """Accept ',' or ';' as separators and strip whitespace."""
     parts: list[str] = []
     for chunk in raw.replace(";", ",").split(","):
         cleaned = chunk.strip()
@@ -410,45 +415,45 @@ def _print_sources(
     if enable_mic:
         print(f"🎤 Mic:     {sources.mic_device_name}  [{sources.mic_format}]")
     else:
-        print("🎤 Mic:     (deshabilitado: --no-mic)")
+        print("🎤 Mic:     (disabled: --no-mic)")
     if enable_system:
         print(f"🔊 System:  {sources.monitor_device_name}  [{sources.monitor_format}]")
     else:
-        print("🔊 System:  (deshabilitado: --no-system)")
+        print("🔊 System:  (disabled: --no-system)")
 
 
 def _print_device_banner(cfg: Config) -> None:
-    """Imprime una línea informativa con el device efectivo y por qué se eligió.
+    """Print an info line with the effective device and why it was chosen.
 
-    Llamar DESPUÉS de `setup_cuda_libs()` para que la detección de GPU pueda
-    encontrar las libs CUDA. La razón ayuda al usuario a entender cuando
-    "auto" cayó a CPU (sin GPU) vs cuando él forzó algo.
+    Call this AFTER `setup_cuda_libs()` so that GPU detection can find
+    the CUDA libs. The reason helps the user understand when "auto"
+    fell back to CPU (no GPU) vs when they explicitly forced something.
     """
     device, ctype = resolve_device(cfg.whisper)
     requested = cfg.whisper.device  # "auto" | "cuda" | "cpu"
 
     if device == "cuda":
         gpu_name, vram_mb = detect_gpu_info()
-        gpu_desc = gpu_name or "GPU NVIDIA"
+        gpu_desc = gpu_name or "NVIDIA GPU"
         vram_desc = f", {vram_mb // 1024} GB" if vram_mb else ""
-        reason = "auto-detectada" if requested == "auto" else "forzada por --device cuda"
+        reason = "auto-detected" if requested == "auto" else "forced by --device cuda"
         print(f"⚙️  Device:  cuda · {gpu_desc}{vram_desc} · compute={ctype} ({reason})")
     else:
         threads = resolve_cpu_threads(cfg.whisper)
         if requested == "auto":
-            reason = "sin GPU NVIDIA disponible"
+            reason = "no NVIDIA GPU available"
         elif requested == "cpu":
-            reason = "forzado por --cpu / --device cpu"
+            reason = "forced by --cpu / --device cpu"
         else:
-            reason = f"resolución de '{requested}'"
+            reason = f"resolved from '{requested}'"
         print(f"⚙️  Device:  cpu · {threads} threads · compute={ctype} ({reason})")
 
 
 def _pick_from(label: str, options: list[str], default: str) -> str | None:
-    """Picker numerado para un dispositivo. Retorna el nombre seleccionado o None
-    si el usuario eligió el default."""
+    """Numbered picker for a device. Returns the selected name, or None
+    if the user chose the default."""
     if not options:
-        print(f"⚠️  No hay {label}s disponibles.")
+        print(f"⚠️  No {label}s available.")
         return None
     print(f"\n{label}:")
     for i, opt in enumerate(options, 1):
@@ -457,7 +462,7 @@ def _pick_from(label: str, options: list[str], default: str) -> str | None:
     while True:
         try:
             raw = input(
-                f"{label} [Enter=default, número, o substring]: "
+                f"{label} [Enter=default, number, or substring]: "
             ).strip()
         except EOFError:
             return None
@@ -467,7 +472,7 @@ def _pick_from(label: str, options: list[str], default: str) -> str | None:
             idx = int(raw) - 1
             if 0 <= idx < len(options):
                 return options[idx]
-            print(f"  número fuera de rango (1..{len(options)}).")
+            print(f"  number out of range (1..{len(options)}).")
             continue
         # substring
         needle = raw.lower()
@@ -475,18 +480,19 @@ def _pick_from(label: str, options: list[str], default: str) -> str | None:
         if len(matches) == 1:
             return matches[0]
         if not matches:
-            print("  sin matches, intenta otra cosa.")
+            print("  no matches, try something else.")
             continue
-        print("  ambiguo, varios matches:")
+        print("  ambiguous, multiple matches:")
         for m in matches:
             print(f"    {shorten_pactl_name(m)}")
-        print("  sé más específico o usa el número.")
+        print("  be more specific or use the number.")
 
 
 def _interactive_pick_devices(args: argparse.Namespace) -> None:
-    """Si la plataforma lo permite y faltan flags, muestra defaults y pregunta
-    si cambiarlos. Modifica args.mic_source / args.monitor_source si el usuario
-    elige algo distinto al default. Saltea el lado deshabilitado por flags."""
+    """If the platform supports it and flags are missing, show defaults and ask
+    whether to change them. Modifies args.mic_source / args.monitor_source if
+    the user picks something other than the default. Skips the side disabled
+    by flags."""
     if platform.system() != "Linux":
         return
     try:
@@ -501,12 +507,12 @@ def _interactive_pick_devices(args: argparse.Namespace) -> None:
 
     print()
     if ask_mic:
-        print(f"🎤 Mic default:   {shorten_pactl_name(default_mic) or '(ninguno)'}")
+        print(f"🎤 Mic default:   {shorten_pactl_name(default_mic) or '(none)'}")
     if ask_mon:
-        print(f"🔊 Sink default:  {shorten_pactl_name(default_sink) or '(ninguno)'}")
+        print(f"🔊 Sink default:  {shorten_pactl_name(default_sink) or '(none)'}")
 
     try:
-        raw = input("¿Cambiar dispositivos? [s/N]: ").strip().lower()
+        raw = input("Change devices? [y/N]: ").strip().lower()
     except EOFError:
         return
     if raw not in ("s", "si", "sí", "y", "yes"):
@@ -517,7 +523,7 @@ def _interactive_pick_devices(args: argparse.Namespace) -> None:
         if choice and choice != default_mic:
             args.mic_source = choice
     if ask_mon:
-        choice = _pick_from("Sink (para monitor)", sinks, default_sink)
+        choice = _pick_from("Sink (for monitor)", sinks, default_sink)
         if choice and choice != default_sink:
             args.monitor_source = choice
 
@@ -526,15 +532,15 @@ def main() -> None:
     args = parse_args()
 
     if args.no_mic and args.no_system:
-        print("❌ --no-mic y --no-system son mutuamente excluyentes.")
+        print("❌ --no-mic and --no-system are mutually exclusive.")
         sys.exit(2)
 
-    # --list-sources se sirve antes de cualquier inicialización.
+    # --list-sources is served before any initialization.
     if args.list_sources:
         print(list_audio_devices())
         sys.exit(0)
 
-    # --init-config también termina sin tocar audio ni modelo.
+    # --init-config also exits without touching audio or the model.
     if args.init_config:
         target = Path(args.config).expanduser() if args.config else default_config_path()
         try:
@@ -542,13 +548,13 @@ def main() -> None:
         except FileExistsError as e:
             print(f"❌ {e}")
             sys.exit(1)
-        print(f"✅ Config template creado en {written}")
+        print(f"✅ Config template created at {written}")
         sys.exit(0)
 
     cfg = Config()
 
-    # --migrate-sessions: mueve sesiones legacy planas a sus subcarpetas.
-    # Solo necesita el config para resolver sessions_dir.
+    # --migrate-sessions: moves flat legacy sessions into their subfolders.
+    # Only needs the config to resolve sessions_dir.
     if args.migrate_sessions:
         config_path = Path(args.config).expanduser() if args.config else None
         try:
@@ -561,11 +567,11 @@ def main() -> None:
 
         sessions_root = cfg.paths.sessions_dir
         if not sessions_root.exists():
-            print(f"❌ No existe {sessions_root}; nada que migrar.")
+            print(f"❌ {sessions_root} does not exist; nothing to migrate.")
             sys.exit(1)
 
-        # Detectar sesiones legacy: archivos `<id>.json` (NO `.metrics.json`
-        # ni otros sub-tipos) directos en root, donde `<id>` matchea
+        # Detect legacy sessions: `<id>.json` files (NOT `.metrics.json`
+        # nor other sub-types) directly under root, where `<id>` matches
         # `session_YYYYMMDD_HHMMSS`.
         import re
         ID_RE = re.compile(r"^session_\d{8}_\d{6}$")
@@ -577,12 +583,12 @@ def main() -> None:
                 legacy_ids.append(p.stem)
 
         if not legacy_ids:
-            print(f"✓ Sin sesiones legacy en {sessions_root}.")
-            print("  Las nuevas sesiones ya se guardan en sub-carpetas.")
+            print(f"✓ No legacy sessions in {sessions_root}.")
+            print("  New sessions are already saved in sub-folders.")
             sys.exit(0)
 
         label = "DRY-RUN: " if args.dry_run else ""
-        print(f"{label}Migrando {len(legacy_ids)} sesión(es) legacy → nested:")
+        print(f"{label}Migrating {len(legacy_ids)} legacy session(s) → nested:")
         total_moved = 0
         for sid in legacy_ids:
             try:
@@ -592,15 +598,15 @@ def main() -> None:
             except Exception as e:
                 print(f"   ⚠️  {sid}: {e}")
                 continue
-            verb = "movería" if args.dry_run else "movidos"
-            print(f"   • {sid}/  → {len(moved)} archivo(s) {verb}")
+            verb = "would move" if args.dry_run else "moved"
+            print(f"   • {sid}/  → {len(moved)} file(s) {verb}")
             total_moved += len(moved)
-        suffix = " (dry-run; nada cambió)" if args.dry_run else ""
-        print(f"\n✅ Listo: {total_moved} archivo(s) migrados{suffix}.")
+        suffix = " (dry-run; nothing changed)" if args.dry_run else ""
+        print(f"\n✅ Done: {total_moved} file(s) migrated{suffix}.")
         sys.exit(0)
 
-    # --re-finalize corre antes de cargar audio/modelo: solo necesita el config
-    # para resolver sessions_dir.
+    # --re-finalize runs before loading audio/model: it only needs the
+    # config to resolve sessions_dir.
     if args.re_finalize:
         config_path = Path(args.config).expanduser() if args.config else None
         try:
@@ -616,13 +622,13 @@ def main() -> None:
         except FileNotFoundError as e:
             print(f"❌ {e}")
             sys.exit(1)
-        print(f"📦 Sesión {args.re_finalize} regenerada:")
+        print(f"📦 Session {args.re_finalize} regenerated:")
         for kind, path in outputs.items():
             print(f"   • {kind}: {path}")
         sys.exit(0)
 
-    # --label-speakers: TUI interactivo para asignar nombres a SPEAKER_XX
-    # escuchando fragmentos. Solo necesita el config para resolver sessions_dir.
+    # --label-speakers: interactive TUI for assigning names to SPEAKER_XX
+    # by listening to fragments. Only needs the config to resolve sessions_dir.
     if args.label_speakers:
         config_path = Path(args.config).expanduser() if args.config else None
         try:
@@ -636,9 +642,9 @@ def main() -> None:
         label_speakers_cli(cfg.paths.sessions_dir, args.label_speakers)
         sys.exit(0)
 
-    # --reprocess-whisperx: re-transcribe ambos WAVs desde cero y regenera
-    # todos los outputs. Aplica los mismos flags de hints de speakers que
-    # el flujo live (--max-speakers, --num-speakers, --min-speakers).
+    # --reprocess-whisperx: re-transcribes both WAVs from scratch and
+    # regenerates all outputs. Applies the same speaker hint flags as
+    # the live flow (--max-speakers, --num-speakers, --min-speakers).
     if args.reprocess_whisperx:
         config_path = Path(args.config).expanduser() if args.config else None
         try:
@@ -647,12 +653,12 @@ def main() -> None:
             print(f"❌ {e}")
             sys.exit(1)
         apply_config_data(cfg, config_data)
-        # Aplicar args CLI ANTES de reprocess: --max-speakers / --cpu / etc.
-        # son relevantes para el reproceso.
+        # Apply CLI args BEFORE reprocess: --max-speakers / --cpu / etc.
+        # are relevant for the reprocess.
         _apply_args(cfg, args)
         cuda_paths = setup_cuda_libs()
         if cuda_paths:
-            print(f"🔧 CUDA libs añadidos a LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
+            print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
 
         from .reprocess import reprocess_session_with_whisperx
 
@@ -660,7 +666,7 @@ def main() -> None:
             reprocess_session_with_whisperx(
                 cfg=cfg,
                 session_id=args.reprocess_whisperx,
-                lang_override=args.lang,  # None si no se pasó --lang
+                lang_override=args.lang,  # None if --lang was not passed
                 printer=print,
             )
         except FileNotFoundError as e:
@@ -668,7 +674,7 @@ def main() -> None:
             sys.exit(1)
         sys.exit(0)
 
-    # Prioridad: defaults < archivo TOML < flags CLI.
+    # Priority: defaults < TOML file < CLI flags.
     config_path = Path(args.config).expanduser() if args.config else None
     try:
         config_data, resolved = load_config_file(config_path)
@@ -683,16 +689,16 @@ def main() -> None:
 
     _apply_args(cfg, args)
 
-    # Auto-tune para WhisperX: si backend=whisperx Y el usuario no override-ó
-    # parámetros live → baja a modelo medium + VAD agresivo para responsiveness,
-    # respaldado por re-pass large-v3 al cierre. Se ejecuta DESPUÉS de
-    # apply_config_data + _apply_args para conocer todos los overrides.
+    # Auto-tune for WhisperX: if backend=whisperx AND the user did not
+    # override live params → drop to the medium model + aggressive VAD for
+    # responsiveness, backed by a large-v3 re-pass at close. Runs AFTER
+    # apply_config_data + _apply_args so we know all overrides.
     _apply_whisperx_autotune(cfg, print)
 
     if not args.no_confirm and not args.lang:
         cfg.whisper.language = _ask_language(cfg.whisper.language)
 
-    # Sólo preguntar nombres si NADA los definió: ni archivo, ni CLI, ni args.
+    # Only prompt for names if NOTHING defined them: no file, no CLI, no args.
     if (
         not args.no_confirm
         and not args.names
@@ -706,7 +712,7 @@ def main() -> None:
 
     cuda_paths = setup_cuda_libs()
     if cuda_paths:
-        print(f"🔧 CUDA libs añadidos a LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
+        print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
 
     try:
         sources = detect_audio_sources(
@@ -726,8 +732,8 @@ def main() -> None:
     cfg.paths.ensure()
     session_id = datetime.datetime.now().strftime("session_%Y%m%d_%H%M%S")
 
-    # StatusDisplay se inicializa con un getter que mira writer/transcriber
-    # vivos a través de un closure.
+    # StatusDisplay is initialized with a getter that watches the live
+    # writer/transcriber through a closure.
     state_stats = {
         "started_monotonic": time.monotonic(),
         "writer": None,
@@ -768,8 +774,8 @@ def main() -> None:
     display = StatusDisplay(get_status=_status_line, interval_s=1.0)
     printer = display.println
 
-    # Cada sesión vive en su propia carpeta: sessions_dir/<id>/. La creamos
-    # antes de instanciar writer/capture para que ambos escriban dentro.
+    # Each session lives in its own folder: sessions_dir/<id>/. We create
+    # it before instantiating writer/capture so both write inside.
     session_dir = cfg.paths.ensure_session(session_id)
 
     writer = SessionWriter(
@@ -815,9 +821,9 @@ def main() -> None:
 
     def handler(signum, frame):
         if not state["running"]:
-            print("\n⚠️  Salida forzada.")
+            print("\n⚠️  Forced exit.")
             sys.exit(1)
-        print("\n⏹️  Deteniendo grabación...")
+        print("\n⏹️  Stopping recording...")
         state["running"] = False
 
     signal.signal(signal.SIGINT, handler)
@@ -827,7 +833,7 @@ def main() -> None:
     try:
         capture.start()
     except FileNotFoundError:
-        print("❌ ffmpeg no encontrado en PATH. Instálalo y reintenta.")
+        print("❌ ffmpeg not found in PATH. Install it and retry.")
         transcriber.shutdown(timeout=5)
         sys.exit(1)
     except RuntimeError as e:
@@ -836,8 +842,8 @@ def main() -> None:
         sys.exit(1)
 
     state_stats["capture"] = capture
-    print(f"🎚️  Modo:   {args.mode.upper()}")
-    print(f"🌐 Idioma: {cfg.whisper.language}")
+    print(f"🎚️  Mode:   {args.mode.upper()}")
+    print(f"🌐 Language: {cfg.whisper.language}")
     streams = []
     if enable_mic:
         streams.append("mic (you)")
@@ -847,8 +853,8 @@ def main() -> None:
     if cfg.whisper.proper_nouns:
         preview = ", ".join(cfg.whisper.proper_nouns[:8])
         more = "" if len(cfg.whisper.proper_nouns) <= 8 else f" (+{len(cfg.whisper.proper_nouns) - 8})"
-        print(f"🏷️  Nombres: {preview}{more}")
-    print("🔴 Grabando... (Ctrl+C para detener)")
+        print(f"🏷️  Names:  {preview}{more}")
+    print("🔴 Recording... (Ctrl+C to stop)")
     display.start()
 
     def _on_bookmark(label: str) -> None:
@@ -860,11 +866,11 @@ def main() -> None:
     )
     bookmarks_listener.start()
 
-    # Health-check de streams: a los 3 s sólo INFO (los streams pueden estar
-    # legítimamente en silencio si la llamada no empezó). A los 60 s, lazy
-    # check: si mic ha capturado señal real pero el monitor sigue silente,
-    # eso sí es señal de "sink equivocado". La heurística de discrepancia
-    # solo aplica si AMBOS streams están activos.
+    # Stream health-check: at 3 s, only INFO (streams may legitimately be
+    # silent if the call hasn't started). At 60 s, lazy check: if the mic
+    # has captured a real signal but the monitor is still silent, THAT is
+    # a "wrong sink" signal. The discrepancy heuristic only applies if
+    # BOTH streams are active.
     def _audio_health_threads() -> None:
         time.sleep(3.0)
         if not state["running"]:
@@ -876,32 +882,32 @@ def main() -> None:
         if enable_system:
             parts.append(f"monitor peak={int(h['monitor']['peak_rms'])}")
         printer(
-            f"🎚️  Streams conectados a los 3s: {' '.join(parts)} "
-            f"(los niveles cambian; mira la status bar para el valor en vivo)."
+            f"🎚️  Streams connected at 3s: {' '.join(parts)} "
+            f"(levels change; check the status bar for the live value)."
         )
 
         if not (enable_mic and enable_system):
-            return  # Sin discrepancia posible si uno está desactivado.
+            return  # No possible discrepancy if one side is disabled.
 
-        # Lazy warning: esperamos 60 s totales y verificamos discrepancia real.
+        # Lazy warning: wait a total of 60 s and check for real discrepancy.
         warned = False
-        deadline = time.monotonic() + 57.0  # 3 + 57 = 60 desde inicio
+        deadline = time.monotonic() + 57.0  # 3 + 57 = 60 from start
         while time.monotonic() < deadline and state["running"]:
             time.sleep(2.0)
             h = capture.audio_health()
             mic_active = h["mic"]["active_s"]
             mon_active = h["monitor"]["active_s"]
-            # Sólo avisamos si mic muestra señal real (≥ 5 s acumulados) y
-            # monitor sigue casi muerto (< 0.5 s acumulados).
+            # We only warn if the mic shows real signal (≥ 5 s accumulated)
+            # and the monitor is still nearly dead (< 0.5 s accumulated).
             if not warned and mic_active >= 5.0 and mon_active < 0.5:
                 warned = True
                 printer(
-                    f"⚠️  Mic con actividad ({mic_active:.1f}s) pero monitor sigue "
-                    f"silente ({mon_active:.1f}s). Si esperabas oír al otro lado "
-                    f"de la llamada por este PC, probablemente el monitor apunta "
-                    f"al sink equivocado. Usa --list-sources / --monitor-source."
+                    f"⚠️  Mic has activity ({mic_active:.1f}s) but monitor is still "
+                    f"silent ({mon_active:.1f}s). If you expected to hear the other "
+                    f"side of the call through this PC, the monitor is probably "
+                    f"pointed at the wrong sink. Use --list-sources / --monitor-source."
                 )
-                # No retornamos: seguimos vigilando por si arranca después.
+                # Don't return: keep watching in case it starts later.
 
     Thread(target=_audio_health_threads, daemon=True, name="audio-health").start()
 
@@ -914,16 +920,16 @@ def main() -> None:
         capture.stop()
         duration = time.monotonic() - state_stats["started_monotonic"]
 
-        # Modo single: transcribimos los masters ahora.
+        # Single mode: transcribe the masters now.
         if args.mode == "single":
             ts = datetime.datetime.now().strftime("%H:%M:%S")
             for speaker, path in capture.masters.items():
                 if path.exists() and path.stat().st_size > 44:
-                    printer(f"💾 Transcribiendo master ({speaker}): {path.name}")
+                    printer(f"💾 Transcribing master ({speaker}): {path.name}")
                     transcriber.submit(_make_master_chunk(path, speaker, ts))
 
         if not transcriber.queue.empty():
-            printer(f"⏳ Procesando {transcriber.queue.qsize()} fragmento(s) restante(s)...")
+            printer(f"⏳ Processing {transcriber.queue.qsize()} remaining fragment(s)...")
         transcriber.wait_drain()
         transcriber.shutdown()
 
@@ -935,18 +941,18 @@ def main() -> None:
             diarize_backend=cfg.diarize.backend,
         )
 
-        # Hook de diarización: muta `writer.segments` añadiendo speaker_id y
-        # rellena writer.speakers. Hoy NoopDiarizer no hace nada.
+        # Diarization hook: mutates `writer.segments` by adding speaker_id and
+        # populates writer.speakers. Today NoopDiarizer does nothing.
         #
-        # Para backend=whisperx: re-transcribe AMBOS WAVs (mic + others) con
-        # WhisperX y reemplaza completamente writer.segments. El streaming
-        # live fue solo feedback visual durante la grabación; el output final
-        # siempre lo produce WhisperX. Esto unifica el comportamiento con
-        # `--reprocess-whisperx` (genera output equivalente).
+        # For backend=whisperx: re-transcribes BOTH WAVs (mic + others) with
+        # WhisperX and completely replaces writer.segments. The live streaming
+        # was only visual feedback during recording; the final output is
+        # always produced by WhisperX. This unifies behavior with
+        # `--reprocess-whisperx` (produces equivalent output).
         #
-        # Para backend=pyannote: mantiene los segments del pipeline live y
-        # solo reemplaza los `others` con la diarización pyannote (comportamiento
-        # legacy: pyannote no re-transcribe, solo asigna speaker_id).
+        # For backend=pyannote: keeps the segments from the live pipeline and
+        # only replaces the `others` with pyannote diarization (legacy
+        # behavior: pyannote does not re-transcribe, only assigns speaker_id).
         try:
             diarizer = make_diarizer(
                 cfg.diarize.backend,
@@ -960,20 +966,20 @@ def main() -> None:
                 mic_path is not None and mic_path.exists()
             )
             if diarizer.enabled and has_audio:
-                # Liberar VRAM del modelo live ANTES de que el diarizer cargue lo
-                # suyo. Crítico para WhisperX en CUDA: large-v3 live (~3 GB) +
-                # large-v3 WhisperX (~6 GB) + pyannote (~1 GB) no caben en una
-                # 4070 (12 GB) si no descargamos primero.
+                # Free the live model's VRAM BEFORE the diarizer loads its
+                # own. Critical for WhisperX on CUDA: live large-v3 (~3 GB) +
+                # WhisperX large-v3 (~6 GB) + pyannote (~1 GB) does not fit
+                # on a 4070 (12 GB) if we don't unload first.
                 if cfg.diarize.backend in ("whisperx", "pyannote"):
                     freed = transcriber.unload()
                     if freed.get("freed_mb", 0) > 50:
                         printer(
-                            f"🧹 Modelo Whisper live descargado "
-                            f"({freed['freed_mb']:.0f} MB de VRAM liberados)."
+                            f"🧹 Live Whisper model unloaded "
+                            f"({freed['freed_mb']:.0f} MB of VRAM freed)."
                         )
 
                 if cfg.diarize.backend == "whisperx":
-                    # Determinar idioma: mayoría del corpus live, fallback al config.
+                    # Determine language: majority of the live corpus, fallback to config.
                     lang_counts = Counter(s.lang for s in writer.segments if s.lang)
                     if lang_counts:
                         lang, _ = lang_counts.most_common(1)[0]
@@ -982,8 +988,8 @@ def main() -> None:
                     if lang == "auto":
                         lang = "en"
                     printer(
-                        f"🗣️  WhisperX: re-procesando sesión completa "
-                        f"(mic + others) con lang='{lang}'..."
+                        f"🗣️  WhisperX: reprocessing the full session "
+                        f"(mic + others) with lang='{lang}'..."
                     )
                     from .reprocess import run_whisperx_on_session_wavs
 
@@ -996,11 +1002,11 @@ def main() -> None:
                     )
                     if result is not None:
                         new_segments, new_profiles = result
-                        # Reemplazar TODO: el live era solo feedback visual; el
-                        # output final lo produce WhisperX sobre los WAVs.
+                        # Replace EVERYTHING: live was only visual feedback;
+                        # the final output is produced by WhisperX over the WAVs.
                         writer.segments = new_segments
                         writer.set_speakers(new_profiles)
-                        # Escribir speakers.toml template (no pisa si existe).
+                        # Write speakers.toml template (does not overwrite if it exists).
                         from .diarize import write_speakers_template
                         write_speakers_template(
                             session_dir, session_id, new_profiles,
@@ -1008,24 +1014,24 @@ def main() -> None:
                         named = sum(1 for s in new_profiles if s.name)
                         if named:
                             printer(
-                                f"✓ WhisperX completo: {len(new_profiles)} hablante(s), "
-                                f"{named} con nombre desde speakers.toml."
+                                f"✓ WhisperX complete: {len(new_profiles)} speaker(s), "
+                                f"{named} named from speakers.toml."
                             )
                         else:
                             printer(
-                                f"✓ WhisperX completo: {len(new_profiles)} hablante(s) "
-                                f"detectado(s). Template `<session>.speakers.toml` "
-                                f"creado para que asignes nombres."
+                                f"✓ WhisperX complete: {len(new_profiles)} speaker(s) "
+                                f"detected. Template `<session>.speakers.toml` "
+                                f"created so you can assign names."
                             )
                     else:
                         printer(
-                            "⚠️  WhisperX falló sobre ambos WAVs; preservo segmentos "
-                            "del pipeline live como fallback."
+                            "⚠️  WhisperX failed on both WAVs; preserving segments "
+                            "from the live pipeline as fallback."
                         )
                 else:
-                    # Backend pyannote (o cualquier otro legacy): solo diariza
-                    # `others`, mantiene segments del live como source de texto.
-                    printer(f"🗣️  Diarizando con backend '{cfg.diarize.backend}'...")
+                    # Pyannote backend (or any other legacy): only diarizes
+                    # `others`, keeps the live segments as the text source.
+                    printer(f"🗣️  Diarizing with backend '{cfg.diarize.backend}'...")
                     speakers = diarizer.diarize(
                         audio_path=others_path,
                         segments=writer.segments,
@@ -1035,23 +1041,23 @@ def main() -> None:
                     named = sum(1 for s in speakers if s.name)
                     if named:
                         printer(
-                            f"✓ Diarización completa: {len(speakers)} hablante(s) "
-                            f"detectado(s), {named} con nombre desde speakers.toml."
+                            f"✓ Diarization complete: {len(speakers)} speaker(s) "
+                            f"detected, {named} named from speakers.toml."
                         )
                     else:
                         printer(
-                            f"✓ Diarización completa: {len(speakers)} hablante(s) "
-                            f"detectado(s). Template `<session>.speakers.toml` "
-                            f"creado para que asignes nombres."
+                            f"✓ Diarization complete: {len(speakers)} speaker(s) "
+                            f"detected. Template `<session>.speakers.toml` "
+                            f"created so you can assign names."
                         )
         except Exception as e:
-            printer(f"⚠️  Diarización falló (continuando sin ella): {e}")
+            printer(f"⚠️  Diarization failed (continuing without it): {e}")
 
         outputs = writer.finalize()
 
-        # Métricas de calidad (independientes de finalize() para no romper
-        # el flujo si el writer falla; éstas necesitan capture+transcriber
-        # ya detenidos, por eso van acá y no en SessionWriter).
+        # Quality metrics (independent of finalize() so we don't break
+        # the flow if the writer fails; these need capture+transcriber
+        # already stopped, which is why they go here and not in SessionWriter).
         try:
             metrics_path = write_metrics(
                 path=session_dir / f"{session_id}.metrics.json",
@@ -1063,10 +1069,10 @@ def main() -> None:
             )
             outputs["metrics"] = metrics_path
         except Exception as e:
-            printer(f"⚠️  No se pudo escribir metrics.json: {e}")
+            printer(f"⚠️  Could not write metrics.json: {e}")
 
         if outputs:
-            print("📦 Sesión guardada:")
+            print("📦 Session saved:")
             for kind, path in outputs.items():
                 print(f"   • {kind}: {path}")
         # Masters
@@ -1084,13 +1090,13 @@ def _make_master_chunk(path, speaker: str, timestamp: str):
 
 
 def _maybe_notify(md_path) -> None:
-    """Envía una notificación de escritorio si está disponible una herramienta."""
+    """Send a desktop notification if a suitable tool is available."""
     import shutil
     import subprocess
 
     if not md_path:
         return
-    msg = f"Transcripción lista: {md_path}"
+    msg = f"Transcription ready: {md_path}"
     title = "Jarvis"
     if shutil.which("notify-send"):
         try:
@@ -1100,7 +1106,7 @@ def _maybe_notify(md_path) -> None:
             return
         except Exception:
             pass
-    if shutil.which("terminal-notifier"):  # macOS típico
+    if shutil.which("terminal-notifier"):  # typical on macOS
         try:
             subprocess.run(
                 ["terminal-notifier", "-title", title, "-message", msg],

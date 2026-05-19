@@ -1,10 +1,10 @@
-"""Persistencia de la sesión: WAVs (delegado a capture), JSON, TXT, SRT y MD.
+"""Session persistence: WAVs (delegated to capture), JSON, TXT, SRT and MD.
 
-El MD está diseñado para ser consumido por un LLM downstream (Claude) y separar
-metadata del cuerpo de la transcripción.
+The MD is designed to be consumed by a downstream LLM (Claude) and to separate
+metadata from the transcription body.
 
-Layout en disco (desde 2026-05-19): cada sesión vive en su propia carpeta
-dentro de `sessions_dir`:
+On-disk layout (since 2026-05-19): each session lives in its own folder
+inside `sessions_dir`:
 
     sessions_dir/
     └── session_20260519_093222/
@@ -16,11 +16,11 @@ dentro de `sessions_dir`:
         ├── session_20260519_093222.mic.wav
         ├── session_20260519_093222.others.wav
         ├── session_20260519_093222.speakers.toml
-        └── session_20260519_093222.json.bak.<ts>  ← solo si hubo reprocess
+        └── session_20260519_093222.json.bak.<ts>  ← only if a reprocess happened
 
-Legacy: sesiones anteriores quedaron en layout plano (todos los archivos
-directo en `sessions_dir`). `resolve_session_dir()` detecta ambos casos
-para mantener compatibilidad. Para migrar legacy a nested, usar
+Legacy: older sessions remained in a flat layout (all files directly inside
+`sessions_dir`). `resolve_session_dir()` detects both cases to preserve
+backward compatibility. To migrate legacy sessions to nested, use
 `./jarvis_dual --migrate-sessions`.
 """
 
@@ -39,7 +39,7 @@ from .diarize import SPEAKERS_TOML_SUFFIX, SpeakerProfile
 from .transcribe import TranscribedSegment
 
 
-# ---------- Resolución de directorio de sesión (legacy + nested) ----------
+# ---------- Session directory resolution (legacy + nested) ----------
 
 
 def resolve_session_dir(
@@ -48,22 +48,22 @@ def resolve_session_dir(
     *,
     must_exist: bool = True,
 ) -> Path:
-    """Devuelve el directorio donde viven los archivos de una sesión.
+    """Return the directory where a session's files live.
 
-    Detecta layout:
-      - **Nested** (default desde 2026-05-19): `sessions_root/<id>/`.
-      - **Legacy** (plano, sesiones pre-2026-05-19): `sessions_root/` (los
-        archivos viven directo en el root).
+    Detects layout:
+      - **Nested** (default since 2026-05-19): `sessions_root/<id>/`.
+      - **Legacy** (flat, pre-2026-05-19 sessions): `sessions_root/` (files
+        live directly under the root).
 
-    Estrategia:
-      - Si `sessions_root/<id>/<id>.json` existe → nested.
-      - Si `sessions_root/<id>.json` existe Y el nested no → legacy plano.
-      - Si ninguno y `must_exist=False` → nested (defualt para nuevas).
-      - Si ninguno y `must_exist=True` → raise FileNotFoundError.
+    Strategy:
+      - If `sessions_root/<id>/<id>.json` exists → nested.
+      - If `sessions_root/<id>.json` exists AND nested does not → flat legacy.
+      - If neither and `must_exist=False` → nested (default for new sessions).
+      - If neither and `must_exist=True` → raise FileNotFoundError.
 
-    Esto permite a herramientas como `--re-finalize`, `--reprocess-whisperx`
-    y `--label-speakers` funcionar sobre sesiones de ambas eras sin que el
-    usuario tenga que migrar manualmente.
+    This lets tools like `--re-finalize`, `--reprocess-whisperx` and
+    `--label-speakers` work on sessions from both eras without forcing the
+    user to migrate manually.
     """
     nested = sessions_root / session_id
     nested_json = nested / f"{session_id}.json"
@@ -72,14 +72,14 @@ def resolve_session_dir(
     if nested_json.exists():
         return nested
     if legacy_json.exists():
-        return sessions_root  # plano: los archivos viven en el root
+        return sessions_root  # flat: files live in the root
     if not must_exist:
         return nested
     raise FileNotFoundError(
-        f"No encontré la sesión {session_id}. Esperaba alguno de:\n"
-        f"  - {nested_json}  (layout nuevo)\n"
-        f"  - {legacy_json}  (layout legacy)\n"
-        f"¿Sessions_dir correcto y session_id válido?"
+        f"Session {session_id} not found. Expected one of:\n"
+        f"  - {nested_json}  (new layout)\n"
+        f"  - {legacy_json}  (legacy layout)\n"
+        f"Is sessions_dir correct and session_id valid?"
     )
 
 
@@ -89,31 +89,31 @@ def migrate_session_to_nested(
     *,
     dry_run: bool = False,
 ) -> tuple[Path, list[Path]]:
-    """Mueve los archivos de una sesión legacy plana a su carpeta nested.
+    """Move a flat legacy session's files into its nested folder.
 
-    Encuentra todos los archivos que matcheen `<session_id>.*` en
-    `sessions_root` y los mueve a `sessions_root/<session_id>/`.
+    Finds every file matching `<session_id>.*` under `sessions_root` and
+    moves them into `sessions_root/<session_id>/`.
 
     Returns:
-        `(nested_dir, moved_files)`. `moved_files` lista los paths NUEVOS.
-        Si la sesión ya está nested, devuelve `(nested, [])`.
+        `(nested_dir, moved_files)`. `moved_files` lists the NEW paths.
+        If the session is already nested, returns `(nested, [])`.
 
     Raises:
-        FileNotFoundError: si no encuentra archivos para `session_id`.
+        FileNotFoundError: if no files are found for `session_id`.
     """
     nested = sessions_root / session_id
     nested_json = nested / f"{session_id}.json"
     if nested_json.exists():
-        return nested, []  # ya migrada
+        return nested, []  # already migrated
 
-    # Buscar todos los archivos `<session_id>.*` en sessions_root (no recursivo).
+    # Find every `<session_id>.*` file in sessions_root (non-recursive).
     legacy_files = [
         p for p in sessions_root.iterdir()
         if p.is_file() and p.name.startswith(f"{session_id}.")
     ]
     if not legacy_files:
         raise FileNotFoundError(
-            f"No encontré archivos de {session_id} en {sessions_root}."
+            f"No files found for {session_id} in {sessions_root}."
         )
 
     moved: list[Path] = []
@@ -125,29 +125,30 @@ def migrate_session_to_nested(
             moved.append(dst)
             continue
         if dst.exists():
-            # Conflicto: ya hay un archivo con ese nombre en nested. Renombrar
-            # el legacy con sufijo `.legacy` para preservarlo sin pisarlo.
+            # Conflict: a file with that name already exists in nested. Rename
+            # the legacy one with a `.legacy` suffix to preserve it without
+            # overwriting.
             dst = nested / f"{src.name}.legacy"
         shutil.move(str(src), str(dst))
         moved.append(dst)
     return nested, moved
 
 
-# Bin edges para histogramas de calidad. Pensados como umbrales legibles
-# para el usuario, no para análisis estadístico fino.
+# Bin edges for quality histograms. Designed as human-readable thresholds
+# for the user, not for fine-grained statistical analysis.
 _AVG_LOGPROB_BINS: tuple[float, ...] = (-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0)
 _NO_SPEECH_BINS: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 
 
 def _bin_label(low: float, high: float) -> str:
-    """Etiqueta legible para una bin '[low,high)'."""
+    """Human-readable label for a '[low,high)' bin."""
     return f"[{low:.2f},{high:.2f})"
 
 
 def _histogram(values: list[float], edges: tuple[float, ...]) -> dict[str, int]:
-    """Cuenta cuántos valores caen en cada bin definido por `edges`.
+    """Count how many values fall into each bin defined by `edges`.
 
-    Incluye bins '<= edges[0]' y '> edges[-1]' para no perder outliers.
+    Includes '<= edges[0]' and '> edges[-1]' bins so outliers are not lost.
     """
     if not edges:
         return {}
@@ -177,13 +178,13 @@ def write_metrics(
     session_id: str,
     duration_s: float,
 ) -> Path:
-    """Escribe `session_*.metrics.json` con stats consolidadas de la sesión.
+    """Write `session_*.metrics.json` with the session's consolidated stats.
 
-    Schema (ver JARVIS_ROADMAP.md §4.14):
-      - whisper: histogramas de calidad + temperature fallback
-      - vad: silence_ratio y salud del chunker por stream
-      - audio: stats de RMS por stream
-      - hallucinations: total + desglose por patrón blacklist
+    Schema (see JARVIS_ROADMAP.md §4.14):
+      - whisper: quality histograms + temperature fallback
+      - vad: silence_ratio and per-stream chunker health
+      - audio: per-stream RMS stats
+      - hallucinations: total + breakdown by blacklist pattern
     """
     avg_logprobs = [s.avg_logprob for s in segments]
     no_speech_probs = [s.no_speech_prob for s in segments]
@@ -260,7 +261,7 @@ def format_hms(seconds: float) -> str:
 
 
 class SessionWriter:
-    """Acumula segmentos transcritos y produce los archivos finales."""
+    """Accumulates transcribed segments and produces the final output files."""
 
     def __init__(
         self,
@@ -278,11 +279,11 @@ class SessionWriter:
         self.speakers: list[SpeakerProfile] = []
         self._lock = Lock()
         self.daily_log = log_dir / f"jarvis_log_{datetime.date.today()}.txt"
-        # printer: callable(str) que sustituye a print() para no romper la
-        # status bar en vivo. Si es None, usamos print() normal.
+        # printer: callable(str) replacing print() so we don't tear apart the
+        # live status bar. If None, we fall back to the regular print().
         self._print = printer if printer is not None else print
 
-    # ----- API pública -----
+    # ----- Public API -----
 
     def add_segment(self, seg: TranscribedSegment) -> None:
         with self._lock:
@@ -293,13 +294,13 @@ class SessionWriter:
             with open(self.daily_log, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except OSError as e:
-            self._print(f"⚠️  No se pudo escribir log diario: {e}")
+            self._print(f"⚠️  Could not write daily log: {e}")
 
     def set_metadata(self, **kwargs: Any) -> None:
         self.metadata.update(kwargs)
 
     def set_speakers(self, speakers: list[SpeakerProfile]) -> None:
-        """Reemplaza los perfiles de hablantes (post-diarización)."""
+        """Replace the speaker profiles (post-diarization)."""
         self.speakers = list(speakers)
 
     def add_bookmark(self, label: str = "", offset_s: float | None = None) -> None:
@@ -312,7 +313,7 @@ class SessionWriter:
         self.bookmarks.append(bm)
 
     def stats(self) -> dict[str, Any]:
-        """Métricas en vivo para la status bar."""
+        """Live metrics for the status bar."""
         with self._lock:
             n = len(self.segments)
             you = sum(1 for s in self.segments if s.speaker == "you")
@@ -326,7 +327,7 @@ class SessionWriter:
 
         outputs: dict[str, Path] = {}
         if not segs:
-            # Igual escribimos el .json con metadata para tener trazabilidad.
+            # Still write the .json with metadata so we keep traceability.
             json_path = self.session_dir / f"{self.session_id}.json"
             with open(json_path, "w", encoding="utf-8") as f:
                 json.dump(
@@ -344,7 +345,7 @@ class SessionWriter:
 
         base = self.session_dir / self.session_id
 
-        # JSON estructurado (input principal para el LLM downstream).
+        # Structured JSON (primary input for the downstream LLM).
         json_path = base.with_name(base.name + ".json")
         with open(json_path, "w", encoding="utf-8") as f:
             json.dump(
@@ -359,7 +360,7 @@ class SessionWriter:
             )
         outputs["json"] = json_path
 
-        # TXT plano para humanos.
+        # Plain TXT for humans.
         txt_path = base.with_name(base.name + ".txt")
         with open(txt_path, "w", encoding="utf-8") as f:
             for s in segs:
@@ -369,7 +370,7 @@ class SessionWriter:
                 )
         outputs["txt"] = txt_path
 
-        # SRT (subtítulos).
+        # SRT (subtitles).
         srt_path = base.with_name(base.name + ".srt")
         with open(srt_path, "w", encoding="utf-8") as f:
             for i, s in enumerate(segs, 1):
@@ -379,7 +380,7 @@ class SessionWriter:
                 )
         outputs["srt"] = srt_path
 
-        # MD para LLM downstream.
+        # MD for the downstream LLM.
         md_path = base.with_name(base.name + ".md")
         with open(md_path, "w", encoding="utf-8") as f:
             self._write_md(f, segs)
@@ -387,17 +388,17 @@ class SessionWriter:
 
         return outputs
 
-    # ----- Interno -----
+    # ----- Internal -----
 
     @staticmethod
     def _display_key(s: TranscribedSegment) -> str:
-        """Etiqueta de hablante para mostrar: `speaker_id` si existe, si no el rol."""
+        """Speaker display label: `speaker_id` if present, otherwise the role."""
         return s.speaker_id or s.speaker
 
     def _speaker_stats(
         self, segs: list[TranscribedSegment]
     ) -> dict[str, dict[str, Any]]:
-        """Agrega segmentos, palabras y tiempo hablado por (speaker_id o rol)."""
+        """Aggregate segments, words and talk time per (speaker_id or role)."""
         out: dict[str, dict[str, Any]] = {}
         for s in segs:
             key = self._display_key(s)
@@ -411,7 +412,7 @@ class SessionWriter:
 
     @staticmethod
     def _speaker_to_dict(sp: SpeakerProfile) -> dict[str, Any]:
-        """Serializa SpeakerProfile excluyendo el embedding (no va al JSON principal)."""
+        """Serialize SpeakerProfile excluding the embedding (not in the main JSON)."""
         return {
             "id": sp.id,
             "role": sp.role,
@@ -461,10 +462,10 @@ class SessionWriter:
         f.write(f"- Bookmarks: {len(self.bookmarks)}\n")
         if self.speakers:
             named = sum(1 for sp in self.speakers if sp.name)
-            f.write(f"- Speakers identified: {len(self.speakers)} ({named} con nombre)\n")
+            f.write(f"- Speakers identified: {len(self.speakers)} ({named} named)\n")
         f.write("\n")
 
-        # Orden: primero "you", luego el resto por talk_s descendente.
+        # Order: "you" first, then the rest by descending talk_s.
         keys = sorted(
             per_speaker.keys(),
             key=lambda k: (0 if k == "you" else 1, -per_speaker[k]["talk_s"]),
@@ -488,7 +489,7 @@ class SessionWriter:
             for bm in self.bookmarks:
                 offset = bm.get("offset_s")
                 offset_str = f" @ {format_hms(offset)}" if offset is not None else ""
-                f.write(f"- `{bm['ts']}`{offset_str} — {bm.get('label') or '(sin etiqueta)'}\n")
+                f.write(f"- `{bm['ts']}`{offset_str} — {bm.get('label') or '(no label)'}\n")
             f.write("\n")
 
         f.write("## Transcript\n\n")
@@ -504,7 +505,7 @@ class SessionWriter:
         flags = [s for s in segs if s.avg_logprob < -1.0]
         if flags:
             f.write("\n## Quality flags\n\n")
-            f.write("Segmentos con avg_logprob < -1.0 (revisar antes de citar):\n\n")
+            f.write("Segments with avg_logprob < -1.0 (review before citing):\n\n")
             for s in flags:
                 f.write(
                     f"- `[{format_hms(s.start)}]` ({s.speaker}) "
@@ -513,19 +514,19 @@ class SessionWriter:
 
 
 def re_finalize_session(sessions_root: Path, session_id: str) -> dict[str, Path]:
-    """Regenera MD/TXT/SRT de una sesión aplicando `<id>.speakers.toml`.
+    """Regenerate a session's MD/TXT/SRT by applying `<id>.speakers.toml`.
 
-    Pensado para el flujo: el usuario edita el mapping de speakers a mano,
-    corre `jarvis --re-finalize <id>` y los outputs derivados se regeneran
-    con los nombres reales. El JSON conserva los IDs crudos como source of
-    truth (NO se sobrescribe).
+    Designed for the flow where the user edits the speaker mapping by hand,
+    runs `jarvis --re-finalize <id>`, and the derived outputs get regenerated
+    with the real names. The JSON keeps the raw IDs as source of truth (it
+    is NOT overwritten).
 
-    `sessions_root` es el directorio padre (típicamente `cfg.paths.sessions_dir`).
-    El directorio real de la sesión se resuelve dinámicamente para soportar
-    layouts nested + legacy.
+    `sessions_root` is the parent directory (typically `cfg.paths.sessions_dir`).
+    The actual session directory is resolved dynamically to support both
+    nested and legacy layouts.
 
     Raises:
-        FileNotFoundError: si no encuentra el `.json` de la sesión.
+        FileNotFoundError: if the session's `.json` cannot be located.
     """
     session_dir = resolve_session_dir(sessions_root, session_id, must_exist=True)
     json_path = session_dir / f"{session_id}.json"
@@ -578,15 +579,15 @@ def re_finalize_session(sessions_root: Path, session_id: str) -> dict[str, Path]
     writer.speakers = speakers
 
     outputs = writer.finalize()
-    # Tras `finalize()`, el JSON principal se sobrescribió. Restauramos el
-    # original (sin re-aplicar mapping) para mantenerlo como source of truth.
+    # After `finalize()`, the main JSON was overwritten. Restore the original
+    # (without re-applying the mapping) to keep it as source of truth.
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     return outputs
 
 
 def _load_speakers_mapping(path: Path) -> dict[str, str]:
-    """Lee el `<id>.speakers.toml` y devuelve `{SPEAKER_XX: "Nombre"}`."""
+    """Read `<id>.speakers.toml` and return `{SPEAKER_XX: "Name"}`."""
     if not path.exists():
         return {}
     try:

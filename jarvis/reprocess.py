@@ -1,26 +1,26 @@
-"""Reproceso completo con WhisperX: helper compartido entre live y offline.
+"""Full WhisperX reprocess: helper shared between live and offline flows.
 
-Conceptualmente, el flujo "live con `--diarize whisperx`" y el flujo offline
-"`--reprocess-whisperx`" producen el MISMO output final. El streaming live
-es solo feedback visual durante la grabación; al cierre, WhisperX siempre
-re-transcribe ambos WAVs (mic + others) desde cero para tener:
+Conceptually, the "live with `--diarize whisperx`" flow and the offline
+"`--reprocess-whisperx`" flow produce the SAME final output. The live
+streaming is only visual feedback during recording; on shutdown, WhisperX
+always re-transcribes both WAVs (mic + others) from scratch to obtain:
 
-  1) Word-level timestamps en todo (mic y others) vía wav2vec2.
-  2) Diarización integrada sobre `others.wav`.
-  3) Atribución por PALABRA (no por segmento) — evita el "winner takes all"
-     del backend pyannote estándar en overlaps.
+  1) Word-level timestamps everywhere (mic and others) via wav2vec2.
+  2) Integrated diarization on `others.wav`.
+  3) PER-WORD (not per-segment) attribution — avoids the "winner takes all"
+     behavior of the standard pyannote backend on overlaps.
 
-La única diferencia entre los dos flujos:
-  - **Live**: captura audio en tiempo real, muestra streaming feedback en
-    pantalla con el pipeline live (faster-whisper), y al cerrar dispara
-    el re-pass de WhisperX sobre los WAVs maestros.
-  - **Offline (`--reprocess-whisperx`)**: usa WAVs ya guardados (sesión
-    previa), hace backup defensivo del JSON original, y dispara el mismo
-    re-pass.
+The only difference between the two flows:
+  - **Live**: captures audio in real time, shows streaming feedback on
+    screen with the live pipeline (faster-whisper), and on close triggers
+    the WhisperX re-pass over the master WAVs.
+  - **Offline (`--reprocess-whisperx`)**: uses already-stored WAVs (from a
+    previous session), takes a defensive backup of the original JSON, and
+    triggers the same re-pass.
 
-Esta unificación garantiza que `--diarize whisperx` y
-`--reprocess-whisperx` produzcan outputs equivalentes sobre el mismo
-audio (módulo backups y métricas de capture/VAD que solo existen en live).
+This unification guarantees that `--diarize whisperx` and
+`--reprocess-whisperx` produce equivalent outputs on the same audio (modulo
+backups and capture/VAD metrics, which only exist in live).
 """
 
 from __future__ import annotations
@@ -39,12 +39,12 @@ from .transcribe import TranscribedSegment
 
 
 def _resolve_effective_whisperx_runtime(cfg: Config) -> tuple[str, str, str]:
-    """Devuelve (model, device, compute_type) que realmente usa WhisperX.
+    """Return (model, device, compute_type) that WhisperX will actually use.
 
-    Resuelve los valores `auto` a sus equivalentes concretos para que el
-    metadata del output refleje la realidad (no "auto/auto"). Replica la
-    misma lógica de resolución que `WhisperXDiarizer._run_subprocess`,
-    para mantener consistencia entre lo que se ejecuta y lo que se reporta.
+    Resolves `auto` values to their concrete equivalents so the output
+    metadata reflects reality (not "auto/auto"). Replicates the same
+    resolution logic as `WhisperXDiarizer._run_subprocess` to keep
+    consistency between what runs and what is reported.
     """
     model = cfg.diarize.whisperx.model
     if model in ("auto", ""):
@@ -52,13 +52,13 @@ def _resolve_effective_whisperx_runtime(cfg: Config) -> tuple[str, str, str]:
 
     device = cfg.diarize.whisperx.device
     if device == "auto":
-        # resolve_device() devuelve (device, compute_type) del config whisper;
-        # solo nos interesa el device aquí, el compute_type lo decidimos
-        # nosotros en función del device final (whisperx prefiere float16
-        # en cuda, int8 en cpu).
+        # resolve_device() returns (device, compute_type) from the whisper
+        # config; we only care about the device here. We decide compute_type
+        # ourselves based on the final device (whisperx prefers float16
+        # on cuda, int8 on cpu).
         device, _ = resolve_device(cfg.whisper)
     if device not in ("cpu", "cuda"):
-        # WhisperX (faster-whisper) NO soporta mps; degrada a cpu.
+        # WhisperX (faster-whisper) does NOT support mps; degrade to cpu.
         device = "cpu"
 
     compute_type = cfg.diarize.whisperx.compute_type
@@ -75,34 +75,35 @@ def run_whisperx_on_session_wavs(
     lang: str,
     printer: Callable[[str], None] = print,
 ) -> tuple[list[TranscribedSegment], list[SpeakerProfile]] | None:
-    """Re-transcribe los WAVs de una sesión con WhisperX y mergea por timestamp.
+    """Re-transcribe a session's WAVs with WhisperX and merge by timestamp.
 
-    Helper compartido entre el flujo live (`jarvis/cli.py` cuando
-    `backend=whisperx`) y el reproceso offline (`reprocess_session_with_whisperx`).
+    Helper shared between the live flow (`jarvis/cli.py` when
+    `backend=whisperx`) and the offline reprocess
+    (`reprocess_session_with_whisperx`).
 
     Args:
-        diarizer: instancia ya configurada de WhisperXDiarizer (con sus
-            cfg de modelo/device/hints de speakers).
-        mic_wav: WAV del usuario (rol "you"). Si None o vacío, se skipea
-            (caso `--no-mic`).
-        others_wav: WAV de los demás (rol "others"). Si None o vacío, se
-            skipea (caso `--no-system`).
-        lang: idioma forzado para WhisperX (en/es/...). Requerido porque
-            el flujo batched de WhisperX no soporta auto-detect estable.
-        printer: callback para logs visibles al usuario.
+        diarizer: already-configured WhisperXDiarizer instance (with its
+            model/device/speaker-hint config).
+        mic_wav: user WAV (role "you"). If None or empty it is skipped
+            (the `--no-mic` case).
+        others_wav: WAV for the others (role "others"). If None or empty
+            it is skipped (the `--no-system` case).
+        lang: forced language for WhisperX (en/es/...). Required because
+            the WhisperX batched flow does not support stable auto-detect.
+        printer: callback for user-visible logs.
 
     Returns:
-        `(segments, profiles)` con todos los segmentos mergeados por start
-        time, o None si NO se pudo procesar ningún WAV (fallback responsable
-        del caller: en live, preservar segmentos del pipeline live; en
-        offline, abortar).
+        `(segments, profiles)` with all segments merged by start time, or
+        None if NO WAV could be processed (caller is responsible for the
+        fallback: in live, preserve the live pipeline's segments; in
+        offline, abort).
     """
     have_mic = mic_wav is not None and mic_wav.exists() and mic_wav.stat().st_size > 44
     have_others = (
         others_wav is not None and others_wav.exists() and others_wav.stat().st_size > 44
     )
     if not have_mic and not have_others:
-        printer("⚠️  WhisperX reproceso: no hay WAVs procesables (mic ni others).")
+        printer("⚠️  WhisperX reprocess: no processable WAVs (neither mic nor others).")
         return None
 
     all_segments: list[TranscribedSegment] = []
@@ -110,7 +111,7 @@ def run_whisperx_on_session_wavs(
     any_success = False
 
     if have_mic:
-        printer(f"📥 WhisperX procesando {mic_wav.name} (you, num_speakers=1)...")
+        printer(f"📥 WhisperX processing {mic_wav.name} (you, num_speakers=1)...")
         result = diarizer.run_on_wav(
             audio_path=mic_wav,
             speaker_role="you",
@@ -118,35 +119,35 @@ def run_whisperx_on_session_wavs(
             num_speakers_override=1,
         )
         if result is None:
-            printer("⚠️  WhisperX: mic falló; sigo con others.")
+            printer("⚠️  WhisperX: mic failed; continuing with others.")
         else:
             mic_segments, _ = result
-            # SPEAKER_00 del mic no aporta nada: el rol "you" ya identifica al
-            # usuario. Lo limpiamos para que MD/TXT/SRT muestre `you` y no
-            # `SPEAKER_00`.
+            # SPEAKER_00 from the mic adds nothing: the role "you" already
+            # identifies the user. We clear it so MD/TXT/SRT shows `you` and
+            # not `SPEAKER_00`.
             for s in mic_segments:
                 s.speaker_id = None
             all_segments.extend(mic_segments)
             any_success = True
-            printer(f"   ✓ Mic: {len(mic_segments)} segmentos.")
+            printer(f"   ✓ Mic: {len(mic_segments)} segments.")
 
     if have_others:
-        printer(f"📥 WhisperX procesando {others_wav.name} (others, diarización completa)...")
+        printer(f"📥 WhisperX processing {others_wav.name} (others, full diarization)...")
         result = diarizer.run_on_wav(
             audio_path=others_wav,
             speaker_role="others",
             lang=lang,
-            num_speakers_override=None,  # respeta hints min/max del config
+            num_speakers_override=None,  # respect min/max hints from the config
         )
         if result is None:
-            printer("⚠️  WhisperX: others falló.")
+            printer("⚠️  WhisperX: others failed.")
         else:
             others_segments, others_profiles = result
             all_segments.extend(others_segments)
             any_success = True
             printer(
-                f"   ✓ Others: {len(others_segments)} segmentos, "
-                f"{len(others_profiles)} hablante(s) detectado(s)."
+                f"   ✓ Others: {len(others_segments)} segments, "
+                f"{len(others_profiles)} speaker(s) detected."
             )
 
     if not any_success:
@@ -162,31 +163,33 @@ def reprocess_session_with_whisperx(
     lang_override: str | None = None,
     printer: Callable[[str], None] = print,
 ) -> dict[str, Path]:
-    """Re-transcribe `mic.wav` + `others.wav` y regenera todos los outputs.
+    """Re-transcribe `mic.wav` + `others.wav` and regenerate every output.
 
-    Para detalles del comportamiento, ver el docstring del módulo.
+    For behavior details, see the module docstring.
 
     Args:
-        cfg: Config aplicado (sessions_dir, diarize.whisperx, etc.).
-        session_id: ID de la sesión (ej. `session_20260519_093222`).
-        lang_override: idioma forzado para WhisperX. Si es None, intenta
-            inferir del `.json` original (metadata.language), y cae a `en`.
-        printer: función para output al usuario (default: print).
+        cfg: applied Config (sessions_dir, diarize.whisperx, etc.).
+        session_id: session ID (e.g. `session_20260519_093222`).
+        lang_override: forced language for WhisperX. If None, tries to
+            infer from the original `.json` (metadata.language), and falls
+            back to `en`.
+        printer: function for user-visible output (default: print).
 
     Returns:
-        Dict con las rutas de los outputs regenerados (mismas keys que
-        `SessionWriter.finalize()`: json/txt/srt/md, opcionalmente metrics
-        y speakers_toml).
+        Dict with the regenerated output paths (same keys as
+        `SessionWriter.finalize()`: json/txt/srt/md, optionally metrics
+        and speakers_toml).
 
     Raises:
-        FileNotFoundError: si no hay ningún WAV de la sesión (mic ni others).
+        FileNotFoundError: if there are no WAVs for the session (neither
+            mic nor others).
     """
-    # Resolver el directorio de la sesión (soporta layout nested y legacy plano).
+    # Resolve the session directory (supports nested and flat legacy layouts).
     sessions_root = cfg.paths.sessions_dir
     try:
         session_dir = resolve_session_dir(sessions_root, session_id, must_exist=False)
     except FileNotFoundError:
-        session_dir = sessions_root / session_id  # fallback: asumimos nested
+        session_dir = sessions_root / session_id  # fallback: assume nested
     mic_wav = session_dir / f"{session_id}.mic.wav"
     others_wav = session_dir / f"{session_id}.others.wav"
     json_path = session_dir / f"{session_id}.json"
@@ -195,14 +198,15 @@ def reprocess_session_with_whisperx(
     have_others = others_wav.exists() and others_wav.stat().st_size > 44
     if not have_mic and not have_others:
         raise FileNotFoundError(
-            f"No hay WAVs para la sesión {session_id} en {session_dir}. "
-            f"Esperaba `{mic_wav.name}` y/o `{others_wav.name}`."
+            f"No WAVs for session {session_id} in {session_dir}. "
+            f"Expected `{mic_wav.name}` and/or `{others_wav.name}`."
         )
 
-    # Cargar metadata original (si existe) para preservar contexto.
-    # Y hacer backup defensivo del JSON: es la source of truth de los segments
-    # live, y el `writer.finalize()` va a sobrescribirlo con los nuevos. El
-    # backup permite revertir o auditar el delta sin volver a correr WhisperX.
+    # Load original metadata (if present) to preserve context.
+    # Also take a defensive backup of the JSON: it is the source of truth
+    # for the live segments and `writer.finalize()` will overwrite it with
+    # the new ones. The backup lets us revert or audit the delta without
+    # having to re-run WhisperX.
     original_metadata: dict = {}
     original_bookmarks: list = []
     if json_path.exists():
@@ -215,13 +219,13 @@ def reprocess_session_with_whisperx(
             backup_path = json_path.with_suffix(f".json.bak.{backup_ts}")
             try:
                 backup_path.write_bytes(json_path.read_bytes())
-                printer(f"💾 Backup del JSON original: {backup_path.name}")
+                printer(f"💾 Backup of the original JSON: {backup_path.name}")
             except OSError as e:
-                printer(f"⚠️  No se pudo hacer backup de {json_path.name}: {e}")
+                printer(f"⚠️  Could not back up {json_path.name}: {e}")
         except (OSError, json.JSONDecodeError) as e:
-            printer(f"⚠️  No se pudo leer {json_path.name}: {e}. Sigo sin metadata previa.")
+            printer(f"⚠️  Could not read {json_path.name}: {e}. Continuing without previous metadata.")
 
-    # Resolver idioma: CLI override > metadata previa > 'en'.
+    # Resolve language: CLI override > previous metadata > 'en'.
     lang = (
         lang_override
         or original_metadata.get("language")
@@ -229,16 +233,16 @@ def reprocess_session_with_whisperx(
         or "en"
     )
     if lang == "auto":
-        # WhisperX necesita un idioma concreto (no soporta detección automática
-        # en el pipeline batched). Caemos a 'en' como conservador global, salvo
-        # que el usuario lo override.
-        printer("⚠️  Idioma 'auto' no soportado por el runner de WhisperX; usando 'en'.")
+        # WhisperX requires a concrete language (it doesn't support
+        # auto-detection in the batched pipeline). We fall back to 'en' as a
+        # global conservative default, unless the user overrides it.
+        printer("⚠️  Language 'auto' not supported by the WhisperX runner; using 'en'.")
         lang = "en"
 
-    printer(f"🔁 Reproceso WhisperX de {session_id}")
+    printer(f"🔁 WhisperX reprocess of {session_id}")
     printer(f"   • session_dir: {session_dir}")
-    printer(f"   • mic.wav:    {'sí' if have_mic else 'no'}")
-    printer(f"   • others.wav: {'sí' if have_others else 'no'}")
+    printer(f"   • mic.wav:    {'yes' if have_mic else 'no'}")
+    printer(f"   • others.wav: {'yes' if have_others else 'no'}")
     printer(f"   • lang:       {lang}")
 
     diarizer = WhisperXDiarizer(
@@ -255,11 +259,11 @@ def reprocess_session_with_whisperx(
         printer=printer,
     )
     if result is None:
-        printer("❌ Ningún WAV produjo segmentos; aborto sin regenerar outputs.")
+        printer("❌ No WAV produced segments; aborting without regenerating outputs.")
         return {}
     all_segments, others_profiles = result
 
-    # ----- Construir writer y regenerar -----
+    # ----- Build writer and regenerate -----
     writer = SessionWriter(
         session_dir=session_dir,
         session_id=session_id,
@@ -269,10 +273,11 @@ def reprocess_session_with_whisperx(
     writer.bookmarks = original_bookmarks
     writer.speakers = others_profiles
 
-    # Preservamos la metadata original y marcamos el reproceso para trazabilidad.
-    # OJO: los campos model/device/compute_type SÍ se sobrescriben (no
-    # `setdefault`) porque queremos reflejar el motor que realmente
-    # produjo el output regenerado, no el del live original.
+    # Preserve the original metadata and mark the reprocess for traceability.
+    # NOTE: the model/device/compute_type fields ARE overwritten (not
+    # `setdefault`'d) because we want to reflect the engine that actually
+    # produced the regenerated output, not the one from the original live
+    # run.
     duration_s = max((s.end for s in all_segments), default=0.0)
     effective_model, effective_device, effective_compute = _resolve_effective_whisperx_runtime(cfg)
     writer.metadata = {
@@ -288,11 +293,11 @@ def reprocess_session_with_whisperx(
     }
 
     outputs = writer.finalize()
-    printer(f"📦 Sesión {session_id} regenerada:")
+    printer(f"📦 Session {session_id} regenerated:")
     for kind, path in outputs.items():
         printer(f"   • {kind}: {path}")
 
-    # ----- Speakers.toml: escribir solo si no existe (no pisar nombres ya editados) -----
+    # ----- Speakers.toml: write only if missing (don't overwrite edited names) -----
     speakers_toml_path = write_speakers_template(
         session_dir, session_id, others_profiles, overwrite=False
     )
@@ -300,25 +305,25 @@ def reprocess_session_with_whisperx(
         outputs["speakers_toml"] = speakers_toml_path
         printer(f"   • speakers_toml: {speakers_toml_path}")
         printer(
-            f"     ✏️  Editá los nombres y corré:\n"
+            f"     ✏️  Edit the names and run:\n"
             f"        ./jarvis_dual --re-finalize {session_id}\n"
-            f"     para aplicar el mapping a los outputs derivados."
+            f"     to apply the mapping to the derived outputs."
         )
     elif others_profiles:
         printer(
-            f"   ℹ️  `{session_id}.speakers.toml` ya existe; no se sobrescribió. "
-            f"Si querés regenerarlo, borralo y corré el reproceso de nuevo."
+            f"   ℹ️  `{session_id}.speakers.toml` already exists; not overwritten. "
+            f"If you want to regenerate it, delete it and run the reprocess again."
         )
 
-    # ----- Métricas reducidas (sin capture/transcriber live) -----
-    # No tenemos VAD ni RMS metrics del live; escribimos un metrics.json mínimo
-    # con histogramas de WhisperX y conteo por speaker para que el LLM
-    # downstream tenga la sección.
+    # ----- Reduced metrics (without live capture/transcriber) -----
+    # We don't have VAD or RMS metrics from the live run; we write a minimal
+    # metrics.json with WhisperX histograms and per-speaker counts so the
+    # downstream LLM still has the section.
     try:
         metrics_path = write_metrics(
             path=session_dir / f"{session_id}.metrics.json",
             segments=all_segments,
-            capture_metrics={},  # no tenemos métricas de capture en reproceso
+            capture_metrics={},  # no capture metrics during reprocess
             transcriber_metrics={},
             session_id=session_id,
             duration_s=duration_s,
@@ -326,6 +331,6 @@ def reprocess_session_with_whisperx(
         outputs["metrics"] = metrics_path
         printer(f"   • metrics: {metrics_path}")
     except Exception as e:
-        printer(f"⚠️  No se pudo escribir metrics.json: {e}", file=sys.stderr)
+        printer(f"⚠️  Could not write metrics.json: {e}", file=sys.stderr)
 
     return outputs

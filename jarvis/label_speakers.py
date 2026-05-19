@@ -1,26 +1,27 @@
-"""Etiqueta interactiva de speakers vía CLI con `rich` + `ffplay`.
+"""Interactive speaker labeling via CLI with `rich` + `ffplay`.
 
-Flujo de uso:
+Usage flow:
     ./jarvis_dual --label-speakers session_20260519_093222
 
-    1. Lista los SPEAKER_XX detectados con stats (segs, talk time, sample text).
-    2. Seleccionás uno → ves top-10 fragmentos por duración (los más largos
-       suelen ser monólogos limpios, los mejores para identificar voz).
-    3. Reproducís cada fragmento (slice del WAV vía ffplay, sin temp files).
-    4. Cuando lo identificás, `name Juan` lo guarda al `<session>.speakers.toml`
-       y volvés a la lista.
-    5. Al salir, ofrece correr `--re-finalize` automáticamente para regenerar
-       MD/TXT/SRT con los nombres reales.
+    1. Lists the detected SPEAKER_XX with stats (segs, talk time, sample text).
+    2. You select one → see the top-10 fragments by duration (the longest
+       ones are usually clean monologues, the best for identifying a voice).
+    3. You play each fragment (a WAV slice via ffplay, no temp files).
+    4. Once you identify it, `name Juan` saves it to `<session>.speakers.toml`
+       and you return to the list.
+    5. On exit, offers to run `--re-finalize` automatically to regenerate
+       MD/TXT/SRT with the real names.
 
-Diseño:
-    - Source of truth: `<session>.json` (segments crudos con SPEAKER_XX).
-    - Output: `<session>.speakers.toml` (mapping editado incrementalmente; se
-      guarda en cada `name`, no solo al salir, así nunca perdés trabajo).
-    - WAV usado: `others.wav` para SPEAKER_XX (rol others); `mic.wav` si
-      alguna vez se etiqueta el rol you (no aparece en el listado hoy: el
-      mic ya tiene speaker "you" implícito sin SPEAKER_XX).
-    - No requiere deps nuevas: `rich` ya viene con .venv, `ffplay` viene con
-      ffmpeg que es dep transitiva del proyecto (capture usa pulse + ffmpeg).
+Design:
+    - Source of truth: `<session>.json` (raw segments with SPEAKER_XX).
+    - Output: `<session>.speakers.toml` (mapping edited incrementally; saved
+      on every `name`, not only on exit, so you never lose work).
+    - WAV used: `others.wav` for SPEAKER_XX (others role); `mic.wav` if the
+      `you` role is ever labeled (it does not appear in the listing today:
+      the mic already has an implicit "you" speaker without SPEAKER_XX).
+    - No new deps required: `rich` already ships with .venv, `ffplay` comes
+      with ffmpeg which is a transitive project dep (capture uses pulse +
+      ffmpeg).
 """
 
 from __future__ import annotations
@@ -38,15 +39,15 @@ from rich.prompt import Prompt
 from rich.table import Table
 
 
-# Caracteres invisibles que algunos terminales (Ghostty, WSL, copy-paste
-# desde Windows) inyectan al hacer Enter o pegar texto. Los limpiamos antes
-# de matchear comandos para no frustrar al usuario con "comando no reconocido"
-# cuando en realidad tipeó algo válido.
+# Invisible characters that some terminals (Ghostty, WSL, copy-paste from
+# Windows) inject when pressing Enter or pasting text. We strip them before
+# matching commands so the user doesn't get frustrated with "unrecognized
+# command" when they actually typed something valid.
 _CONTROL_CHARS_RX = "".join(chr(c) for c in range(32) if c not in (9,)) + chr(127)
 
 
 def _sanitize(s: str) -> str:
-    """Limpia control chars (incluido \\r de CRLF) y normaliza whitespace."""
+    """Strip control chars (including CRLF's \\r) and normalize whitespace."""
     if not s:
         return ""
     for ch in _CONTROL_CHARS_RX:
@@ -55,39 +56,39 @@ def _sanitize(s: str) -> str:
 
 
 def _ensure_cooked_tty() -> "tuple[int, list] | None":
-    """Pone el TTY en modo `cooked` (ICRNL + ICANON + ECHO).
+    """Put the TTY in `cooked` mode (ICRNL + ICANON + ECHO).
 
-    Problema observado en Ghostty/Wayland+Hyprland: alguno de los imports
-    pesados del CLI (probablemente sounddevice/portaudio al inicializar el
-    backend de audio, o torch/cudnn al cargar simbolos CUDA) modifica
-    iflag/lflag del stdin y deja `\\r` sin traducirse a `\\n`. Como síntoma,
-    Enter aparece como `^M` y los inputs llegan con `\\r` colgando.
+    Problem observed on Ghostty/Wayland+Hyprland: one of the CLI's heavy
+    imports (probably sounddevice/portaudio initializing the audio backend,
+    or torch/cudnn loading CUDA symbols) modifies stdin's iflag/lflag and
+    leaves `\\r` untranslated to `\\n`. Symptom: Enter shows up as `^M` and
+    inputs arrive with `\\r` hanging on the end.
 
-    Forzamos el modo canonical aquí (al inicio del TUI) y guardamos el
-    estado original para restaurarlo al salir. Usamos termios (stdlib)
-    en vez de `stty sane` para preservar settings custom del usuario.
+    We force canonical mode here (at the start of the TUI) and save the
+    original state to restore it on exit. We use termios (stdlib) instead
+    of `stty sane` to preserve the user's custom settings.
 
     Returns:
-        `(fd, old_attrs)` para pasar a `_restore_tty()`, o `None` si stdin
-        no es un TTY (caso típico: pipe, CI, redirect).
+        `(fd, old_attrs)` to pass to `_restore_tty()`, or `None` if stdin
+        is not a TTY (typical case: pipe, CI, redirect).
     """
     if not sys.stdin.isatty():
         return None
     try:
         import termios
     except ImportError:
-        # Windows nativo (no Cygwin/WSL) no tiene termios. El bug del CRLF
-        # no aplica ahí tampoco, así que no-op.
+        # Native Windows (not Cygwin/WSL) doesn't have termios. The CRLF
+        # bug doesn't apply there either, so no-op.
         return None
     try:
         fd = sys.stdin.fileno()
         old = termios.tcgetattr(fd)
-        # Copiamos para no mutar el original que vamos a restaurar.
+        # Copy it so we don't mutate the original we plan to restore.
         new = termios.tcgetattr(fd)
-        # iflag: habilitar ICRNL (\\r → \\n al leer del TTY).
+        # iflag: enable ICRNL (\\r → \\n when reading from the TTY).
         new[0] |= termios.ICRNL
-        # lflag: habilitar ICANON (line buffering) + ECHO (que el char tipeado
-        # se vea) + ECHOE (backspace borra char) + ECHOK (kill borra línea).
+        # lflag: enable ICANON (line buffering) + ECHO (typed chars visible)
+        # + ECHOE (backspace erases char) + ECHOK (kill erases line).
         new[3] |= (
             termios.ICANON
             | termios.ECHO
@@ -98,14 +99,14 @@ def _ensure_cooked_tty() -> "tuple[int, list] | None":
         termios.tcsetattr(fd, termios.TCSANOW, new)
         return fd, old
     except Exception:
-        # Cualquier error (TTY no soportado, permisos, etc.) lo ignoramos.
-        # En el peor caso el usuario sigue viendo el ^M pero el flujo funciona
-        # igual gracias al _sanitize().
+        # Any error (unsupported TTY, permissions, etc.) is ignored. In the
+        # worst case the user still sees the ^M but the flow works anyway
+        # thanks to _sanitize().
         return None
 
 
 def _restore_tty(state: "tuple[int, list] | None") -> None:
-    """Restaura los atributos originales del TTY guardados por `_ensure_cooked_tty`."""
+    """Restore the original TTY attributes saved by `_ensure_cooked_tty`."""
     if state is None:
         return
     try:
@@ -119,7 +120,7 @@ def _restore_tty(state: "tuple[int, list] | None") -> None:
 
 @dataclass
 class SpeakerInfo:
-    """Vista agregada de un speaker dentro de una sesión."""
+    """Aggregated view of a speaker within a session."""
 
     id: str                              # "SPEAKER_02", "SPEAKER_UNKNOWN", "you"
     role: str                            # "you" | "others"
@@ -127,20 +128,20 @@ class SpeakerInfo:
     talk_time_s: float = 0.0
     word_count: int = 0
     segments: list[dict] = field(default_factory=list)
-    current_name: str = ""               # mapping existente en speakers.toml
+    current_name: str = ""               # existing mapping in speakers.toml
 
 
-# ---------- Lectura del estado de la sesión ----------
+# ---------- Session state loading ----------
 
 
 def load_session(
     sessions_root: Path, session_id: str
 ) -> tuple[dict, Path, Path, Path | None, Path | None]:
-    """Carga JSON + paths a mic/others.wav (cualquiera puede ser None).
+    """Load JSON + paths to mic/others.wav (either may be None).
 
-    `sessions_root` es el directorio padre (típicamente `cfg.paths.sessions_dir`).
-    El directorio real de la sesión se resuelve dinámicamente para soportar
-    layouts nested (default) + legacy plano.
+    `sessions_root` is the parent directory (typically `cfg.paths.sessions_dir`).
+    The actual session directory is resolved dynamically to support both
+    nested layouts (the default) and the legacy flat one.
 
     Returns:
         `(data, json_path, session_dir, mic_wav, others_wav)`.
@@ -166,17 +167,17 @@ def load_session(
 def aggregate_speakers(
     data: dict, mapping: dict[str, str]
 ) -> list[SpeakerInfo]:
-    """Agrupa segments por `speaker_id`. Devuelve ordenados por talk time desc.
+    """Group segments by `speaker_id`. Returns them sorted by talk time desc.
 
-    Skipea el rol `you` (mic): no se etiqueta porque ya sabemos quién sos.
-    Si alguna vez querés agregarle un alias, se puede extender; hoy lo
-    omitimos del listado para simplificar la UX.
+    Skips the `you` role (mic): it isn't labeled because we already know
+    who you are. If you ever want to add an alias for it the function can
+    be extended; for now we omit it from the listing to simplify the UX.
     """
     by_id: dict[str, SpeakerInfo] = {}
     for seg in data.get("segments", []):
         role = seg.get("speaker", "others")
         if role == "you":
-            continue  # no se etiqueta el mic
+            continue  # the mic is not labeled
         sid = seg.get("speaker_id") or "SPEAKER_UNKNOWN"
         if sid not in by_id:
             by_id[sid] = SpeakerInfo(
@@ -193,18 +194,18 @@ def aggregate_speakers(
 
 
 def select_top_fragments(segments: list[dict], n: int = 10) -> list[dict]:
-    """Top N fragmentos por duración (más largos = mejores para identificar)."""
+    """Top N fragments by duration (longer = better for identification)."""
     return sorted(
         segments,
         key=lambda s: -(float(s.get("end", 0)) - float(s.get("start", 0))),
     )[:n]
 
 
-# ---------- speakers.toml: read/write incremental ----------
+# ---------- speakers.toml: incremental read/write ----------
 
 
 def read_speakers_toml(path: Path) -> dict[str, str]:
-    """Lee el mapping actual del toml (vacío si no existe / inválido)."""
+    """Read the current mapping from the toml (empty if missing / invalid)."""
     if not path.exists():
         return {}
     try:
@@ -232,20 +233,20 @@ def write_speakers_toml(
     speakers: list[SpeakerInfo],
     session_id: str,
 ) -> None:
-    """Reescribe el toml con el mapping actualizado, ordenado por talk time."""
+    """Rewrite the toml with the updated mapping, sorted by talk time."""
     lines = [
-        "# Mapping de SPEAKER_XX → nombre real para esta sesión.",
-        "# Editado interactivamente con `--label-speakers`.",
-        "# Regenerá los outputs derivados con:",
+        "# Mapping of SPEAKER_XX → real name for this session.",
+        "# Edited interactively with `--label-speakers`.",
+        "# Regenerate the derived outputs with:",
         f"#     jarvis --re-finalize {session_id}",
-        "# El JSON conserva los IDs crudos como source of truth.",
+        "# The JSON keeps the raw IDs as the source of truth.",
         "",
         "[speakers]",
     ]
     for sp in sorted(speakers, key=lambda s: -s.talk_time_s):
         name = mapping.get(sp.id, "")
-        comment = f"  # {sp.n_segments} segmentos, {sp.talk_time_s / 60:.1f} min hablados"
-        # TOML escape: comillas dobles dentro del valor las escapamos.
+        comment = f"  # {sp.n_segments} segments, {sp.talk_time_s / 60:.1f} min spoken"
+        # TOML escape: double quotes inside the value are escaped.
         name_escaped = name.replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'{sp.id} = "{name_escaped}"{comment}')
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -255,21 +256,21 @@ def write_speakers_toml(
 
 
 def play_segment(wav: Path, start: float, end: float, console: Console) -> None:
-    """Reproduce el slice [start, end] del WAV.
+    """Play the [start, end] slice of the WAV.
 
-    Controles:
-        - Enter (cualquier tecla + Enter): cortar el playback y volver al prompt.
-        - Ctrl+C: idem (mata el ffplay child).
-        - Sin input: termina solo cuando el audio acaba.
+    Controls:
+        - Enter (any key + Enter): cut playback and return to the prompt.
+        - Ctrl+C: same (kills the ffplay child).
+        - No input: terminates on its own when the audio finishes.
 
-    Implementación:
-        Lanza ffplay con `Popen` (no bloqueante) y poll-ea stdin con
-        `select` cada 200 ms. Esto permite:
-        - Interrumpir antes de tiempo sin matar la app (key UX para
-          etiquetar speakers donde ya identificás la voz en 2-3 s y
-          querés saltar al siguiente).
-        - No dejar threads fantasma bloqueados en stdin si el audio
-          termina solo (problema típico del workaround con threading).
+    Implementation:
+        Launches ffplay with `Popen` (non-blocking) and polls stdin with
+        `select` every 200 ms. This allows:
+        - Interrupting early without killing the app (key UX for labeling
+          speakers where you can already identify the voice in 2-3 s and
+          want to skip to the next one).
+        - Not leaving phantom threads blocked on stdin if the audio
+          finishes on its own (typical issue with the threading workaround).
     """
     import select
 
@@ -284,31 +285,31 @@ def play_segment(wav: Path, start: float, end: float, console: Console) -> None:
         str(wav),
     ]
     console.print(
-        f"[dim]  ▶  Reproduciendo ({dur:.1f}s)... "
-        "[bold]Enter[/] para cortar[/]"
+        f"[dim]  ▶  Playing ({dur:.1f}s)... "
+        "[bold]Enter[/] to cut[/]"
     )
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         console.print(
-            "[red]❌ ffplay no encontrado. Instalalo con tu package manager "
-            "(viene en el paquete `ffmpeg`).[/]"
+            "[red]❌ ffplay not found. Install it with your package manager "
+            "(it ships in the `ffmpeg` package).[/]"
         )
         return
 
     try:
-        # Poll stdin + proc.poll() hasta que: a) audio termina, o b) usuario
-        # presiona Enter (o cualquier tecla seguida de Enter).
+        # Poll stdin + proc.poll() until: a) audio finishes, or b) user
+        # presses Enter (or any key followed by Enter).
         while proc.poll() is None:
             try:
                 readable, _, _ = select.select([sys.stdin], [], [], 0.2)
             except (OSError, ValueError):
-                # stdin no es select-able (caso raro: redirected, etc.).
-                # Caemos a wait bloqueante.
+                # stdin is not select-able (rare case: redirected, etc.).
+                # Fall back to a blocking wait.
                 proc.wait()
                 break
             if readable:
-                # Consumimos la línea para no dejarla en buffer del próximo prompt.
+                # Consume the line so it doesn't sit in the buffer for the next prompt.
                 try:
                     sys.stdin.readline()
                 except (OSError, EOFError):
@@ -318,7 +319,7 @@ def play_segment(wav: Path, start: float, end: float, console: Console) -> None:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                console.print("[dim]  (cortado)[/]")
+                console.print("[dim]  (cut)[/]")
                 break
     except KeyboardInterrupt:
         proc.terminate()
@@ -326,18 +327,18 @@ def play_segment(wav: Path, start: float, end: float, console: Console) -> None:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
             proc.kill()
-        console.print("[dim]  (cortado con Ctrl+C)[/]")
+        console.print("[dim]  (cut with Ctrl+C)[/]")
     finally:
-        # Re-asegurar modo cooked: ffplay puede haber tocado el TTY al
-        # capturar teclas (q para quit, etc.).
+        # Re-assert cooked mode: ffplay may have touched the TTY while
+        # capturing keys (q to quit, etc.).
         _ensure_cooked_tty()
 
 
-# ---------- Loop interactivo ----------
+# ---------- Interactive loop ----------
 
 
 def _fmt_time(s: float) -> str:
-    """Formato HH:MM:SS o MM:SS."""
+    """HH:MM:SS or MM:SS format."""
     s = int(s)
     h = s // 3600
     m = (s % 3600) // 60
@@ -348,7 +349,7 @@ def _fmt_time(s: float) -> str:
 
 
 class Labeler:
-    """Estado del flujo interactivo de etiquetado."""
+    """State of the interactive labeling flow."""
 
     def __init__(
         self,
@@ -370,7 +371,7 @@ class Labeler:
         self.mapping = read_speakers_toml(self.toml_path)
         self.speakers = aggregate_speakers(self.data, self.mapping)
 
-        # Metadata útil para mostrar.
+        # Metadata useful for display.
         md = self.data.get("metadata", {}) or {}
         self.duration_s = float(md.get("duration_s", 0.0))
         self.language = md.get("language", "?")
@@ -378,24 +379,24 @@ class Labeler:
     def run(self) -> None:
         if not self.speakers:
             self.console.print(
-                "[yellow]⚠️  No hay speakers etiquetables (rol 'others') en esta "
-                "sesión.[/]"
+                "[yellow]⚠️  No labelable speakers (role 'others') in this "
+                "session.[/]"
             )
             return
         if self.others_wav is None and any(sp.role == "others" for sp in self.speakers):
             self.console.print(
-                f"[yellow]⚠️  No encontré `{self.session_id}.others.wav` en "
-                f"{self.session_dir}; no vas a poder reproducir fragmentos. "
-                f"Podés seguir asignando nombres a ciegas si conocés a los "
-                f"speakers por contexto.[/]\n"
+                f"[yellow]⚠️  Did not find `{self.session_id}.others.wav` in "
+                f"{self.session_dir}; you won't be able to play fragments. "
+                f"You can still assign names blindly if you know the speakers "
+                f"by context.[/]\n"
             )
         try:
             self._main_loop()
         except (KeyboardInterrupt, EOFError):
-            self.console.print("\n[dim]Salida con Ctrl+C.[/]")
+            self.console.print("\n[dim]Exited with Ctrl+C.[/]")
         self._on_quit()
 
-    # ----- Vistas -----
+    # ----- Views -----
 
     def _main_loop(self) -> None:
         while True:
@@ -410,10 +411,10 @@ class Labeler:
                 return
             if cmd in ("h", "help", "?"):
                 self.console.print(
-                    "\n[bold]Comandos disponibles:[/]\n"
-                    f"  [cyan]1-{len(self.speakers)}[/]   seleccionar speaker para etiquetar\n"
-                    "  [cyan]q[/]      salir (te ofrece re-finalize si etiquetaste algo)\n"
-                    "  [cyan]?[/]      mostrar esta ayuda\n"
+                    "\n[bold]Available commands:[/]\n"
+                    f"  [cyan]1-{len(self.speakers)}[/]   select a speaker to label\n"
+                    "  [cyan]q[/]      quit (offers re-finalize if you labeled anything)\n"
+                    "  [cyan]?[/]      show this help\n"
                 )
                 continue
             if cmd.isdigit():
@@ -422,19 +423,19 @@ class Labeler:
                     self._handle_speaker(self.speakers[idx - 1])
                     continue
                 self.console.print(
-                    f"[red]Speaker {idx} fuera de rango (válidos: 1-{len(self.speakers)}).[/]"
+                    f"[red]Speaker {idx} out of range (valid: 1-{len(self.speakers)}).[/]"
                 )
                 continue
             self.console.print(
-                f"[red]Comando no reconocido: '{cmd}'[/]  "
-                f"[dim](usá [bold]1-{len(self.speakers)}[/], [bold]q[/] o [bold]?[/] para ayuda)[/]"
+                f"[red]Unrecognized command: '{cmd}'[/]  "
+                f"[dim](use [bold]1-{len(self.speakers)}[/], [bold]q[/] or [bold]?[/] for help)[/]"
             )
 
     def _show_speaker_table(self) -> None:
         named = sum(1 for sp in self.speakers if sp.current_name)
         pending = len(self.speakers) - named
-        # Color del progreso: verde si todos asignados, amarillo si parcial,
-        # gris si ninguno.
+        # Progress color: green if all assigned, yellow if partial,
+        # gray if none.
         if named == len(self.speakers):
             progress_style = "bold green"
         elif named > 0:
@@ -444,7 +445,7 @@ class Labeler:
         title = (
             f"📂 {self.session_id}  "
             f"({_fmt_time(self.duration_s)}, lang={self.language}, "
-            f"[{progress_style}]{named}/{len(self.speakers)} con nombre[/])"
+            f"[{progress_style}]{named}/{len(self.speakers)} named[/])"
         )
         table = Table(title=title, title_justify="left", show_lines=False)
         table.add_column("", justify="center", width=2)  # check column
@@ -453,12 +454,12 @@ class Labeler:
         table.add_column("Talk", justify="right")
         table.add_column("Segs", justify="right")
         table.add_column("Words", justify="right")
-        table.add_column("Estado")
+        table.add_column("Status")
         table.add_column("Sample text", max_width=60)
         for i, sp in enumerate(self.speakers, 1):
             sample = ""
             if sp.segments:
-                # Primer segmento "razonable" (>2 palabras) como muestra.
+                # First "reasonable" segment (>2 words) as a sample.
                 for seg in sp.segments:
                     text = seg.get("text", "").strip()
                     if len(text.split()) >= 3:
@@ -467,8 +468,8 @@ class Labeler:
                 if not sample and sp.segments:
                     sample = sp.segments[0].get("text", "")[:60]
 
-            # Estilizado condicional: filas asignadas en verde + check,
-            # pendientes en blanco normal con sample en gris tenue.
+            # Conditional styling: assigned rows in green + check, pending
+            # rows in normal white with sample in dim gray.
             if sp.current_name:
                 check = "[green]✓[/]"
                 speaker_cell = f"[green]{sp.id}[/]"
@@ -499,20 +500,20 @@ class Labeler:
             )
         self.console.print()
         self.console.print(table)
-        # Resumen del progreso debajo de la tabla.
+        # Progress summary below the table.
         if named > 0 and pending > 0:
             self.console.print(
-                f"\n[{progress_style}]{named} asignados[/], "
-                f"[bold]{pending} pendientes[/]."
+                f"\n[{progress_style}]{named} assigned[/], "
+                f"[bold]{pending} pending[/]."
             )
         elif named == len(self.speakers):
             self.console.print(
-                f"\n[bold green]✓ Todos los speakers tienen nombre.[/]  "
-                "[dim]Salí con [bold]q[/] para aplicar el mapping.[/]"
+                f"\n[bold green]✓ All speakers are named.[/]  "
+                "[dim]Exit with [bold]q[/] to apply the mapping.[/]"
             )
         self.console.print(
-            "[dim]Comandos:[/] [bold]<N>[/] seleccionar speaker · "
-            "[bold]q[/] salir · [bold]?[/] ayuda"
+            "[dim]Commands:[/] [bold]<N>[/] select speaker · "
+            "[bold]q[/] quit · [bold]?[/] help"
         )
 
     def _handle_speaker(self, sp: SpeakerInfo) -> None:
@@ -535,33 +536,33 @@ class Labeler:
                 return
             if cmd_lower in ("h", "help", "?"):
                 self.console.print(
-                    "\n[bold]Comandos disponibles:[/]\n"
-                    f"  [cyan]1-{len(top)}[/]            reproducir fragmento N (slice del WAV)\n"
-                    '  [cyan]name <nombre>[/]  asignar nombre real al speaker (ej. `name Juan`)\n'
-                    "  [cyan]clear[/]          quitar mapping actual\n"
-                    "  [cyan]b[/], [cyan]back[/]        volver a la lista sin cambios\n"
-                    "  [cyan]s[/], [cyan]skip[/]        idem (alias)\n"
-                    "  [cyan]?[/]              mostrar esta ayuda\n"
+                    "\n[bold]Available commands:[/]\n"
+                    f"  [cyan]1-{len(top)}[/]            play fragment N (WAV slice)\n"
+                    '  [cyan]name <name>[/]    assign a real name to the speaker (e.g. `name Juan`)\n'
+                    "  [cyan]clear[/]          remove the current mapping\n"
+                    "  [cyan]b[/], [cyan]back[/]        return to the list without changes\n"
+                    "  [cyan]s[/], [cyan]skip[/]        same (alias)\n"
+                    "  [cyan]?[/]              show this help\n"
                 )
                 continue
 
             if cmd_lower.startswith("name"):
-                # 'name Juan' o 'name "Juan Perez"'
+                # 'name Juan' or 'name "Juan Perez"'
                 _, _, raw = cmd.partition(" ")
                 name = raw.strip().strip('"').strip("'")
                 if not name:
                     self.console.print(
-                        '[red]Uso: name <nombre>  (ej. `name Juan` o `name "Juan Perez"`)[/]'
+                        '[red]Usage: name <name>  (e.g. `name Juan` or `name "Juan Perez"`)[/]'
                     )
                     continue
                 self.mapping[sp.id] = name
                 sp.current_name = name
-                # Guardar inmediatamente — nunca perdés trabajo si Ctrl+C.
+                # Save immediately — you never lose work on Ctrl+C.
                 write_speakers_toml(
                     self.toml_path, self.mapping, self.speakers, self.session_id
                 )
                 self.console.print(
-                    f'[green]✓ {sp.id} → "{name}" guardado en '
+                    f'[green]✓ {sp.id} → "{name}" saved to '
                     f"{self.toml_path.name}[/]"
                 )
                 return
@@ -573,7 +574,7 @@ class Labeler:
                 write_speakers_toml(
                     self.toml_path, self.mapping, self.speakers, self.session_id
                 )
-                self.console.print(f"[yellow]✗ {sp.id} → mapping limpiado.[/]")
+                self.console.print(f"[yellow]✗ {sp.id} → mapping cleared.[/]")
                 return
 
             if cmd_lower.isdigit():
@@ -582,7 +583,7 @@ class Labeler:
                     seg = top[idx - 1]
                     if wav is None:
                         self.console.print(
-                            f"[red]No hay WAV para reproducir (rol '{sp.role}').[/]"
+                            f"[red]No WAV available to play (role '{sp.role}').[/]"
                         )
                         continue
                     self.console.print(
@@ -598,14 +599,14 @@ class Labeler:
                     )
                     continue
                 self.console.print(
-                    f"[red]Fragmento {idx} no existe (rango: 1-{len(top)}).[/]"
+                    f"[red]Fragment {idx} does not exist (range: 1-{len(top)}).[/]"
                 )
                 continue
 
             self.console.print(
-                f"[red]Comando no reconocido: '{cmd}'[/]  "
-                f"[dim](usá [bold]1-{len(top)}[/], [bold]name <X>[/], "
-                f"[bold]clear[/], [bold]back[/] o [bold]?[/] para ayuda)[/]"
+                f"[red]Unrecognized command: '{cmd}'[/]  "
+                f"[dim](use [bold]1-{len(top)}[/], [bold]name <X>[/], "
+                f"[bold]clear[/], [bold]back[/] or [bold]?[/] for help)[/]"
             )
 
     def _show_fragments(
@@ -616,8 +617,8 @@ class Labeler:
     ) -> None:
         self.console.print()
         if sp.current_name:
-            # Speaker ya etiquetado: header en verde para que el usuario sepa
-            # que está re-visitando (puede querer renombrar o solo verificar).
+            # Already-labeled speaker: green header so the user knows they
+            # are revisiting it (may want to rename or just verify).
             header = (
                 f"🎤 [bold green]{sp.id}[/]  [bold green]→ {sp.current_name}[/]  "
                 f"[dim]({sp.n_segments} segs, {_fmt_time(sp.talk_time_s)} talk, "
@@ -632,14 +633,14 @@ class Labeler:
         if wav is not None:
             self.console.print(f"   [dim]WAV: {wav.name}[/]")
         else:
-            self.console.print("   [red]WAV no disponible — solo lectura de texto[/]")
+            self.console.print("   [red]WAV not available — text read-only[/]")
         self.console.print()
 
         table = Table(show_lines=False)
         table.add_column("N", justify="right", style="dim")
-        table.add_column("Tiempo", style="cyan")
+        table.add_column("Time", style="cyan")
         table.add_column("Dur", justify="right")
-        table.add_column("Texto")
+        table.add_column("Text")
         for i, seg in enumerate(top, 1):
             dur = float(seg.get("end", 0)) - float(seg.get("start", 0))
             txt = (seg.get("text") or "").strip()
@@ -653,45 +654,46 @@ class Labeler:
             )
         self.console.print(table)
         self.console.print(
-            "\n[dim]Comandos:[/] [bold]<N>[/] reproducir · "
-            "[bold]name <X>[/] asignar · [bold]clear[/] quitar · "
-            "[bold]back[/] volver · [bold]?[/] ayuda"
+            "\n[dim]Commands:[/] [bold]<N>[/] play · "
+            "[bold]name <X>[/] assign · [bold]clear[/] remove · "
+            "[bold]back[/] return · [bold]?[/] help"
         )
 
     def _on_quit(self) -> None:
         named = sum(1 for sp in self.speakers if sp.current_name)
         total = len(self.speakers)
         self.console.print(
-            f"\n[bold]{named}/{total} speakers etiquetados[/] · "
-            f"mapping en {self.toml_path}"
+            f"\n[bold]{named}/{total} speakers labeled[/] · "
+            f"mapping at {self.toml_path}"
         )
         if named == 0:
             return
         try:
             raw = Prompt.ask(
-                "¿Aplicar mapping a MD/TXT/SRT ahora con --re-finalize? [y/n]",
+                "Apply mapping to MD/TXT/SRT now with --re-finalize? [y/n]",
                 default="y",
             )
             answer = _sanitize(raw).lower()
         except (KeyboardInterrupt, EOFError):
             answer = "n"
-        if answer not in ("y", "yes", "s", "si", "sí"):
+        if answer not in ("y", "yes"):
             self.console.print(
-                f"[dim]Cuando quieras aplicarlo: "
+                f"[dim]When you want to apply it: "
                 f"./jarvis_dual --re-finalize {self.session_id}[/]"
             )
             return
         self._run_refinalize()
 
     def _run_refinalize(self) -> None:
-        """Invoca re_finalize_session reusando el mismo proceso (sin subprocess)."""
+        """Invoke re_finalize_session reusing the same process (no subprocess)."""
         try:
             from .storage import re_finalize_session
         except ImportError:
-            # Fallback: subprocess al wrapper (caso muy raro: módulo no importable).
+            # Fallback: subprocess to the wrapper (very rare case: module
+            # not importable).
             self.console.print(
-                "[yellow]No pude importar storage; cayendo a subprocess "
-                "./jarvis_dual --re-finalize[/]"
+                "[yellow]Could not import storage; falling back to "
+                "subprocess ./jarvis_dual --re-finalize[/]"
             )
             repo_root = Path(__file__).resolve().parent.parent
             subprocess.run(
@@ -699,13 +701,13 @@ class Labeler:
                 check=False,
             )
             return
-        self.console.print(f"\n[cyan]🔁 Regenerando outputs de {self.session_id}...[/]")
+        self.console.print(f"\n[cyan]🔁 Regenerating outputs for {self.session_id}...[/]")
         try:
             outputs = re_finalize_session(self.sessions_root, self.session_id)
         except FileNotFoundError as e:
             self.console.print(f"[red]❌ {e}[/]")
             return
-        self.console.print("[green]✓ Outputs regenerados:[/]")
+        self.console.print("[green]✓ Outputs regenerated:[/]")
         for kind, path in outputs.items():
             self.console.print(f"   • {kind}: {path}")
 
@@ -714,15 +716,15 @@ class Labeler:
 
 
 def label_speakers_cli(sessions_dir: Path, session_id: str) -> None:
-    """Punto de entrada usado desde `jarvis/cli.py` (flag --label-speakers)."""
+    """Entry point used from `jarvis/cli.py` (--label-speakers flag)."""
     console = Console()
     try:
         labeler = Labeler(console, sessions_dir, session_id)
     except FileNotFoundError as e:
         console.print(f"[red]❌ {e}[/]")
         sys.exit(1)
-    # Algunos imports pesados del CLI dejan el TTY en modo raw (síntoma: ^M
-    # al apretar Enter). Reforzamos modo cooked y restauramos al salir.
+    # Some heavy CLI imports leave the TTY in raw mode (symptom: ^M when
+    # pressing Enter). We re-assert cooked mode and restore it on exit.
     tty_state = _ensure_cooked_tty()
     try:
         labeler.run()
@@ -731,18 +733,18 @@ def label_speakers_cli(sessions_dir: Path, session_id: str) -> None:
 
 
 def _standalone_main() -> None:
-    """Punto de entrada cuando se invoca `python -m jarvis.label_speakers <id>`."""
+    """Entry point when invoked as `python -m jarvis.label_speakers <id>`."""
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("session_id", help="ID de la sesión (ej. session_20260519_093222)")
+    p.add_argument("session_id", help="Session ID (e.g. session_20260519_093222)")
     p.add_argument(
         "--sessions-dir", type=Path, default=None,
-        help="Override del sessions_dir (default: del config.toml).",
+        help="Override the sessions_dir (default: from config.toml).",
     )
     args = p.parse_args()
 
     sessions_dir = args.sessions_dir
     if sessions_dir is None:
-        # Cargar config para resolver sessions_dir.
+        # Load config to resolve sessions_dir.
         from .config import Config
         from .configfile import apply_config_data, load_config_file
 

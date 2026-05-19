@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Entry point ligero. La lógica vive en el paquete `jarvis/` al lado."""
+"""Lightweight entry point. The real logic lives in the `jarvis/` package next to it."""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
 
-# Asegura que el paquete sea importable corriendo este script desde cualquier cwd.
+# Make the package importable when running this script from any cwd.
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))

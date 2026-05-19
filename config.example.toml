@@ -1,112 +1,114 @@
 # ============================================================================
 # Jarvis — config.example.toml
 # ============================================================================
-# Copialo a ~/.config/jarvis/config.toml (o usá `jarvis_dual.py --init-config`
-# para generar un template más reducido). Todos los campos son opcionales:
-# si no los definís, Jarvis usa los defaults del código (jarvis/config.py).
+# Copy it to ~/.config/jarvis/config.toml (or use `jarvis_dual.py --init-config`
+# to generate a shorter template). Every field is optional: if you don't set
+# it, Jarvis uses the code defaults (jarvis/config.py).
 #
-# Prioridad de resolución (ganador final → perdedor):
-#     flags CLI  >  este TOML  >  defaults del código
+# Resolution priority (final winner → loser):
+#     CLI flags  >  this TOML  >  code defaults
 #
-# Si querés un archivo en otra ubicación: `jarvis_dual.py --config /ruta/mi.toml`.
-# Para ver qué archivo se cargó, mirá la línea "📄 Config: …" al arrancar.
+# If you want the file in a different location: `jarvis_dual.py --config /path/mine.toml`.
+# To see which file got loaded, watch the "📄 Config: …" line at startup.
 # ============================================================================
 
 
 # ----------------------------------------------------------------------------
-# [whisper] — modelo, idioma, calidad de transcripción
+# [whisper] — model, language, transcription quality
 # ----------------------------------------------------------------------------
 [whisper]
 
-# Idioma forzado o autodetect restringido a es/en.
-#   "es"   → siempre español
-#   "en"   → siempre inglés
-#   "auto" → detecta por chunk entre {es, en} (NO incluye otras lenguas)
-# Default: "es"
-# language = "es"
+# Forced language or autodetect restricted to es/en.
+#   "es"   → always Spanish
+#   "en"   → always English
+#   "auto" → detects per chunk among {es, en} (does NOT include other languages)
+# Default: "auto"
+# language = "auto"
 
-# Tamaño del modelo de Whisper. large-v3 da la mejor calidad para acentos
-# heterogéneos; bajá a medium/small solo si CPU o GPU pequeña.
+# Whisper model size. large-v3 gives the best quality for heterogeneous
+# accents; drop to medium/small only if you have a weak CPU or small GPU.
 # Default: "large-v3"
 # model_size = "large-v3"
 
-# Device de cómputo. "auto" elige cuda si hay GPU NVIDIA, si no cpu.
+# Compute device. "auto" picks cuda if there's an NVIDIA GPU, otherwise cpu.
 # Default: "auto"
 # device = "auto"
 
-# Compute type. "auto" → float16 en GPU, int8 en CPU.
-# Otras opciones: int8_float16, float32.
+# Compute type. "auto" → float16 on GPU, int8 on CPU.
+# Other options: int8_float16, float32.
 # Default: "auto"
 # compute_type = "auto"
 
-# --- CPU-only (MacBooks / PCs sin GPU NVIDIA) ----------------------------
-# Si device se resuelve a "cpu", estos parámetros controlan el paralelismo.
-# `cpu_threads = 0` deja que CTranslate2 / torch usen todos los cores
-# disponibles (recomendado). Bajalo solo si querés liberar CPU para otras
-# tareas en paralelo (ej. videollamada simultánea).
-# Regla de oro: en CPUs con SMT/hyperthreading, empezá con el #cores FÍSICOS,
-# no lógicos — pasar de ahí suele dar diminishing returns por contención
-# de caché L1/L2. Ejemplo: i7-12700 (12c/20t físicos) → probá 12.
+# --- CPU-only (MacBooks / PCs without NVIDIA GPU) ------------------------
+# If device resolves to "cpu", these parameters control parallelism.
+# `cpu_threads = 0` lets CTranslate2 / torch use all available cores
+# (recommended). Lower it only if you want to leave CPU for other parallel
+# tasks (e.g. a simultaneous video call).
+# Rule of thumb: on CPUs with SMT/hyperthreading, start with the #PHYSICAL
+# cores, not logical — going beyond usually shows diminishing returns due
+# to L1/L2 cache contention. Example: i7-12700 (12c/20t physical) → try 12.
 # Default: 0  (auto = os.cpu_count())
 # cpu_threads = 0
 
-# Workers paralelos de faster-whisper. Cada uno mantiene su propia copia
-# del modelo en RAM, así que subir esto multiplica el footprint. Solo tiene
-# sentido si vas a alimentar la cola desde múltiples productores. El pipeline
-# por defecto serializa los chunks, así que dejá esto en 1.
+# Parallel workers for faster-whisper. Each one keeps its own copy of the
+# model in RAM, so raising this multiplies the footprint. Only makes sense
+# if you'll feed the queue from multiple producers. The default pipeline
+# serializes chunks, so leave this at 1.
 # Default: 1
 # num_workers = 1
 # ------------------------------------------------------------------------
 
-# Beam size del decoder. Más alto = más calidad y más latencia.
+# Decoder beam size. Higher = better quality and higher latency.
 # Default: 10
 # beam_size = 10
 
-# Umbrales de calidad (parámetros de faster-whisper). Los defaults están
-# calibrados permisivos para hablantes con acento.
+# Quality thresholds (faster-whisper parameters). The defaults are calibrated
+# to be permissive for speakers with accents.
 #
-#   log_prob_threshold: más NEGATIVO = MÁS permisivo (acepta confianza menor).
-#   compression_ratio_threshold: detecta repeticiones/loops. >2.6 si tu audio
-#       genera alucinaciones repetitivas.
-#   no_speech_threshold: si la prob. de "no es habla" supera esto, se descarta.
+#   log_prob_threshold: more NEGATIVE = MORE permissive (accepts lower confidence).
+#   compression_ratio_threshold: detects repetitions/loops. >2.6 if your audio
+#       generates repetitive hallucinations.
+#   no_speech_threshold: if the "no speech" probability exceeds this, the segment
+#       is dropped.
 # Defaults:
 # log_prob_threshold = -1.5
 # compression_ratio_threshold = 2.6
 # no_speech_threshold = 0.6
 
-# Silencio mínimo dentro del chunk para que la VAD interna de Whisper corte
-# segmento (ms). No confundir con audio.min_silence_ms (chunking previo).
+# Minimum silence within the chunk for Whisper's internal VAD to cut a
+# segment (ms). Not to be confused with audio.min_silence_ms (upstream
+# chunking).
 # Default: 500
 # vad_min_silence_ms = 500
 
-# Fallback de temperatura: si un chunk falla los umbrales, Whisper re-intenta
-# con la siguiente temperatura. Más temperaturas = más robusto, más lento.
+# Temperature fallback: if a chunk fails the thresholds, Whisper retries with
+# the next temperature. More temperatures = more robust, slower.
 # Default: [0.0, 0.2, 0.4, 0.6]
 # temperatures = [0.0, 0.2, 0.4, 0.6]
 
-# Nombres propios y términos del dominio. Se inyectan en el initial_prompt
-# de Whisper para que pueda reconocer palabras fuera del vocabulario natural
-# del idioma activo: nombres en otro idioma (ej. "Jacobo" en una llamada en
-# inglés), productos, jerga interna. Mantené la lista CORTA y específica —
-# 10-20 entradas idealmente. Una lista larga arrastra al modelo a "ver"
-# estos términos donde no están.
+# Proper nouns and domain terms. They are injected into Whisper's
+# initial_prompt so it can recognize words outside the natural vocabulary
+# of the active language: foreign-language names (e.g. "Jacobo" in an
+# English call), products, internal jargon. Keep the list SHORT and
+# specific — 10-20 entries ideally. A long list drags the model into
+# "seeing" these terms where they aren't.
 # Default: []
 proper_nouns = [
-  # "Jacobo",
-  # "María",
-  # "BIZSYS",
+  # "Anthropic",
+  # "Kubernetes",
+  # "PostgreSQL",
   # "Salesforce",
 ]
 
-# Frases que Whisper "alucina" cuando recibe silencio o ruido leve (firmas
-# del dataset de subtítulos con el que fue entrenado). El filtro compara el
-# texto normalizado (lowercase, sin puntuación, espacios colapsados) contra
-# esta lista y descarta los matches exactos.
+# Phrases that Whisper "hallucinates" when it gets silence or light noise
+# (signatures of the subtitle dataset it was trained on). The filter compares
+# the normalized text (lowercase, no punctuation, collapsed whitespace)
+# against this list and discards exact matches.
 #
-# Definir esta lista REEMPLAZA el default (no se acumula). Si querés extender,
-# copiá los defaults siguientes y agregá los tuyos:
+# Defining this list REPLACES the default (it is NOT additive). If you want
+# to extend it, copy the defaults below and append your own:
 #
-# Defaults aplicados:
+# Defaults applied:
 #   "subtitles by subtitle workshop"
 #   "subtitles by the amara org community"
 #   "subtitles by amara org community"
@@ -140,60 +142,60 @@ proper_nouns = [
 
 
 # ----------------------------------------------------------------------------
-# [audio] — captura, mezcla y filtros ffmpeg
+# [audio] — capture, mix and ffmpeg filters
 # ----------------------------------------------------------------------------
 [audio]
 
-# Sample rate de captura y entrada a Whisper. 16000 Hz es el rate nativo
-# de Whisper; cambiarlo NO mejora calidad y rompe asunciones del pipeline.
+# Capture and Whisper input sample rate. 16000 Hz is Whisper's native rate;
+# changing it does NOT improve quality and breaks pipeline assumptions.
 # Default: 16000
 # sample_rate = 16000
 
-# Ganancia previa al mix (multiplicativa). Para subir el mic, primero subí
-# el volumen del SOURCE en PulseAudio:
+# Pre-mix gain (multiplicative). To raise the mic, first raise the SOURCE
+# volume in PulseAudio:
 #     pactl set-source-volume @DEFAULT_SOURCE@ 130%
-# y dejá mic_gain como amplificación residual suave (1.5-2.0). Pasarse de
-# 2.5 amplifica ruido más que señal.
+# and keep mic_gain as a soft residual amplification (1.5-2.0). Going past
+# 2.5 amplifies noise more than signal.
 # Defaults: mic_gain = 1.5 ; system_gain = 1.0
 # mic_gain = 1.5
 # system_gain = 1.0
 
-# Tamaño del frame para VAD propio en Python (ms).
+# Frame size for the in-Python VAD (ms).
 # Default: 100
 # frame_ms = 100
 
-# RMS por debajo del cual un frame se considera silencio. Si los chunks salen
-# fragmentados (corta en cada micropausa) subí a 350-500. Si nunca corta y
-# siempre llega al tope de max_chunk_ms, bajá a 150-200.
+# RMS below which a frame counts as silence. If chunks come out fragmented
+# (cutting on every micropause) raise to 350-500. If it never cuts and
+# always reaches max_chunk_ms, lower to 150-200.
 # Default: 250
 # silence_rms = 250
 
-# Silencio sostenido (ms) para cerrar un chunk en modo "batch".
+# Sustained silence (ms) to close a chunk in "batch" mode.
 # Default: 700
 # min_silence_ms = 700
 
-# Audio rescatado antes del inicio de habla detectado (ms). Si pierdes los
-# primeros fonemas de palabras, subí a 500.
+# Audio rescued before the detected start of speech (ms). If you lose the
+# first phonemes of words, raise to 500.
 # Default: 300
 # pre_roll_ms = 300
 
-# Corte forzado si nadie se calla (ms). Whisper trabaja mejor con chunks
-# <= 30 s; no lo subas por encima de 30000.
+# Hard cut if nobody pauses (ms). Whisper works best with chunks <= 30 s;
+# don't raise above 30000.
 # Default: 30000
 # max_chunk_ms = 30000
 
-# High-pass para eliminar rumble HVAC / ruido de baja frecuencia (Hz).
+# High-pass to remove HVAC rumble / low-frequency noise (Hz).
 # Default: 80
 # highpass_hz = 80
 
-# afftdn noise floor (dB, más negativo = más agresivo). Estos están
-# calibrados para reuniones; bajalos más (ej. -30) si tu sala es ruidosa.
+# afftdn noise floor (dB, more negative = more aggressive). These are
+# calibrated for meetings; lower them more (e.g. -30) if your room is noisy.
 # Defaults:
 # afftdn_nf_mic = -25
 # afftdn_nf_system = -20
 
-# dynaudnorm: ventana de análisis (frames de 500 ms) y ganancia máxima.
-# Si el audio del sistema sale muy bajo, subí dynaudnorm_g_system a 18-20.
+# dynaudnorm: analysis window (500 ms frames) and maximum gain.
+# If system audio is very low, raise dynaudnorm_g_system to 18-20.
 # Defaults:
 # dynaudnorm_f_mic = 150
 # dynaudnorm_g_mic = 10
@@ -202,7 +204,7 @@ proper_nouns = [
 
 
 # ----------------------------------------------------------------------------
-# [paths] — directorios de salida (acepta '~')
+# [paths] — output directories (accepts '~')
 # ----------------------------------------------------------------------------
 [paths]
 
@@ -217,128 +219,132 @@ proper_nouns = [
 
 
 # ----------------------------------------------------------------------------
-# [diarize] — atribución de hablantes en el lado `others`
+# [diarize] — speaker attribution on the `others` side
 # ----------------------------------------------------------------------------
 [diarize]
 
-# Backend a usar al cerrar sesión.
-#   "noop"     → no hace nada (default; sin dependencias).
-#   "pyannote" → usa pyannote-audio 3.x para detectar quién habló cuándo.
-#                Requiere `pip install pyannote.audio` + HF token + aceptar
-#                términos de los modelos. Ver README sección "Diarización".
+# Backend to use when closing a session.
+#   "noop"     → does nothing (default; no dependencies).
+#   "pyannote" → uses pyannote-audio 3.x to detect who spoke when.
+#                Requires `pip install pyannote.audio` + HF token + accepting
+#                the model terms. See README section "Diarization".
 # Default: "noop"
 # backend = "noop"
 
 
 # ----------------------------------------------------------------------------
-# [diarize.pyannote] — config del backend pyannote (solo si backend="pyannote")
+# [diarize.pyannote] — pyannote backend config (only if backend="pyannote")
 # ----------------------------------------------------------------------------
 [diarize.pyannote]
 
-# Pipeline en Hugging Face. Aceptá sus términos antes de la primera corrida:
+# Pipeline on Hugging Face. Accept its terms before the first run:
 #   https://huggingface.co/pyannote/speaker-diarization-3.1
 #   https://huggingface.co/pyannote/segmentation-3.0
 # Default: "pyannote/speaker-diarization-3.1"
 # pipeline = "pyannote/speaker-diarization-3.1"
 
-# Variable de entorno desde la que Jarvis lee tu token de Hugging Face.
-# Generá uno en https://huggingface.co/settings/tokens (rol "read" basta).
+# Environment variable from which Jarvis reads your Hugging Face token.
+# Generate one at https://huggingface.co/settings/tokens (the "read" role
+# is enough).
 # Default: "HF_TOKEN"
 # hf_token_env = "HF_TOKEN"
 
-# Dispositivo de inferencia.
-#   "auto" → cuda si está disponible (Linux/Windows + NVIDIA), si no cpu.
-#            En Mac Apple Silicon, "auto" elige cpu por elección conservadora
-#            porque pyannote tiene historial de ops no soportadas en MPS.
-#   "cuda" → fuerza GPU NVIDIA.
-#   "mps"  → fuerza Apple Silicon (M1/M2/M3). Si falla a runtime, Jarvis
-#            hace fallback a CPU con aviso (no aborta la sesión).
-#   "cpu"  → siempre CPU.
-# Performance referencial: 4070 ~50× realtime, MPS/CPU Mac ~10–20× realtime.
+# Inference device.
+#   "auto" → cuda if available (Linux/Windows + NVIDIA), otherwise cpu.
+#            On Mac Apple Silicon, "auto" picks cpu as a conservative choice
+#            because pyannote has a history of ops not supported on MPS.
+#   "cuda" → forces NVIDIA GPU.
+#   "mps"  → forces Apple Silicon (M1/M2/M3). If it fails at runtime, Jarvis
+#            falls back to CPU with a warning (it doesn't abort the session).
+#   "cpu"  → always CPU.
+# Reference performance: RTX 4070 ~50× realtime, MPS/CPU Mac ~10–20× realtime.
 # Default: "auto"
 # device = "auto"
 
-# Pistas para el clustering. En reuniones reales NO sabés cuántos hablantes
-# hasta el final, así que el default es auto-detectar (todos comentados).
+# Hints for clustering. In real meetings you DON'T know how many speakers
+# you'll have until the end, so the default is auto-detect (all commented).
 #
-#   num_speakers → SOLO si lo sabés exacto (daily 1:1 = 1 del lado 'others';
-#                  vos hablás por el mic). Útil para recurrentes muy fijos.
-#   max_speakers → la más útil cuando NO sabés exacto: poné el tamaño máximo
-#                  razonable de tu equipo (ej. 8). Acota el espacio de
-#                  búsqueda sin forzar un número.
-#   min_speakers → si sabés que será AL MENOS N (raramente útil solo).
+#   num_speakers → ONLY if you know it exactly (daily 1:1 = 1 on the 'others'
+#                  side; you talk on the mic). Useful for very fixed
+#                  recurring meetings.
+#   max_speakers → the most useful one when you DON'T know exactly: set the
+#                  reasonable max size of your team (e.g. 8). It narrows the
+#                  search space without forcing a number.
+#   min_speakers → if you know there will be AT LEAST N (rarely useful alone).
 #
-# Defaults: todos None / auto-detect. Regla: si dudás, comentá todo.
+# Defaults: all None / auto-detect. Rule: when in doubt, comment everything.
 # num_speakers = 0
 # min_speakers = 2
 # max_speakers = 8
 
-# Threads de torch al diarizar en CPU. 0 = autodetectar (os.cpu_count()).
-# Si pasás --cpu-threads N por CLI, este valor se sobrescribe para mantener
-# consistencia entre Whisper y pyannote. Subir hasta el #cores físicos da
-# casi escalado lineal en pyannote (mucho de su trabajo es batched conv1d).
+# torch threads when diarizing on CPU. 0 = autodetect (os.cpu_count()).
+# If you pass --cpu-threads N on the CLI, this value gets overridden to keep
+# Whisper and pyannote consistent. Raising it up to the #physical cores
+# gives almost-linear scaling on pyannote (much of its work is batched
+# conv1d).
 # Default: 0  (auto)
 # cpu_threads = 0
 
 [diarize.whisperx]
-# Backend opcional `whisperx`. Re-procesa el WAV de `others` al cierre con
-# WhisperX (faster-whisper + wav2vec2 alignment + diarización pyannote
-# integrada) para obtener atribución de speakers a NIVEL DE PALABRA.
-# Útil principalmente cuando hay overlap / interrupciones / backchannels.
+# Optional `whisperx` backend. Re-processes the `others` WAV at close with
+# WhisperX (faster-whisper + wav2vec2 alignment + integrated pyannote
+# diarization) to get speaker attribution at WORD LEVEL.
+# Mostly useful when there is overlap / interruptions / backchannels.
 #
-# Desde 2026-05-17 WhisperX vive en el mismo .venv que Jarvis (antes había
-# un .venv-whisperx aparte). `./scripts/setup.sh` ya lo instala. Activá con
-# `--diarize whisperx` por CLI o `backend = "whisperx"` arriba.
-# El re-pass añade ~1.5-2× la duración del audio en CPU (en GPU es casi
-# instantáneo). La transcripción live de Jarvis se preserva durante la
-# grabación; WhisperX la reemplaza solo al cierre.
+# Since 2026-05-17 WhisperX lives in the same .venv as Jarvis (previously
+# there was a separate .venv-whisperx). `./scripts/setup.sh` already
+# installs it. Enable with `--diarize whisperx` on the CLI or
+# `backend = "whisperx"` above.
+# The re-pass adds ~1.5-2× the audio duration on CPU (on GPU it's nearly
+# instant). Jarvis' live transcription is preserved during recording;
+# WhisperX replaces it only at close.
 
-# Path al python a usar para el subprocess de WhisperX. Default vacío =
-# mismo intérprete que corre Jarvis (sys.executable). Solo setealo si
-# tenés un .venv-whisperx/ legacy o un venv alternativo.
+# Path to the python to use for the WhisperX subprocess. Default empty =
+# same interpreter that runs Jarvis (sys.executable). Only set it if you
+# have a legacy .venv-whisperx/ or an alternative venv.
 # Override via env: JARVIS_WHISPERX_PYTHON=/path/to/python
 # python_bin = ""
 
-# Path al script runner.
+# Path to the runner script.
 # Default: "tools/run_whisperx.py"
 # runner_script = "tools/run_whisperx.py"
 
-# Modelo de Whisper para el re-pass. "auto" hereda whisper.model_size.
-# Si querés usar `large-v3` en vivo pero algo más liviano en el re-pass
-# (porque el alignment + diar ya consumen tiempo), poné aquí "medium".
+# Whisper model for the re-pass. "auto" inherits whisper.model_size.
+# If you want to use `large-v3` live but something lighter on the re-pass
+# (because alignment + diar already consume time), set "medium" here.
 # Default: "auto"
 # model = "auto"
 
-# Device del re-pass. "auto" → cuda si está disponible, si no cpu.
-# WhisperX (faster-whisper) NO soporta mps; en Mac cae siempre a cpu.
+# Re-pass device. "auto" → cuda if available, otherwise cpu.
+# WhisperX (faster-whisper) does NOT support mps; on Mac it always falls back to cpu.
 # Default: "auto"
 # device = "auto"
 
-# compute_type para CTranslate2 dentro de WhisperX.
-# Default: "auto" (float16 en cuda, int8 en cpu)
+# compute_type for CTranslate2 inside WhisperX.
+# Default: "auto" (float16 on cuda, int8 on cpu)
 # compute_type = "auto"
 
-# Batch size de la inferencia batched de WhisperX (acelera mucho en GPU).
-# Default 16 (oficial de WhisperX) funciona bien en GPUs de 10+ GB libres
-# (RTX 3060/4070/4080) gracias a que Jarvis descarga el modelo live antes
-# del subprocess. En GPUs chicas (<6 GB) bajalo a 4-8. El runner hace
-# retry-on-OOM automático bajando a batch//2 (16→8→4→2) si CUDA OOM.
+# Batch size for WhisperX's batched inference (speeds things up a lot on GPU).
+# Default 16 (WhisperX official) works well on GPUs with 10+ GB free
+# (RTX 3060/4070/4080) because Jarvis unloads the live model before the
+# subprocess. On smaller GPUs (<6 GB) drop it to 4-8. The runner does
+# automatic retry-on-OOM, halving batch (16→8→4→2) on CUDA OOM.
 # Default: 16
 # batch_size = 16
 
-# Override del pipeline de diarización dentro de WhisperX. None = el default
-# de WhisperX (actualmente `pyannote/speaker-diarization-community-1`).
-# Setealo a "pyannote/speaker-diarization-3.1" si querés alinear con el
-# pipeline del backend pyannote standalone (más rápido, calidad similar).
+# Override of the diarization pipeline inside WhisperX. None = WhisperX's
+# default (currently `pyannote/speaker-diarization-community-1`).
+# Set it to "pyannote/speaker-diarization-3.1" if you want to align with the
+# standalone pyannote backend's pipeline (faster, similar quality).
 # Default: None
 # diar_model = "pyannote/speaker-diarization-3.1"
 
-# Variable de entorno desde la que WhisperX lee el HF token.
-# Default: "HF_TOKEN" (misma que pyannote)
+# Environment variable from which WhisperX reads the HF token.
+# Default: "HF_TOKEN" (same as pyannote)
 # hf_token_env = "HF_TOKEN"
 
-# Timeout del subprocess en segundos. Audios muy largos (>2h) podrían
-# necesitar subirlo. Si se excede, Jarvis NO aborta la sesión: loguea y
-# preserva los outputs del pipeline live.
+# Subprocess timeout in seconds. Very long audios (>2h) may need it raised.
+# If exceeded, Jarvis does NOT abort the session: it logs and preserves the
+# live pipeline outputs.
 # Default: 1800  (30 min)
 # timeout_s = 1800

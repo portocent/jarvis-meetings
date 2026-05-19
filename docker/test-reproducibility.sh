@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# test-reproducibility.sh — orquesta los tests de reproducibilidad en containers.
+# test-reproducibility.sh — orchestrates the reproducibility tests in containers.
 #
-# Uso desde la raíz del repo:
+# Usage from the repo root:
 #     ./docker/test-reproducibility.sh [cpu|gpu|both]
 #
-# Default: both (cpu primero, después gpu si nvidia-container-toolkit está).
+# Default: both (cpu first, then gpu if nvidia-container-toolkit is present).
 #
-# Lo que hace:
-#   1. Verifica que los lockfiles existen (sin ellos no tiene sentido testear).
-#   2. Crea una copia limpia del repo en /tmp/jarvis-reproducibility-test
-#      (sin .venv*, sin __pycache__) para simular un clone fresh.
-#   3. Builda la(s) imagen(es).
-#   4. Corre el container montando la copia limpia.
-#   5. Reporta éxito/fallo de cada variante.
+# What it does:
+#   1. Verifies the lockfiles exist (without them there's nothing to test).
+#   2. Creates a clean copy of the repo at /tmp/jarvis-reproducibility-test
+#      (without .venv*, without __pycache__) to simulate a fresh clone.
+#   3. Builds the image(s).
+#   4. Runs the container mounting the clean copy.
+#   5. Reports success/failure of each variant.
 #
-# Por qué copiar a /tmp en vez de montar el repo directo:
-#   - Si montás el repo directo, el container reutiliza tu .venv existente
-#     y NO está testeando "instalación fresh" — está testeando "venv ya hecho".
-#   - Con la copia, garantizamos que setup.sh corre desde cero, igual que
-#     un colega que recién clonó.
+# Why copy to /tmp instead of mounting the repo directly:
+#   - If you mount the repo directly, the container reuses your existing
+#     .venv and is NOT testing "fresh install" — it's testing "venv already
+#     built". With the copy we guarantee setup.sh runs from scratch, the
+#     same as a colleague who just cloned.
 
 set -euo pipefail
 
@@ -26,7 +26,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TEST_DIR="/tmp/jarvis-reproducibility-test"
 MODE="${1:-both}"
 
-# Colores legibles.
+# Readable colors.
 if [[ -t 1 ]]; then
     BOLD=$'\033[1m'; GREEN=$'\033[32m'; RED=$'\033[31m'; YELLOW=$'\033[33m'; RESET=$'\033[0m'
 else
@@ -39,27 +39,27 @@ fail() { printf "%s✗%s %s\n" "$RED" "$RESET" "$*"; }
 warn() { printf "%s!%s %s\n" "$YELLOW" "$RESET" "$*"; }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 0. Pre-flight: lockfiles + docker + (si gpu) nvidia-container-toolkit
+# 0. Pre-flight: lockfiles + docker + (if gpu) nvidia-container-toolkit
 # ─────────────────────────────────────────────────────────────────────────────
 log "Pre-flight checks"
 
 cd "$REPO_ROOT"
 
 if [[ ! -f requirements/base.lock ]]; then
-    fail "Falta requirements/base.lock"
-    echo "  Generalo primero:"
+    fail "Missing requirements/base.lock"
+    echo "  Generate it first:"
     echo "    uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock"
     exit 1
 fi
-ok "requirements/base.lock encontrado ($(wc -l < requirements/base.lock) líneas)"
+ok "requirements/base.lock found ($(wc -l < requirements/base.lock) lines)"
 
 if ! command -v docker >/dev/null 2>&1; then
-    fail "docker no está instalado o no está en PATH"
+    fail "docker is not installed or not in PATH"
     exit 1
 fi
-ok "docker disponible: $(docker --version)"
+ok "docker available: $(docker --version)"
 
-# Si se pidió GPU, validar runtime NVIDIA antes de gastar tiempo en el build.
+# If GPU was requested, validate the NVIDIA runtime before wasting time on the build.
 need_gpu=false
 case "$MODE" in
     gpu|both) need_gpu=true ;;
@@ -67,29 +67,29 @@ esac
 
 if $need_gpu; then
     if ! docker info 2>/dev/null | grep -qi "nvidia"; then
-        warn "Docker no detecta runtime 'nvidia'. Instalá nvidia-container-toolkit:"
+        warn "Docker doesn't detect the 'nvidia' runtime. Install nvidia-container-toolkit:"
         echo "  Arch:   sudo pacman -S nvidia-container-toolkit && sudo systemctl restart docker"
         echo "  Ubuntu: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/"
         if [[ "$MODE" == "gpu" ]]; then
             exit 1
         else
-            warn "Continúo solo con el test CPU (modo both)."
+            warn "Continuing with only the CPU test (both mode)."
             MODE="cpu"
         fi
     else
-        ok "Docker runtime nvidia disponible"
+        ok "Docker nvidia runtime available"
     fi
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. Crear copia limpia del repo en /tmp (simulando git clone fresh)
+# 1. Create a clean copy of the repo in /tmp (simulating a fresh git clone)
 # ─────────────────────────────────────────────────────────────────────────────
-log "Preparando copia limpia en $TEST_DIR"
+log "Preparing clean copy at $TEST_DIR"
 rm -rf "$TEST_DIR"
 mkdir -p "$TEST_DIR"
 
-# rsync con excludes: NO copiamos venvs ni cache (eso es lo que queremos
-# que el container genere desde cero).
+# rsync with excludes: we do NOT copy venvs or caches (that's what we want
+# the container to generate from scratch).
 rsync -a \
     --exclude='.venv/' \
     --exclude='.venv-*/' \
@@ -102,20 +102,20 @@ rsync -a \
     --exclude='dist/' \
     --exclude='*.egg-info/' \
     "$REPO_ROOT/" "$TEST_DIR/"
-ok "Copia limpia preparada ($(du -sh "$TEST_DIR" | cut -f1))"
+ok "Clean copy ready ($(du -sh "$TEST_DIR" | cut -f1))"
 
-# Sanity check: confirmar que NO copiamos venvs.
+# Sanity check: confirm we did NOT copy any venvs.
 if compgen -G "$TEST_DIR/.venv*" > /dev/null; then
-    fail "rsync incluyó venvs por error. Abortando."
+    fail "rsync included venvs by mistake. Aborting."
     exit 1
 fi
-ok "Confirmado: copia NO contiene .venv (simulación fresh válida)"
+ok "Confirmed: copy does NOT contain .venv (valid fresh simulation)"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. Run de los tests
+# 2. Run the tests
 # ─────────────────────────────────────────────────────────────────────────────
 run_cpu_test() {
-    log "TEST CPU: build + run en container Ubuntu 24.04 sin GPU"
+    log "CPU TEST: build + run in Ubuntu 24.04 container without GPU"
     docker build -f "$REPO_ROOT/docker/Dockerfile.test-cpu" -t jarvis-test:cpu "$REPO_ROOT"
     docker run --rm \
         -v "$TEST_DIR":/workspace \
@@ -124,7 +124,7 @@ run_cpu_test() {
 }
 
 run_gpu_test() {
-    log "TEST GPU: build + run en container con CUDA 12.6 + --gpus all"
+    log "GPU TEST: build + run in container with CUDA 12.6 + --gpus all"
     docker build -f "$REPO_ROOT/docker/Dockerfile.test-gpu" -t jarvis-test:gpu "$REPO_ROOT"
     docker run --rm --gpus all \
         -v "$TEST_DIR":/workspace \
@@ -148,29 +148,30 @@ case "$MODE" in
         if run_gpu_test; then gpu_result="ok"; else gpu_result="fail"; fi
         ;;
     *)
-        fail "Modo desconocido: $MODE. Usá cpu, gpu o both."
+        fail "Unknown mode: $MODE. Use cpu, gpu or both."
         exit 1
         ;;
 esac
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 3. Reporte final
+# 3. Final report
 # ─────────────────────────────────────────────────────────────────────────────
 echo
-log "Resumen"
+log "Summary"
 [[ -n "$cpu_result" ]] && {
-    if [[ "$cpu_result" == "ok" ]]; then ok "CPU test pasó"; else fail "CPU test falló"; fi
+    if [[ "$cpu_result" == "ok" ]]; then ok "CPU test passed"; else fail "CPU test failed"; fi
 }
 [[ -n "$gpu_result" ]] && {
-    if [[ "$gpu_result" == "ok" ]]; then ok "GPU test pasó"; else fail "GPU test falló"; fi
+    if [[ "$gpu_result" == "ok" ]]; then ok "GPU test passed"; else fail "GPU test failed"; fi
 }
 
-# Cleanup del workspace de test (los .venv que quedaron dentro del container
-# son volúmenes anónimos, ya se borraron con --rm; lo único que sobra es
-# el directorio /tmp con la copia y los venvs que el container creó ahí).
-log "Cleanup opcional: rm -rf $TEST_DIR  (no se borra automáticamente; revisalo si quieres inspeccionar)"
+# Cleanup of the test workspace (the .venv files left inside the container
+# are anonymous volumes that were already removed with --rm; the only thing
+# left is the /tmp directory with the copy and the venvs the container
+# created in there).
+log "Optional cleanup: rm -rf $TEST_DIR  (not removed automatically; check it if you want to inspect)"
 
-# Exit code basado en si alguno falló.
+# Exit code based on whether any of them failed.
 if [[ "$cpu_result" == "fail" ]] || [[ "$gpu_result" == "fail" ]]; then
     exit 1
 fi

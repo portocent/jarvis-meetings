@@ -1,14 +1,14 @@
-"""Listener de bookmarks en vivo.
+"""Live bookmark listener.
 
-Dos formas de marcar un momento importante durante la sesión:
+Two ways to mark an important moment during the session:
 
-  1. SIGUSR1 al proceso de Jarvis (sin label, marca el instante).
+  1. SIGUSR1 to the Jarvis process (no label, marks the instant).
        kill -USR1 $(pgrep -f jarvis_dual.py)
 
-  2. Línea escrita en un FIFO (con label opcional, recomendado para atajos del WM).
-       echo "decisión clave sobre el rollout" > /tmp/jarvis.fifo
+  2. A line written to a FIFO (with optional label, recommended for WM shortcuts).
+       echo "key decision about the rollout" > /tmp/jarvis.fifo
 
-El FIFO sólo existe mientras Jarvis está activo y se elimina al cerrar.
+The FIFO only exists while Jarvis is active and is removed on shutdown.
 """
 
 from __future__ import annotations
@@ -41,32 +41,32 @@ class BookmarkListener:
     def start(self) -> None:
         if not self._enabled:
             return
-        # Señal SIGUSR1: bookmark sin label.
+        # SIGUSR1 signal: bookmark without label.
         try:
             signal.signal(signal.SIGUSR1, self._handle_signal)
         except (AttributeError, ValueError):
             pass
 
-        # FIFO para bookmarks con label.
+        # FIFO for labeled bookmarks.
         try:
             if self.fifo_path.exists():
                 self.fifo_path.unlink()
             os.mkfifo(self.fifo_path)
         except OSError as e:
-            self.printer(f"⚠️  No se pudo crear FIFO {self.fifo_path}: {e}")
+            self.printer(f"⚠️  Could not create FIFO {self.fifo_path}: {e}")
             return
 
         self._running = True
         self._thread = Thread(target=self._run, daemon=True, name="bookmark-listener")
         self._thread.start()
         self.printer(
-            f"🔖 Bookmarks activos: kill -USR1 <pid={os.getpid()}>  o  "
+            f"🔖 Bookmarks active: kill -USR1 <pid={os.getpid()}>  or  "
             f"echo \"label\" > {self.fifo_path}"
         )
 
     def stop(self) -> None:
         self._running = False
-        # Desbloquear el read() abriendo el FIFO en escritura y enviando un sentinel.
+        # Unblock the read() by opening the FIFO for writing and sending a sentinel.
         try:
             if self.fifo_path.exists():
                 fd = os.open(self.fifo_path, os.O_WRONLY | os.O_NONBLOCK)
@@ -88,15 +88,15 @@ class BookmarkListener:
 
     def _handle_signal(self, signum, frame) -> None:
         self.on_bookmark("")
-        self.printer("🔖 Bookmark capturado (SIGUSR1).")
+        self.printer("🔖 Bookmark captured (SIGUSR1).")
 
     def _run(self) -> None:
-        # Abrimos read+write para no bloquear si nadie escribe aún;
-        # leemos por buffer para soportar múltiples mensajes.
+        # Open read+write so we don't block if nobody is writing yet;
+        # read into a buffer to support multiple messages.
         try:
             fd = os.open(self.fifo_path, os.O_RDWR)
         except OSError as e:
-            self.printer(f"⚠️  No se pudo abrir FIFO: {e}")
+            self.printer(f"⚠️  Could not open FIFO: {e}")
             return
 
         self._fifo_fd = fd

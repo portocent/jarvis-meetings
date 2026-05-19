@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Doctor de Jarvis: valida que tu instalación esté lista para correr.
+"""Jarvis doctor: validates that your installation is ready to run.
 
-Corre 14 checks accionables: detecta uv, .venv principal, deps importables
-(faster-whisper, pyannote, whisperx), libs CUDA en su versión correcta,
-HF_TOKEN, acceso a modelos gated de HuggingFace, GPU, ffmpeg, etc. Cada
-check produce un mensaje claro con la acción para arreglarlo si algo falla.
+Runs 14 actionable checks: detects uv, main .venv, importable deps
+(faster-whisper, pyannote, whisperx), CUDA libs at the correct version,
+HF_TOKEN, access to gated HuggingFace models, GPU, ffmpeg, etc. Each
+check produces a clear message with the action needed to fix it if something fails.
 
-Uso:
+Usage:
     .venv/bin/python tools/doctor.py
     .venv/bin/python tools/doctor.py --verbose
-    .venv/bin/python tools/doctor.py --quick   # solo checks rápidos (sin red)
+    .venv/bin/python tools/doctor.py --quick   # only fast checks (no network)
 
-Sale con exit 0 si todo OK, 1 si hay errores, 0 con warnings.
+Exits with code 0 if all OK, 1 if there are errors, 0 with warnings.
 """
 from __future__ import annotations
 
@@ -27,12 +27,12 @@ from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VENV_MAIN = REPO_ROOT / ".venv"
-# Legacy: hasta 2026-05-17 WhisperX vivía en .venv-whisperx aparte.
-# Hoy unificado en .venv. Si existe el legacy lo marcamos como warn (residuo).
+# Legacy: until 2026-05-17 WhisperX lived in a separate .venv-whisperx.
+# Now unified in .venv. If the legacy one exists we flag it as warn (leftover).
 VENV_WHISPERX_LEGACY = REPO_ROOT / ".venv-whisperx"
 EXPECTED_PY = "3.13"
 
-# ANSI colors (deshabilitable con --no-color).
+# ANSI colors (can be disabled with --no-color).
 C_RESET = "\033[0m"
 C_GREEN = "\033[1;32m"
 C_RED = "\033[1;31m"
@@ -72,11 +72,11 @@ def _venv_python(venv: Path) -> Path | None:
 def _venv_can_import(venv: Path, module: str) -> tuple[bool, str]:
     py = _venv_python(venv)
     if not py:
-        return False, "venv inexistente"
+        return False, "venv does not exist"
     code, out, err = _run([str(py), "-c", f"import {module}; print({module}.__version__)"], timeout=30)
     if code == 0:
         return True, out
-    return False, (err.splitlines()[-1] if err else "import falló")
+    return False, (err.splitlines()[-1] if err else "import failed")
 
 
 # ---------- Checks ----------
@@ -85,23 +85,23 @@ def check_uv() -> CheckResult:
     p = _which("uv")
     if not p:
         return CheckResult(
-            "uv (gestor de venvs/deps)",
+            "uv (venv/deps manager)",
             "fail",
-            detail="no encontrado en PATH",
-            hint="Instalá: curl -LsSf https://astral.sh/uv/install.sh | sh",
+            detail="not found in PATH",
+            hint="Install: curl -LsSf https://astral.sh/uv/install.sh | sh",
         )
     code, out, _ = _run(["uv", "--version"])
-    return CheckResult("uv (gestor de venvs/deps)", "ok", detail=out if code == 0 else p)
+    return CheckResult("uv (venv/deps manager)", "ok", detail=out if code == 0 else p)
 
 
 def check_python_target() -> CheckResult:
     code, out, _ = _run(["uv", "python", "list", "--only-installed", "--output-format", "json"])
     if code != 0:
         return CheckResult(
-            f"Python {EXPECTED_PY} disponible vía uv",
+            f"Python {EXPECTED_PY} available via uv",
             "warn",
-            detail="no pude consultar `uv python list`",
-            hint="Instalá con: uv python install 3.13",
+            detail="could not query `uv python list`",
+            hint="Install with: uv python install 3.13",
         )
     try:
         pythons = json.loads(out)
@@ -109,17 +109,17 @@ def check_python_target() -> CheckResult:
             ver = p.get("version", "")
             if ver.startswith(EXPECTED_PY + "."):
                 return CheckResult(
-                    f"Python {EXPECTED_PY} disponible vía uv",
+                    f"Python {EXPECTED_PY} available via uv",
                     "ok",
                     detail=f"{ver} ({p.get('path', 'managed')})",
                 )
     except json.JSONDecodeError:
         pass
     return CheckResult(
-        f"Python {EXPECTED_PY} disponible vía uv",
+        f"Python {EXPECTED_PY} available via uv",
         "fail",
-        detail=f"ninguna versión {EXPECTED_PY}.x instalada",
-        hint=f"Instalá con: uv python install {EXPECTED_PY}",
+        detail=f"no {EXPECTED_PY}.x version installed",
+        hint=f"Install with: uv python install {EXPECTED_PY}",
     )
 
 
@@ -128,16 +128,16 @@ def check_venv(venv: Path, label: str) -> CheckResult:
         return CheckResult(
             f"{label} ({venv.name})",
             "fail",
-            detail="no existe",
-            hint=f"Ejecutá: ./scripts/setup.sh",
+            detail="does not exist",
+            hint=f"Run: ./scripts/setup.sh",
         )
     py = _venv_python(venv)
     if not py:
         return CheckResult(
             f"{label} ({venv.name})",
             "fail",
-            detail="venv corrupto (sin bin/python)",
-            hint=f"Recreá con: ./scripts/setup.sh --recreate",
+            detail="corrupt venv (no bin/python)",
+            hint=f"Recreate with: ./scripts/setup.sh --recreate",
         )
     code, out, _ = _run([str(py), "--version"])
     py_version = out.split(" ", 1)[-1] if code == 0 else "?"
@@ -145,24 +145,24 @@ def check_venv(venv: Path, label: str) -> CheckResult:
         return CheckResult(
             f"{label} ({venv.name})",
             "warn",
-            detail=f"Python {py_version}, esperado {EXPECTED_PY}.x",
-            hint="Posiblemente el venv quedó con Python viejo. Recreá con --recreate.",
+            detail=f"Python {py_version}, expected {EXPECTED_PY}.x",
+            hint="The venv may have been left with an old Python. Recreate with --recreate.",
         )
-    # Contar paquetes via filesystem (más confiable que `pip list` porque los
-    # venvs creados con `uv venv` no traen pip por default).
+    # Count packages via filesystem (more reliable than `pip list` because
+    # venvs created with `uv venv` don't ship pip by default).
     site_packages = next(venv.glob("lib/python*/site-packages"), None)
     n_pkgs = len(list(site_packages.glob("*.dist-info"))) if site_packages else "?"
     return CheckResult(
         f"{label} ({venv.name})",
         "ok",
-        detail=f"Python {py_version}, {n_pkgs} paquetes",
+        detail=f"Python {py_version}, {n_pkgs} packages",
     )
 
 
 def check_jarvis_importable() -> CheckResult:
     py = _venv_python(VENV_MAIN)
     if not py:
-        return CheckResult("Jarvis core importable", "skip", detail=".venv inexistente")
+        return CheckResult("Jarvis core importable", "skip", detail=".venv does not exist")
     code, out, err = _run(
         [str(py), "-c", "import jarvis.cli; import jarvis.transcribe; import jarvis.diarize"],
         timeout=30,
@@ -172,17 +172,17 @@ def check_jarvis_importable() -> CheckResult:
     return CheckResult(
         "Jarvis core importable",
         "fail",
-        detail=err.splitlines()[-1] if err else "fallo desconocido",
-        hint="Verificá deps con: ./scripts/setup.sh",
+        detail=err.splitlines()[-1] if err else "unknown failure",
+        hint="Check deps with: ./scripts/setup.sh",
     )
 
 
 def check_faster_whisper() -> CheckResult:
     ok, info = _venv_can_import(VENV_MAIN, "faster_whisper")
     if ok:
-        return CheckResult("faster-whisper funcional", "ok", detail=f"v{info}")
+        return CheckResult("faster-whisper functional", "ok", detail=f"v{info}")
     return CheckResult(
-        "faster-whisper funcional",
+        "faster-whisper functional",
         "fail",
         detail=info,
         hint="./scripts/setup.sh",
@@ -192,9 +192,9 @@ def check_faster_whisper() -> CheckResult:
 def check_pyannote() -> CheckResult:
     ok, info = _venv_can_import(VENV_MAIN, "pyannote.audio")
     if ok:
-        return CheckResult("pyannote.audio funcional", "ok", detail=f"v{info}")
+        return CheckResult("pyannote.audio functional", "ok", detail=f"v{info}")
     return CheckResult(
-        "pyannote.audio funcional",
+        "pyannote.audio functional",
         "fail",
         detail=info,
         hint="./scripts/setup.sh",
@@ -202,32 +202,32 @@ def check_pyannote() -> CheckResult:
 
 
 def check_cuda_libs() -> CheckResult:
-    """Verifica que las libs CUDA críticas (libcublas.so.12, libcudnn) existan
-    en el venv principal Y que se puedan cargar (haciendo un import de
-    faster_whisper que las dlopen-ea internamente)."""
+    """Verifies that the critical CUDA libs (libcublas.so.12, libcudnn) exist
+    in the main venv AND can be loaded (by importing faster_whisper which
+    dlopen-s them internally)."""
     py = _venv_python(VENV_MAIN)
     if not py:
-        return CheckResult("CUDA libs (libcublas.so.12)", "skip", detail=".venv inexistente")
+        return CheckResult("CUDA libs (libcublas.so.12)", "skip", detail=".venv does not exist")
 
     if sys.platform != "linux":
         return CheckResult(
             "CUDA libs (libcublas.so.12)", "skip",
-            detail=f"no aplica en {sys.platform} (CUDA solo en Linux)",
+            detail=f"does not apply on {sys.platform} (CUDA only on Linux)",
         )
 
-    # Buscar libcublas.so.12 en site-packages del venv.
+    # Look up libcublas.so.12 in the venv's site-packages.
     code, out, _ = _run([str(py), "-c", "import site; print(site.getsitepackages()[0])"])
     if code != 0:
-        return CheckResult("CUDA libs (libcublas.so.12)", "warn", detail="no pude detectar site-packages")
+        return CheckResult("CUDA libs (libcublas.so.12)", "warn", detail="could not detect site-packages")
     site_pkgs = Path(out)
     found = list(site_pkgs.glob("**/libcublas.so.12*"))
     if not found:
         return CheckResult(
             "CUDA libs (libcublas.so.12)", "fail",
-            detail=f"no encontrado en {site_pkgs}",
+            detail=f"not found in {site_pkgs}",
             hint=(
-                "Si tenés GPU NVIDIA: ./scripts/setup.sh (torch >=2.7,<2.9 trae libcublas.so.12 bundled).\n"
-                "Si no tenés GPU: ignorar (faster-whisper caerá a CPU)."
+                "If you have an NVIDIA GPU: ./scripts/setup.sh (torch >=2.7,<2.9 ships libcublas.so.12 bundled).\n"
+                "If you don't have a GPU: ignore (faster-whisper will fall back to CPU)."
             ),
         )
     return CheckResult("CUDA libs (libcublas.so.12)", "ok", detail=f"{found[0].name}")
@@ -236,53 +236,53 @@ def check_cuda_libs() -> CheckResult:
 def check_gpu_nvidia() -> CheckResult:
     if not _which("nvidia-smi"):
         return CheckResult(
-            "GPU NVIDIA",
+            "NVIDIA GPU",
             "skip",
-            detail="nvidia-smi no encontrado (sin GPU NVIDIA o driver no instalado)",
+            detail="nvidia-smi not found (no NVIDIA GPU or driver not installed)",
         )
     code, out, _ = _run(
         ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
     )
     if code != 0 or not out:
         return CheckResult(
-            "GPU NVIDIA",
+            "NVIDIA GPU",
             "warn",
-            detail="nvidia-smi sin respuesta",
-            hint="Driver puede estar mal instalado",
+            detail="nvidia-smi did not respond",
+            hint="Driver may be misinstalled",
         )
-    return CheckResult("GPU NVIDIA", "ok", detail=out)
+    return CheckResult("NVIDIA GPU", "ok", detail=out)
 
 
 def check_hf_token() -> CheckResult:
     token = os.environ.get("HF_TOKEN", "")
     if not token:
         return CheckResult(
-            "HF_TOKEN exportado",
+            "HF_TOKEN exported",
             "warn",
-            detail="no seteado",
+            detail="not set",
             hint=(
-                "Sin él, diarización con pyannote/whisperx no funciona.\n"
-                "    1. Generá token: https://hf.co/settings/tokens\n"
-                "    2. Exportá: export HF_TOKEN=hf_xxx"
+                "Without it, diarization with pyannote/whisperx will not work.\n"
+                "    1. Generate a token: https://hf.co/settings/tokens\n"
+                "    2. Export it: export HF_TOKEN=hf_xxx"
             ),
         )
     masked = f"{token[:7]}...{token[-4:]}" if len(token) > 11 else "***"
-    return CheckResult("HF_TOKEN exportado", "ok", detail=masked)
+    return CheckResult("HF_TOKEN exported", "ok", detail=masked)
 
 
 def check_hf_models_accessible(quick: bool) -> CheckResult:
     if quick:
-        return CheckResult("Acceso a modelos HF gated", "skip", detail="--quick: omitido")
+        return CheckResult("Access to gated HF models", "skip", detail="--quick: skipped")
     token = os.environ.get("HF_TOKEN", "")
     if not token:
         return CheckResult(
-            "Acceso a modelos HF gated",
+            "Access to gated HF models",
             "skip",
-            detail="HF_TOKEN no seteado (ver check anterior)",
+            detail="HF_TOKEN not set (see previous check)",
         )
     py = _venv_python(VENV_MAIN)
     if not py:
-        return CheckResult("Acceso a modelos HF gated", "skip", detail=".venv inexistente")
+        return CheckResult("Access to gated HF models", "skip", detail=".venv does not exist")
 
     code, out, _ = _run(
         [
@@ -310,46 +310,46 @@ def check_hf_models_accessible(quick: bool) -> CheckResult:
     )
     if code != 0:
         return CheckResult(
-            "Acceso a modelos HF gated",
+            "Access to gated HF models",
             "warn",
-            detail="no pude verificar (offline o HF caído)",
+            detail="could not verify (offline or HF down)",
         )
     try:
         results = json.loads(out)
     except json.JSONDecodeError:
-        return CheckResult("Acceso a modelos HF gated", "warn", detail="output inválido")
+        return CheckResult("Access to gated HF models", "warn", detail="invalid output")
     gated = [m for m, s in results if s == "gated"]
     other_errors = [(m, s) for m, s in results if s not in ("ok", "gated")]
     if not gated and not other_errors:
         return CheckResult(
-            "Acceso a modelos HF gated", "ok",
-            detail=f"{len(results)} modelos accesibles",
+            "Access to gated HF models", "ok",
+            detail=f"{len(results)} models accessible",
         )
     if gated:
-        hint_lines = ["Aceptá términos (1 click cada uno):"]
+        hint_lines = ["Accept the terms (1 click each):"]
         for m in gated:
             hint_lines.append(f"      https://hf.co/{m}")
         return CheckResult(
-            "Acceso a modelos HF gated",
+            "Access to gated HF models",
             "fail",
-            detail=f"{len(gated)} modelo(s) gated sin consentimiento",
+            detail=f"{len(gated)} gated model(s) without consent",
             hint="\n    ".join(hint_lines),
         )
     return CheckResult(
-        "Acceso a modelos HF gated",
+        "Access to gated HF models",
         "warn",
-        detail=f"otros errores: {other_errors}",
+        detail=f"other errors: {other_errors}",
     )
 
 
 def check_whisperx() -> CheckResult:
-    """Verifica que WhisperX esté instalado en el venv principal.
+    """Verifies that WhisperX is installed in the main venv.
 
-    Desde 2026-05-17 vive en .venv (unificado, no más .venv-whisperx aparte).
+    Since 2026-05-17 it lives in .venv (unified, no more separate .venv-whisperx).
     """
     py = _venv_python(VENV_MAIN)
     if not py:
-        return CheckResult("WhisperX (en .venv)", "fail", detail=".venv corrupto")
+        return CheckResult("WhisperX (in .venv)", "fail", detail=".venv corrupt")
     code, out, err = _run(
         [
             str(py), "-c",
@@ -360,24 +360,24 @@ def check_whisperx() -> CheckResult:
         timeout=30,
     )
     if code == 0:
-        return CheckResult("WhisperX (en .venv)", "ok", detail=f"v{out}")
+        return CheckResult("WhisperX (in .venv)", "ok", detail=f"v{out}")
     return CheckResult(
-        "WhisperX (en .venv)",
+        "WhisperX (in .venv)",
         "fail",
-        detail=(err.splitlines()[-1] if err else "import falló"),
+        detail=(err.splitlines()[-1] if err else "import failed"),
         hint="./scripts/setup.sh --recreate",
     )
 
 
 def check_legacy_venv_whisperx() -> CheckResult:
-    """Avisa si quedó un .venv-whisperx/ legacy (ya no se necesita)."""
+    """Warns if a legacy .venv-whisperx/ is left over (no longer needed)."""
     if not VENV_WHISPERX_LEGACY.exists():
         return CheckResult(
-            "Sin .venv-whisperx legacy",
+            "No legacy .venv-whisperx",
             "ok",
-            detail="(WhisperX vive en .venv ahora)",
+            detail="(WhisperX now lives in .venv)",
         )
-    # Calcular tamaño aproximado para motivar la limpieza.
+    # Compute approximate size to motivate cleanup.
     try:
         size_bytes = sum(
             f.stat().st_size
@@ -389,29 +389,29 @@ def check_legacy_venv_whisperx() -> CheckResult:
     except OSError:
         size_str = "?"
     return CheckResult(
-        "Sin .venv-whisperx legacy",
+        "No legacy .venv-whisperx",
         "warn",
-        detail=f".venv-whisperx/ existe ({size_str}, ya no se usa)",
-        hint=f"Borrá para liberar disco: rm -rf {VENV_WHISPERX_LEGACY}",
+        detail=f".venv-whisperx/ exists ({size_str}, no longer used)",
+        hint=f"Delete to free disk space: rm -rf {VENV_WHISPERX_LEGACY}",
     )
 
 
 def check_audio_capture() -> CheckResult:
-    """Verifica que ffmpeg y un backend de audio (pulse/pipewire/coreaudio) estén OK."""
+    """Verifies that ffmpeg and an audio backend (pulse/pipewire/coreaudio) are OK."""
     if not _which("ffmpeg"):
         return CheckResult(
-            "ffmpeg disponible",
+            "ffmpeg available",
             "fail",
-            detail="ffmpeg no encontrado en PATH",
+            detail="ffmpeg not found in PATH",
             hint="Linux: sudo pacman -S ffmpeg (Arch) / apt install ffmpeg (Debian)\n    macOS: brew install ffmpeg",
         )
     code, out, _ = _run(["ffmpeg", "-version"])
     version = out.splitlines()[0] if code == 0 else "?"
-    return CheckResult("ffmpeg disponible", "ok", detail=version.split(" version ")[-1].split(" ")[0])
+    return CheckResult("ffmpeg available", "ok", detail=version.split(" version ")[-1].split(" ")[0])
 
 
 def check_audio_backend() -> CheckResult:
-    """OS-specific: detecta el backend de captura."""
+    """OS-specific: detects the capture backend."""
     if sys.platform == "linux":
         if _which("pactl"):
             code, out, _ = _run(["pactl", "info"])
@@ -421,26 +421,26 @@ def check_audio_backend() -> CheckResult:
         return CheckResult(
             "Audio backend (Linux)",
             "fail",
-            detail="pactl no funcional",
-            hint="Instalá pulseaudio o pipewire",
+            detail="pactl not functional",
+            hint="Install pulseaudio or pipewire",
         )
     if sys.platform == "darwin":
         return CheckResult(
             "Audio backend (macOS)",
             "warn",
-            detail="CoreAudio asumido; para captura de salida del sistema necesitás BlackHole o Loopback",
+            detail="CoreAudio assumed; capturing system output requires BlackHole or Loopback",
             hint="brew install blackhole-2ch",
         )
-    return CheckResult("Audio backend", "skip", detail=f"{sys.platform} no soportado")
+    return CheckResult("Audio backend", "skip", detail=f"{sys.platform} not supported")
 
 
 # ---------- Runner ----------
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--quick", action="store_true", help="Solo checks rápidos (sin red).")
-    ap.add_argument("--verbose", "-v", action="store_true", help="Mostrar más detalle.")
-    ap.add_argument("--no-color", action="store_true", help="Sin colores ANSI.")
+    ap.add_argument("--quick", action="store_true", help="Only fast checks (no network).")
+    ap.add_argument("--verbose", "-v", action="store_true", help="Show more detail.")
+    ap.add_argument("--no-color", action="store_true", help="Disable ANSI colors.")
     args = ap.parse_args()
 
     if args.no_color or not sys.stdout.isatty():
@@ -452,7 +452,7 @@ def main() -> int:
     checks: list[Callable[[], CheckResult]] = [
         check_uv,
         check_python_target,
-        lambda: check_venv(VENV_MAIN, "Venv principal"),
+        lambda: check_venv(VENV_MAIN, "Main venv"),
         check_jarvis_importable,
         check_faster_whisper,
         check_pyannote,
@@ -481,7 +481,7 @@ def main() -> int:
             for line in r.hint.split("\n"):
                 print(f"   {C_DIM}→ {line}{C_RESET}")
 
-    # Resumen
+    # Summary
     n_ok = sum(1 for r in results if r.status == "ok")
     n_warn = sum(1 for r in results if r.status == "warn")
     n_fail = sum(1 for r in results if r.status == "fail")
@@ -490,19 +490,19 @@ def main() -> int:
     summary = (
         f"{C_GREEN}{n_ok} OK{C_RESET}"
         + (f", {C_YELLOW}{n_warn} warning(s){C_RESET}" if n_warn else "")
-        + (f", {C_RED}{n_fail} error(es){C_RESET}" if n_fail else "")
+        + (f", {C_RED}{n_fail} error(s){C_RESET}" if n_fail else "")
         + (f", {C_DIM}{n_skip} skip{C_RESET}" if n_skip else "")
     )
-    print(f"Resumen: {summary}")
+    print(f"Summary: {summary}")
 
     if n_fail:
-        print(f"\n{C_RED}Hay errores que impiden correr Jarvis correctamente.{C_RESET}")
-        print("Revisá los hints arriba (líneas con →).")
+        print(f"\n{C_RED}There are errors preventing Jarvis from running correctly.{C_RESET}")
+        print("Review the hints above (lines with →).")
         return 1
     if n_warn:
-        print(f"\n{C_YELLOW}Hay warnings: Jarvis puede correr pero con limitaciones.{C_RESET}")
+        print(f"\n{C_YELLOW}There are warnings: Jarvis can run but with limitations.{C_RESET}")
     else:
-        print(f"\n{C_GREEN}Todo verde. Estás listo para correr Jarvis:{C_RESET}")
+        print(f"\n{C_GREEN}All green. You're ready to run Jarvis:{C_RESET}")
         print(f"  {C_BLUE}.venv/bin/python jarvis_dual.py --diarize whisperx{C_RESET}")
     return 0
 

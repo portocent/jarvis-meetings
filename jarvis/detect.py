@@ -1,9 +1,9 @@
-"""Detección de dispositivos de audio y contexto de ventana, cross-platform.
+"""Cross-platform detection of audio devices and active-window context.
 
-Linux: PipeWire/PulseAudio vía `pactl`. Window via `hyprctl`, `swaymsg`, `xdotool`.
-macOS: avfoundation; el sistema requiere un dispositivo virtual (ej. BlackHole)
-   indicado por la variable JARVIS_MONITOR (ej. ":1").
-Windows: dshow; usa JARVIS_MIC / JARVIS_MONITOR para overrides.
+Linux: PipeWire/PulseAudio via `pactl`. Window via `hyprctl`, `swaymsg`, `xdotool`.
+macOS: avfoundation; the system audio requires a virtual device (e.g. BlackHole)
+   pointed at by the JARVIS_MONITOR variable (e.g. ":1").
+Windows: dshow; use JARVIS_MIC / JARVIS_MONITOR for overrides.
 """
 
 from __future__ import annotations
@@ -32,10 +32,10 @@ def detect_audio_sources(
     mic_override: str | None = None,
     monitor_override: str | None = None,
 ) -> AudioSources:
-    """Detecta los dispositivos de mic + monitor del sistema.
+    """Detect the system's mic + monitor devices.
 
-    Si `mic_override` / `monitor_override` están presentes se usan tal cual,
-    saltando la auto-detección. Útil para multi-sink/Bluetooth/etc.
+    If `mic_override` / `monitor_override` are present they are used as-is,
+    skipping auto-detection. Useful for multi-sink/Bluetooth/etc.
     """
     if SYSTEM == "Linux":
         return _linux_sources(mic_override, monitor_override)
@@ -43,19 +43,19 @@ def detect_audio_sources(
         return _macos_sources(mic_override, monitor_override)
     if SYSTEM == "Windows":
         return _windows_sources(mic_override, monitor_override)
-    raise RuntimeError(f"Plataforma no soportada: {SYSTEM}")
+    raise RuntimeError(f"Unsupported platform: {SYSTEM}")
 
 
 def list_pactl_devices() -> tuple[list[str], list[str], str, str]:
-    """Devuelve `(mics, sinks, default_mic, default_sink)` para Linux.
+    """Return `(mics, sinks, default_mic, default_sink)` for Linux.
 
-    `mics` excluye los `.monitor`. Sirve de base al picker interactivo y al
-    sistema de overrides. En otras plataformas lanza NotImplementedError.
+    `mics` excludes `.monitor` entries. Used by the interactive picker and
+    the override system. On other platforms it raises NotImplementedError.
     """
     if SYSTEM != "Linux":
         raise NotImplementedError(
-            "Listado de dispositivos sólo implementado para Linux. "
-            "En macOS/Windows usa `ffmpeg -list_devices` y JARVIS_MIC/JARVIS_MONITOR."
+            "Device listing is only implemented for Linux. "
+            "On macOS/Windows use `ffmpeg -list_devices` and JARVIS_MIC/JARVIS_MONITOR."
         )
     sources = _list_pactl("sources")
     sinks = _list_pactl("sinks")
@@ -75,7 +75,7 @@ def list_pactl_devices() -> tuple[list[str], list[str], str, str]:
 
 
 def shorten_pactl_name(name: str) -> str:
-    """Versión legible de un nombre pactl para mostrar al usuario."""
+    """Readable version of a pactl name for display to the user."""
     if not name:
         return ""
     short = name
@@ -92,27 +92,27 @@ def shorten_pactl_name(name: str) -> str:
 
 
 def list_audio_devices() -> str:
-    """Devuelve un volcado legible de los dispositivos de audio disponibles."""
+    """Return a readable dump of the available audio devices."""
     if SYSTEM == "Linux":
         return _linux_list_devices()
     if SYSTEM == "Darwin":
         return (
-            "macOS: ejecuta\n"
+            "macOS: run\n"
             "    ffmpeg -f avfoundation -list_devices true -i \"\"\n"
-            "y exporta JARVIS_MIC / JARVIS_MONITOR o usa --mic-source / --monitor-source."
+            "and export JARVIS_MIC / JARVIS_MONITOR or use --mic-source / --monitor-source."
         )
     if SYSTEM == "Windows":
         return (
-            "Windows: ejecuta\n"
+            "Windows: run\n"
             "    ffmpeg -f dshow -list_devices true -i dummy\n"
-            "y exporta JARVIS_MIC / JARVIS_MONITOR o usa --mic-source / --monitor-source."
+            "and export JARVIS_MIC / JARVIS_MONITOR or use --mic-source / --monitor-source."
         )
-    return f"Plataforma no soportada: {SYSTEM}"
+    return f"Unsupported platform: {SYSTEM}"
 
 
 def _linux_list_devices() -> str:
     if not shutil.which("pactl"):
-        return "pactl no encontrado. Instala PipeWire o PulseAudio."
+        return "pactl not found. Install PipeWire or PulseAudio."
     out_lines: list[str] = []
     try:
         default_sink = subprocess.check_output(
@@ -132,9 +132,9 @@ def _linux_list_devices() -> str:
             ["pactl", "list", "sources", "short"], text=True
         ).splitlines()
     except subprocess.CalledProcessError as e:
-        return f"pactl falló: {e}"
+        return f"pactl failed: {e}"
 
-    out_lines.append("=== Sinks (salidas; el monitor de uno será 'others') ===")
+    out_lines.append("=== Sinks (outputs; one of their monitors becomes 'others') ===")
     for line in sinks:
         cols = line.split("\t")
         if len(cols) < 2:
@@ -145,23 +145,23 @@ def _linux_list_devices() -> str:
         out_lines.append(f"      monitor: {name}.monitor")
 
     out_lines.append("")
-    out_lines.append("=== Sources (entradas reales; serían 'mic') ===")
+    out_lines.append("=== Sources (real inputs; would be 'mic') ===")
     for line in sources:
         cols = line.split("\t")
         if len(cols) < 2:
             continue
         name = cols[1]
-        # Filtrar monitors para que la lista de "mic candidates" no esté llena de ruido
+        # Filter out monitors so the "mic candidates" list isn't full of noise
         is_monitor = name.endswith(".monitor")
         mark = "  * " if name == default_source else "    "
-        suffix = "  [monitor — NO usar como --mic-source]" if is_monitor else ""
+        suffix = "  [monitor — DO NOT use as --mic-source]" if is_monitor else ""
         out_lines.append(f"{mark}{name}{suffix}")
 
     out_lines.append("")
-    out_lines.append("Uso:")
-    out_lines.append("  --mic-source NAME       sobreescribe el mic")
-    out_lines.append("  --monitor-source NAME   sobreescribe el monitor del sistema")
-    out_lines.append("  (sin overrides usa los marcados con *)")
+    out_lines.append("Usage:")
+    out_lines.append("  --mic-source NAME       overrides the mic")
+    out_lines.append("  --monitor-source NAME   overrides the system monitor")
+    out_lines.append("  (without overrides the ones marked with * are used)")
     return "\n".join(out_lines)
 
 
@@ -170,15 +170,15 @@ def _linux_sources(
     monitor_override: str | None = None,
 ) -> AudioSources:
     if not shutil.which("pactl"):
-        raise RuntimeError("pactl no encontrado. Instala PipeWire o PulseAudio.")
+        raise RuntimeError("pactl not found. Install PipeWire or PulseAudio.")
     try:
         sink = subprocess.check_output(["pactl", "get-default-sink"], text=True).strip()
         source = subprocess.check_output(["pactl", "get-default-source"], text=True).strip()
     except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"pactl falló: {e}") from e
+        raise RuntimeError(f"pactl failed: {e}") from e
 
     if not sink or not source:
-        raise RuntimeError("No se pudo determinar el sink/source por defecto en pactl.")
+        raise RuntimeError("Could not determine the default sink/source from pactl.")
 
     sinks = _list_pactl("sinks")
     sources = _list_pactl("sources")
@@ -190,10 +190,10 @@ def _linux_sources(
         mic = source
 
     if monitor_override:
-        # El override puede ser:
-        #   - un monitor ya con `.monitor` (lo usamos tal cual)
-        #   - el nombre exacto de un sink (le añadimos `.monitor`)
-        #   - un substring case-insensitive que matchee un sink
+        # The override may be:
+        #   - a monitor already ending in `.monitor` (use it as-is)
+        #   - the exact name of a sink (we append `.monitor`)
+        #   - a case-insensitive substring matching a sink
         if monitor_override.endswith(".monitor"):
             monitor = monitor_override
         else:
@@ -210,7 +210,7 @@ def _linux_sources(
 
 
 def _list_pactl(kind: str) -> list[str]:
-    """Lista nombres cortos de sinks/sources via `pactl list <kind> short`."""
+    """List short names of sinks/sources via `pactl list <kind> short`."""
     try:
         out = subprocess.check_output(
             ["pactl", "list", kind, "short"], text=True
@@ -226,12 +226,12 @@ def _list_pactl(kind: str) -> list[str]:
 
 
 def _resolve_pactl_name(value: str, candidates: list[str], kind: str) -> str:
-    """Devuelve el nombre completo del device según `value`.
+    """Return the full device name based on `value`.
 
-    Si `value` ya está en `candidates` (match exacto) lo devuelve tal cual.
-    Si no, intenta substring case-insensitive sobre `candidates`.
-    Si encuentra exactamente uno, lo devuelve.
-    Si encuentra varios o ninguno, lanza RuntimeError con la lista de opciones.
+    If `value` is already in `candidates` (exact match) it is returned as-is.
+    Otherwise tries a case-insensitive substring match over `candidates`.
+    If exactly one match is found, it is returned.
+    If several or none are found, RuntimeError is raised with the list of options.
     """
     if value in candidates:
         return value
@@ -240,15 +240,15 @@ def _resolve_pactl_name(value: str, candidates: list[str], kind: str) -> str:
     if len(matches) == 1:
         return matches[0]
     if len(matches) == 0:
-        listed = "\n  ".join(candidates) or "(ninguno)"
+        listed = "\n  ".join(candidates) or "(none)"
         raise RuntimeError(
-            f"'{value}' no coincide con ningún {kind}.\n"
-            f"Opciones disponibles:\n  {listed}"
+            f"'{value}' does not match any {kind}.\n"
+            f"Available options:\n  {listed}"
         )
     listed = "\n  ".join(matches)
     raise RuntimeError(
-        f"'{value}' coincide con varios {kind}s (ambiguo):\n  {listed}\n"
-        f"Sé más específico o pasa el nombre exacto."
+        f"'{value}' matches several {kind}s (ambiguous):\n  {listed}\n"
+        f"Be more specific or pass the exact name."
     )
 
 
@@ -260,9 +260,9 @@ def _macos_sources(
     monitor = monitor_override or os.environ.get("JARVIS_MONITOR")
     if not monitor:
         raise RuntimeError(
-            "En macOS necesitas un dispositivo virtual para capturar el audio del sistema "
-            "(p.ej. BlackHole 2ch). Exporta JARVIS_MONITOR=:<index> con el índice de avfoundation "
-            "o usa --monitor-source. Lista dispositivos con --list-sources."
+            "On macOS you need a virtual device to capture system audio "
+            "(e.g. BlackHole 2ch). Export JARVIS_MONITOR=:<index> with the avfoundation index "
+            "or use --monitor-source. List devices with --list-sources."
         )
     return AudioSources(
         mic_input=mic, mic_format="avfoundation",
@@ -279,8 +279,8 @@ def _windows_sources(
     monitor = monitor_override or os.environ.get("JARVIS_MONITOR")
     if not mic or not monitor:
         raise RuntimeError(
-            "En Windows define JARVIS_MIC y JARVIS_MONITOR (env o --mic-source/--monitor-source) "
-            "con nombres de dispositivos dshow. Lista con --list-sources."
+            "On Windows set JARVIS_MIC and JARVIS_MONITOR (env or --mic-source/--monitor-source) "
+            "with dshow device names. List them with --list-sources."
         )
     return AudioSources(
         mic_input=mic, mic_format="dshow",
@@ -290,7 +290,7 @@ def _windows_sources(
 
 
 # ---------------------------------------------------------------------------
-# Ventana activa / app de origen
+# Active window / source app
 # ---------------------------------------------------------------------------
 
 def get_active_window_title() -> str:

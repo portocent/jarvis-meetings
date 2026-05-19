@@ -1,11 +1,11 @@
-"""Runner subprocess de WhisperX, llamado por Jarvis cuando `--diarize whisperx`.
+"""WhisperX subprocess runner, invoked by Jarvis when `--diarize whisperx`.
 
-Desde 2026-05-17 vive en el mismo venv que Jarvis (antes había uno aislado).
-Lo seguimos ejecutando como subprocess para aislar VRAM: Jarvis libera el
-modelo live con `transcriber.unload()` antes de invocarlo, evitando CUDA OOM
-en GPUs medianas (8-12 GB).
+Since 2026-05-17 it lives in the same venv as Jarvis (previously it had its own).
+We still run it as a subprocess to isolate VRAM: Jarvis frees the live model
+with `transcriber.unload()` before calling it, avoiding CUDA OOM on mid-range
+GPUs (8-12 GB).
 
-Contract de invocación (Jarvis → este script):
+Invocation contract (Jarvis → this script):
 
     .venv/bin/python tools/run_whisperx.py \\
         --audio <path.wav> \\
@@ -16,21 +16,21 @@ Contract de invocación (Jarvis → este script):
         --max-speakers 3 \\
         --hf-token-env HF_TOKEN
 
-El output es un JSON con structure estable que Jarvis sabe leer. Cualquier
-error fatal va a stderr con prefijo `[whisperx-runner]` y el script sale
-con exit code != 0.
+The output is a JSON with a stable structure that Jarvis knows how to read. Any
+fatal error goes to stderr with the prefix `[whisperx-runner]` and the script
+exits with a non-zero exit code.
 
 JSON schema:
 {
     "audio_duration_s": float,
     "timings": {"whisper": float, "align": float, "diarize": float, "total": float},
     "language": str,
-    "speakers": [str, ...],          # IDs únicos detectados (SPEAKER_XX)
+    "speakers": [str, ...],          # unique IDs detected (SPEAKER_XX)
     "n_words": int,
     "segments": [
         {
             "start": float, "end": float, "text": str,
-            "speaker": str | null,   # mayoritario del segmento
+            "speaker": str | null,   # majority speaker of the segment
             "words": [
                 {"word": str, "start": float, "end": float, "speaker": str | null},
                 ...
@@ -49,8 +49,8 @@ import sys
 import time
 from pathlib import Path
 
-# WhisperX y deps grandes se importan después del parsing para que `--help`
-# sea instantáneo y los errores de argv se reporten antes de cargar torch.
+# WhisperX and heavy deps are imported after parsing so that `--help`
+# is instant and argv errors are reported before loading torch.
 
 
 def log(msg: str) -> None:
@@ -64,20 +64,20 @@ def die(msg: str, code: int = 1) -> "NoReturn":  # type: ignore[name-defined]
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--audio", type=Path, required=True, help="WAV de entrada.")
+    p.add_argument("--audio", type=Path, required=True, help="Input WAV.")
     p.add_argument("--output-json", type=Path, required=True,
-                   help="Ruta donde escribir el JSON con segments + words + speakers.")
-    p.add_argument("--model", default="large-v3", help="Modelo Whisper.")
-    p.add_argument("--lang", default="en", help="Idioma forzado (en/es/...).")
+                   help="Path to write the JSON with segments + words + speakers.")
+    p.add_argument("--model", default="large-v3", help="Whisper model.")
+    p.add_argument("--lang", default="en", help="Forced language (en/es/...).")
     p.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     p.add_argument("--compute-type", default="int8")
     p.add_argument("--batch-size", type=int, default=16,
-                   help="Batch size de inferencia (default 16, oficial de "
-                        "WhisperX; OK en GPUs con ≥10 GB libres). El runner "
-                        "hace retry automático bajando a batch//2 ante CUDA OOM "
-                        "hasta 2 antes de abortar.")
+                   help="Inference batch size (default 16, the official "
+                        "WhisperX value; OK on GPUs with ≥10 GB free). The runner "
+                        "automatically retries with batch//2 on CUDA OOM, "
+                        "down to 2 before aborting.")
     p.add_argument("--cpu-threads", type=int, default=0,
-                   help="Threads de CPU (solo aplica si device=cpu). 0 = "
+                   help="CPU threads (only applies when device=cpu). 0 = "
                         "autodetect (os.cpu_count()).")
     p.add_argument("--num-speakers", type=int, default=None)
     p.add_argument("--min-speakers", type=int, default=None)
@@ -85,17 +85,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--hf-token-env", default="HF_TOKEN")
     p.add_argument(
         "--diar-model", default=None,
-        help="Override del pipeline de diarización (default: el que WhisperX elija).",
+        help="Override for the diarization pipeline (default: whatever WhisperX picks).",
     )
     return p.parse_args()
 
 
 def _setup_cpu_threading(n_threads: int) -> int:
-    """Configura threading para que CPU sature todos los cores disponibles.
+    """Configures threading so the CPU saturates all available cores.
 
-    Setea BLAS env vars (OMP/MKL/OpenBLAS) que afectan torch alignment y
-    pyannote. Para CTranslate2 (Whisper) usar `threads=` en `load_model`
-    aparte. Llamar ANTES de importar torch/whisperx para que tenga efecto.
+    Sets BLAS env vars (OMP/MKL/OpenBLAS) that affect torch alignment and
+    pyannote. For CTranslate2 (Whisper) use `threads=` in `load_model`
+    separately. Call BEFORE importing torch/whisperx so it takes effect.
     """
     if n_threads <= 0:
         n_threads = os.cpu_count() or 1
@@ -110,24 +110,24 @@ def main() -> None:
     args = parse_args()
 
     if not args.audio.exists():
-        die(f"No existe el audio: {args.audio}")
+        die(f"Audio does not exist: {args.audio}")
     hf_token = os.environ.get(args.hf_token_env)
     if not hf_token:
-        die(f"Falta el token de Hugging Face en ${args.hf_token_env}")
+        die(f"Missing the Hugging Face token in ${args.hf_token_env}")
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
 
-    # Setup threading ANTES de imports pesados (BLAS/OpenMP leen env vars al init).
+    # Set up threading BEFORE heavy imports (BLAS/OpenMP read env vars at init).
     if args.device == "cpu":
         effective_threads = _setup_cpu_threading(args.cpu_threads)
     else:
         effective_threads = 0
 
-    # Imports pesados después de validar argv y setear env.
+    # Heavy imports after validating argv and setting env.
     import whisperx
     from whisperx.diarize import DiarizationPipeline, assign_word_speakers
 
     if args.device == "cpu":
-        # torch (alignment wav2vec2 + pyannote diarization) usa sus propios pools.
+        # torch (wav2vec2 alignment + pyannote diarization) uses its own pools.
         try:
             import torch
             torch.set_num_threads(effective_threads)
@@ -139,7 +139,7 @@ def main() -> None:
     log(f"audio={args.audio.name}  model={args.model}  device={args.device}"
         + (f"  cpu_threads={effective_threads}" if args.device == "cpu" else ""))
 
-    # --- Cargar audio (resample 16k mono) ---
+    # --- Load audio (resample to 16k mono) ---
     audio = whisperx.load_audio(str(args.audio))
     audio_duration_s = len(audio) / 16000
     log(f"audio_duration={audio_duration_s:.1f}s")
@@ -152,26 +152,26 @@ def main() -> None:
         "language": args.lang,
     }
     if args.device == "cpu":
-        # CT2 default es threads=4. Para CPUs de 16-32 cores subir esto
-        # da 2-3× speedup sin tradeoffs.
+        # CT2 default is threads=4. On 16-32 core CPUs, bumping this
+        # gives a 2-3× speedup with no tradeoffs.
         load_kwargs["threads"] = effective_threads
     asr = whisperx.load_model(args.model, **load_kwargs)
-    # Retry-on-OOM: si CUDA OOM, bajar batch_size a la mitad hasta 2. Esto evita
-    # abortar la sesión por VRAM ocupada por otros procesos (browser, IDE, etc.).
+    # Retry-on-OOM: on CUDA OOM, halve batch_size down to 2. This avoids
+    # aborting the session due to VRAM held by other processes (browser, IDE, etc.).
     batch = args.batch_size
     transcribe_result = None
     while batch >= 2:
         try:
             transcribe_result = asr.transcribe(audio, batch_size=batch, language=args.lang)
             if batch != args.batch_size:
-                log(f"⚠️  batch_size bajó de {args.batch_size} a {batch} por CUDA OOM "
-                    f"(considerá reducir el default en [diarize.whisperx].batch_size).")
+                log(f"⚠️  batch_size dropped from {args.batch_size} to {batch} due to CUDA OOM "
+                    f"(consider lowering the default in [diarize.whisperx].batch_size).")
             break
         except RuntimeError as e:
             msg = str(e).lower()
             if "out of memory" not in msg and "cuda failed" not in msg:
                 raise
-            log(f"⚠️  CUDA OOM con batch_size={batch}, reintentando con {batch // 2}...")
+            log(f"⚠️  CUDA OOM with batch_size={batch}, retrying with {batch // 2}...")
             try:
                 import torch
                 torch.cuda.empty_cache()
@@ -180,11 +180,11 @@ def main() -> None:
             batch //= 2
     if transcribe_result is None:
         die(
-            "CUDA OOM persistente incluso con batch_size=2. Soluciones:\n"
-            "  1) Forzar CPU: `--diarize whisperx` junto con `--cpu` en jarvis_dual.py\n"
-            "  2) Usar modelo más liviano en [diarize.whisperx].model = \"medium\"\n"
-            "  3) Liberar VRAM (cerrar browser/IDE/otros modelos)\n"
-            "  4) Cambiar compute_type: en config [diarize.whisperx].compute_type = \"int8_float16\""
+            "Persistent CUDA OOM even with batch_size=2. Fixes:\n"
+            "  1) Force CPU: `--diarize whisperx` together with `--cpu` in jarvis_dual.py\n"
+            "  2) Use a lighter model in [diarize.whisperx].model = \"medium\"\n"
+            "  3) Free VRAM (close browser/IDE/other models)\n"
+            "  4) Change compute_type: in config [diarize.whisperx].compute_type = \"int8_float16\""
         )
     t_whisper = time.monotonic() - t_w
     log(f"transcribed in {t_whisper:.1f}s  ({len(transcribe_result['segments'])} raw segs, batch={batch})")
@@ -195,7 +195,7 @@ def main() -> None:
     except Exception:
         pass
 
-    # --- Alignment word-level con wav2vec2 ---
+    # --- Word-level alignment with wav2vec2 ---
     t_a = time.monotonic()
     align_model, align_meta = whisperx.load_align_model(
         language_code=args.lang, device=args.device,
@@ -209,9 +209,9 @@ def main() -> None:
     log(f"aligned in {t_align:.1f}s  ({n_words} words)")
     del align_model
 
-    # --- Diarización ---
+    # --- Diarization ---
     t_d = time.monotonic()
-    # API compat: WhisperX < 3.x usaba `use_auth_token`, 3.x+ usa `token`.
+    # API compat: WhisperX < 3.x used `use_auth_token`, 3.x+ uses `token`.
     diar = None
     last_err: Exception | None = None
     kwargs_extra: dict = {"device": args.device}
@@ -224,7 +224,7 @@ def main() -> None:
         except TypeError as e:
             last_err = e
     if diar is None:
-        die(f"DiarizationPipeline no aceptó ni `token=` ni `use_auth_token=`: {last_err}")
+        die(f"DiarizationPipeline accepted neither `token=` nor `use_auth_token=`: {last_err}")
 
     diar_call_kwargs: dict = {}
     if args.num_speakers:
@@ -242,7 +242,7 @@ def main() -> None:
     final = assign_word_speakers(diar_segments, aligned)
     final_segments = final["segments"]
 
-    # --- Construir payload JSON ---
+    # --- Build JSON payload ---
     out_segments: list[dict] = []
     speakers_seen: set[str] = set()
     for s in final_segments:

@@ -1,7 +1,7 @@
-"""Configuración global del pipeline de transcripción.
+"""Global configuration for the transcription pipeline.
 
-Todas las constantes viven aquí para que el resto de módulos sea fácil de leer
-y para preparar la migración futura a un TOML en ~/.config/jarvis/config.toml.
+All constants live here so the rest of the modules stay easy to read and to
+prepare for the future migration to a TOML at ~/.config/jarvis/config.toml.
 """
 
 from __future__ import annotations
@@ -44,31 +44,32 @@ class WhisperConfig:
     device: str = "auto"           # "auto" | "cuda" | "cpu"
     compute_type: str = "auto"     # "auto" | "float16" | "int8_float16" | "int8" | "float32"
     beam_size: int = 10
-    language: str = "es"           # "es" | "en" | "auto"
-    # Threading para CPU (sin GPU). 0 = autodetectar todos los cores físicos
-    # (default de CTranslate2). Solo se aplica cuando device se resuelve a "cpu".
-    # Se propaga también a torch (pyannote/diarización) al cargar la pipeline.
+    language: str = "auto"         # "es" | "en" | "auto"
+    # Threading for CPU (no GPU). 0 = autodetect all physical cores
+    # (CTranslate2 default). Only applied when device resolves to "cpu".
+    # Also propagated to torch (pyannote/diarization) when loading the pipeline.
     cpu_threads: int = 0
-    # Workers paralelos de Whisper. Útil para procesar varios chunks a la vez.
-    # Por defecto 1 (un solo worker secuencial) porque nuestro pipeline ya
-    # serializa chunks via cola. Subirlo > 1 multiplica RAM por worker.
+    # Parallel Whisper workers. Useful to process several chunks at once.
+    # Defaults to 1 (a single sequential worker) because our pipeline already
+    # serializes chunks via a queue. Raising it > 1 multiplies RAM per worker.
     num_workers: int = 1
     log_prob_threshold: float = -1.5
     compression_ratio_threshold: float = 2.6
     no_speech_threshold: float = 0.6
     vad_min_silence_ms: int = 500
     temperatures: list[float] = field(default_factory=lambda: [0.0, 0.2, 0.4, 0.6])
-    # Nombres propios o términos específicos del dominio (ej. nombres de
-    # participantes en otro idioma, productos, jerga). Se inyectan en el
-    # initial_prompt para sesgar a Whisper sólo hacia esos tokens, sin
-    # arrastrar todo el output hacia un dominio.
+    # Proper nouns or domain-specific terms (e.g. participant names in
+    # another language, products, jargon). Injected into the initial_prompt
+    # to bias Whisper only toward those tokens, without dragging the entire
+    # output toward a single domain.
     proper_nouns: list[str] = field(default_factory=list)
 
-    # Frases típicas que Whisper "aluciona" cuando recibe silencio o ruido
-    # leve (firmas del dataset de subtítulos con el que fue entrenado). La
-    # comparación es contra el texto normalizado (lowercase, sin puntuación,
-    # espacios colapsados). Cada entrada se interpreta como match completo
-    # tras normalizar. El TOML puede sobrescribir o extender esta lista.
+    # Typical phrases Whisper "hallucinates" when it receives silence or
+    # mild noise (signatures from the subtitle dataset it was trained on).
+    # The comparison is against the normalized text (lowercase, no
+    # punctuation, collapsed whitespace). Each entry is interpreted as a
+    # full match after normalization. The TOML can override or extend this
+    # list.
     hallucination_blacklist: list[str] = field(default_factory=lambda: [
         "subtitles by subtitle workshop",
         "subtitles by the amara org community",
@@ -108,18 +109,18 @@ class PathsConfig:
             p.mkdir(parents=True, exist_ok=True)
 
     def session_dir(self, session_id: str) -> Path:
-        """Devuelve el directorio dedicado a una sesión: `sessions_dir/<id>/`.
+        """Return the directory dedicated to a session: `sessions_dir/<id>/`.
 
-        Cambio 2026-05-19: cada sesión vive en su propia carpeta para
-        agrupar todos sus archivos (.json/.md/.txt/.srt/.metrics.json/.wav/
-        .speakers.toml/.bak) y facilitar share/cleanup/listado. Las sesiones
-        anteriores quedaron en layout plano y se resuelven dinámicamente
-        vía `jarvis.storage.resolve_session_dir`.
+        Change 2026-05-19: each session lives in its own folder to group all
+        of its files (.json/.md/.txt/.srt/.metrics.json/.wav/.speakers.toml/
+        .bak) and to make share/cleanup/listing easier. Older sessions
+        remain in the flat layout and are resolved dynamically via
+        `jarvis.storage.resolve_session_dir`.
         """
         return self.sessions_dir / session_id
 
     def ensure_session(self, session_id: str) -> Path:
-        """Crea (si no existe) y devuelve el directorio de la sesión."""
+        """Create (if missing) and return the session directory."""
         d = self.session_dir(session_id)
         d.mkdir(parents=True, exist_ok=True)
         return d
@@ -133,55 +134,56 @@ class PyannoteConfig:
     num_speakers: int | None = None
     min_speakers: int | None = None
     max_speakers: int | None = None
-    # Threads de torch al diarizar en CPU. 0 = autodetectar (os.cpu_count()).
-    # Solo se aplica si el device efectivo es "cpu". En GPU torch maneja sus
-    # propios streams.
+    # Torch threads when diarizing on CPU. 0 = autodetect (os.cpu_count()).
+    # Only applied if the effective device is "cpu". On GPU, torch manages
+    # its own streams.
     cpu_threads: int = 0
 
 
 @dataclass
 class WhisperXConfig:
-    """Configuración del backend `whisperx` (subprocess al mismo venv).
+    """Configuration for the `whisperx` backend (subprocess in the same venv).
 
-    WhisperX (faster-whisper + wav2vec2 alignment + pyannote) vive en el
-    mismo venv principal de Jarvis desde el 2026-05-17 (antes había
-    `.venv-whisperx/` aparte por incompatibilidad de torch).
+    WhisperX (faster-whisper + wav2vec2 alignment + pyannote) has lived in
+    Jarvis' main venv since 2026-05-17 (previously there was a separate
+    `.venv-whisperx/` due to torch incompatibilities).
 
-    Sigue ejecutándose como subprocess para aislar el modelo pesado durante
-    el re-pass: Jarvis libera VRAM con `transcriber.unload()` ANTES de
-    invocarlo. Esto evita OOM en GPUs medianas.
+    It is still executed as a subprocess to isolate the heavy model during
+    the re-pass: Jarvis frees VRAM via `transcriber.unload()` BEFORE
+    invoking it. This avoids OOM on mid-range GPUs.
     """
-    # Path al python a usar para el subprocess. Vacío (default) = mismo
-    # intérprete que corre Jarvis (sys.executable). Override útil si tenés
-    # un venv aislado opcional (legado). Override por env: JARVIS_WHISPERX_PYTHON.
+    # Path to the python used by the subprocess. Empty (default) = same
+    # interpreter that runs Jarvis (sys.executable). Override is useful if
+    # you have an optional isolated venv (legacy). Env override:
+    # JARVIS_WHISPERX_PYTHON.
     python_bin: str = ""
-    # Path al script runner (relativo al repo o absoluto).
+    # Path to the runner script (relative to the repo or absolute).
     runner_script: str = "tools/run_whisperx.py"
-    # Modelo de Whisper a usar dentro de WhisperX. Si "auto" (default),
-    # toma `cfg.whisper.model_size`. Override permite usar uno más liviano
-    # solo para el re-pass de WhisperX sin tocar la transcripción live.
+    # Whisper model used inside WhisperX. If "auto" (default), it takes
+    # `cfg.whisper.model_size`. The override lets you use a lighter model
+    # just for the WhisperX re-pass without touching the live transcription.
     model: str = "auto"
-    # Device para la pasada WhisperX. "auto" toma `cfg.diarize.pyannote.device`
-    # (o cuda si está disponible). En CPU el rerun añade ~1-2× duración del
-    # audio al cierre de la sesión.
+    # Device for the WhisperX pass. "auto" takes `cfg.diarize.pyannote.device`
+    # (or cuda if available). On CPU the rerun adds ~1-2× the audio
+    # duration at session close.
     device: str = "auto"
-    # compute_type CTranslate2 para WhisperX. "auto" → int8 en CPU, float16 en GPU.
+    # CTranslate2 compute_type for WhisperX. "auto" → int8 on CPU, float16 on GPU.
     compute_type: str = "auto"
-    # Batch size del batched inference de WhisperX. 16 es el default oficial
-    # de WhisperX y funciona bien para `large-v3` en GPUs de 10+ GB libres
-    # (típico: RTX 3060/4070/4080 con browser/IDE abiertos, gracias a que
-    # Jarvis llama `transcriber.unload()` antes del subprocess para liberar
-    # el modelo live). Si tu GPU es chica (<6 GB libres) bajalo a 4-8. Si
-    # ocurre CUDA OOM, el runner reintenta automáticamente con batch_size//2
-    # hasta 2 antes de abortar.
+    # Batch size for WhisperX's batched inference. 16 is WhisperX's official
+    # default and works well for `large-v3` on GPUs with 10+ GB free
+    # (typical: RTX 3060/4070/4080 with browser/IDE open, thanks to Jarvis
+    # calling `transcriber.unload()` before the subprocess to free the live
+    # model). If your GPU is small (<6 GB free), lower it to 4-8. If a CUDA
+    # OOM happens, the runner automatically retries with batch_size//2 down
+    # to 2 before aborting.
     batch_size: int = 16
-    # Override del pipeline de diarización (None = default de WhisperX,
-    # actualmente `pyannote/speaker-diarization-community-1`). Setear a
-    # `pyannote/speaker-diarization-3.1` para alinear con el de pyannote backend.
+    # Override for the diarization pipeline (None = WhisperX's default,
+    # currently `pyannote/speaker-diarization-community-1`). Set to
+    # `pyannote/speaker-diarization-3.1` to align with the pyannote backend.
     diar_model: str | None = None
-    # Variable de entorno con el token de HF (idem pyannote).
+    # Env variable holding the HF token (same as pyannote).
     hf_token_env: str = "HF_TOKEN"
-    # Timeout (segundos) para el subprocess. Audios >2h podrían necesitar más.
+    # Subprocess timeout (seconds). Audios >2h may need more.
     timeout_s: int = 1800
 
 
@@ -199,30 +201,29 @@ class Config:
     paths: PathsConfig = field(default_factory=PathsConfig)
     diarize: DiarizeConfig = field(default_factory=DiarizeConfig)
     system: str = SYSTEM
-    # Tracking de campos seteados EXPLÍCITAMENTE por el usuario (config.toml o
-    # CLI), usando paths con punto: "whisper.model_size", "audio.min_silence_ms".
-    # No se serializa (init=False, no aparece en repr). Usado por presets
-    # auto-tuning (ej. WhisperX live snappy) para respetar overrides del usuario.
+    # Tracking of fields set EXPLICITLY by the user (config.toml or CLI),
+    # using dotted paths: "whisper.model_size", "audio.min_silence_ms".
+    # Not serialized (init=False, hidden from repr). Used by auto-tuning
+    # presets (e.g. WhisperX live snappy) to respect user overrides.
     user_overrides: set[str] = field(default_factory=set, repr=False)
 
 
 def setup_cuda_libs() -> list[str]:
-    """En Linux, añade las libs CUDA instaladas por pip a LD_LIBRARY_PATH.
+    """On Linux, add pip-installed CUDA libs to LD_LIBRARY_PATH.
 
-    Esto debe llamarse ANTES de importar faster_whisper / ctranslate2.
-    Devuelve la lista de paths añadidos (puede estar vacía si no hay GPU/libs).
-    En macOS/Windows no hace nada.
+    This must be called BEFORE importing faster_whisper / ctranslate2.
+    Returns the list of added paths (may be empty if there is no GPU/libs).
+    On macOS/Windows it is a no-op.
 
-    Soporta dos estructuras de directorios:
-    - **Vieja** (torch ≤2.11, nvidia-*-cu12 standalone):
+    Supports two directory layouts:
+    - **Old** (torch ≤2.11, standalone nvidia-*-cu12):
       `nvidia/cublas/lib/libcublas.so.12`, `nvidia/cudnn/lib/libcudnn.so.9`
-    - **Nueva** (torch ≥2.12, agrupado por major):
+    - **New** (torch ≥2.12, grouped by major):
       `nvidia/cu13/lib/libcublas.so.13`, etc.
 
-    Ambas estructuras pueden coexistir (ej: torch 2.12 instaló cu13 + el
-    usuario instaló cu12 standalone para faster-whisper). En ese caso se
-    agregan ambos paths y el linker resuelve por nombre exacto (`.so.12`
-    vs `.so.13`).
+    Both layouts can coexist (e.g. torch 2.12 installed cu13 + the user
+    installed standalone cu12 for faster-whisper). In that case both paths
+    are added and the linker resolves by exact name (`.so.12` vs `.so.13`).
     """
     if SYSTEM != "Linux":
         return []
@@ -246,13 +247,13 @@ def setup_cuda_libs() -> list[str]:
         nvidia_root = Path(root) / "nvidia"
         if not nvidia_root.exists():
             continue
-        # Estructura vieja (cu12 standalone).
+        # Old layout (standalone cu12).
         for sub in ("cublas/lib", "cudnn/lib"):
             p = nvidia_root / sub
             if p.exists():
                 candidates.append(p)
-        # Estructura nueva (torch ≥2.12 agrupa por major version: cu13, cu14, ...).
-        # Iteramos para no hardcodear "cu13": si en el futuro torch usa cu14, lo agarra.
+        # New layout (torch ≥2.12 groups by major version: cu13, cu14, ...).
+        # We iterate so we don't hardcode "cu13": if torch uses cu14 in the future, it's picked up.
         for sub in nvidia_root.iterdir():
             if sub.is_dir() and sub.name.startswith("cu") and sub.name[2:].isdigit():
                 lib = sub / "lib"
@@ -262,8 +263,8 @@ def setup_cuda_libs() -> list[str]:
     if not candidates:
         return []
 
-    # Dedupe preservando orden (cu12 standalone primero si existe, así gana
-    # para CT2 que busca .so.12 explícito; cu13 se agrega también para torch).
+    # Dedupe preserving order (standalone cu12 comes first if present, so it
+    # wins for CT2 which looks up .so.12 explicitly; cu13 is also added for torch).
     seen_paths: set[str] = set()
     deduped: list[Path] = []
     for c in candidates:
@@ -280,12 +281,12 @@ def setup_cuda_libs() -> list[str]:
 
 
 def resolve_device(cfg: WhisperConfig) -> tuple[str, str]:
-    """Resuelve `auto` a un (device, compute_type) válido para faster-whisper.
+    """Resolve `auto` to a (device, compute_type) valid for faster-whisper.
 
-    - cuda + float16 si hay GPU NVIDIA.
-    - cpu + int8 si no (buena performance/calidad en x86 con AVX2/AVX512 y
-      en Apple Silicon — CTranslate2 dispatcha al kernel apropiado).
-    Llamar SOLO después de setup_cuda_libs().
+    - cuda + float16 if there is an NVIDIA GPU.
+    - cpu + int8 otherwise (good performance/quality on x86 with AVX2/AVX512
+      and on Apple Silicon — CTranslate2 dispatches to the appropriate kernel).
+    Call ONLY after setup_cuda_libs().
     """
     device = cfg.device
     if device == "auto":
@@ -306,11 +307,11 @@ def resolve_device(cfg: WhisperConfig) -> tuple[str, str]:
 
 
 def resolve_cpu_threads(cfg: WhisperConfig) -> int:
-    """Devuelve el número de threads a usar en CPU (0 ⇒ os.cpu_count()).
+    """Return the number of threads to use on CPU (0 ⇒ os.cpu_count()).
 
-    Útil para imprimir al usuario qué valor efectivo se está usando y para
-    propagar a torch (pyannote) cuando no hay GPU. CTranslate2 acepta 0 como
-    "todos los cores físicos disponibles".
+    Useful for showing the user the effective value being used and for
+    propagating to torch (pyannote) when there is no GPU. CTranslate2
+    accepts 0 as "all available physical cores".
     """
     if cfg.cpu_threads and cfg.cpu_threads > 0:
         return cfg.cpu_threads
@@ -318,14 +319,14 @@ def resolve_cpu_threads(cfg: WhisperConfig) -> int:
 
 
 def detect_gpu_info() -> tuple[str | None, int | None]:
-    """Devuelve `(gpu_name, vram_mb)` para la primera GPU NVIDIA, o (None, None).
+    """Return `(gpu_name, vram_mb)` for the first NVIDIA GPU, or (None, None).
 
-    Usa `pynvml` (vía nvidia-ml-py instalado en base.lock) si está disponible.
-    Cae a `nvidia-smi` por subprocess si no. Nunca lanza excepción: si nada
-    detecta una GPU, devuelve (None, None).
+    Uses `pynvml` (via nvidia-ml-py installed in base.lock) if available.
+    Falls back to `nvidia-smi` via subprocess otherwise. Never raises: if
+    nothing detects a GPU, returns (None, None).
 
-    Llamar SOLO después de `setup_cuda_libs()` (las libs CUDA deben estar
-    en LD_LIBRARY_PATH para que pynvml funcione).
+    Call ONLY after `setup_cuda_libs()` (the CUDA libs must be on
+    LD_LIBRARY_PATH for pynvml to work).
     """
     try:
         import pynvml  # type: ignore

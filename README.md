@@ -1,176 +1,179 @@
-# Jarvis — Transcripción local de reuniones con Whisper
+# Jarvis — Local meeting transcription with Whisper
 
-Captura tu micrófono y el audio del sistema en paralelo, los transcribe con
-`faster-whisper` y produce salidas estructuradas listas para que un LLM (Claude)
-genere reportes, resúmenes y responda preguntas sobre tus reuniones.
+Captures your microphone and the system audio in parallel, transcribes them
+with `faster-whisper`, and produces structured outputs ready for an LLM
+(Claude) to generate reports, summaries, and answer questions about your
+meetings.
 
-## Características
+## Features
 
-- **Captura dual** (mic + monitor del sistema) en dos pipelines `ffmpeg`
-  independientes; cada segmento queda etiquetado como `you` o `others`.
-- **Chunking por silencio** (VAD propio): los chunks se cortan cuando termina
-  una frase, no cada N segundos fijos.
-- **Whisper `large-v3`** por defecto, con detección automática de GPU/CPU.
-- **Multi-idioma restringido a español / inglés** (forzado o autodetect).
-- **Pre-procesado de audio** en ffmpeg (`highpass → afftdn → dynaudnorm`)
-  pensado para acentos heterogéneos y voces lejanas en llamadas.
-- **Vocabulario propio** (`proper_nouns`): nombres y términos del dominio
-  inyectados en el `initial_prompt` para reconocer palabras en otro idioma
-  (ej. "Jacobo" en una llamada en inglés) sin contaminar el output.
-- **Filtro anti-alucinación** post-Whisper: descarta frases firma del
-  dataset de subtítulos ("Subtitles by …", "Thanks for watching", "♪").
-- **Configuración externa** en `~/.config/jarvis/config.toml` (XDG-aware) con
-  prioridad clara: defaults < TOML < flags CLI.
-- **Salidas para humanos y para LLMs**: `.txt`, `.srt`, `.json` y `.md`
-  estructurado.
-- **Bookmarks en vivo** vía `SIGUSR1` o FIFO en `/tmp/jarvis.fifo`.
-- **Status display** en terminal con elapsed, contadores y cola pendiente.
-- **Notificación de escritorio** al finalizar.
+- **Dual capture** (mic + system monitor) via two independent `ffmpeg`
+  pipelines; every segment is tagged as `you` or `others`.
+- **Silence-based chunking** (in-house VAD): chunks are cut when a phrase
+  ends, not every N fixed seconds.
+- **Whisper `large-v3`** by default, with automatic GPU/CPU detection.
+- **Multi-language restricted to Spanish / English** (forced or autodetect).
+- **Audio pre-processing** in ffmpeg (`highpass → afftdn → dynaudnorm`)
+  tuned for heterogeneous accents and far-field voices on calls.
+- **Custom vocabulary** (`proper_nouns`): names and domain-specific terms
+  injected into the `initial_prompt` to recognize words in another language
+  (e.g. "Jacobo" on an English call) without polluting the output.
+- **Post-Whisper anti-hallucination filter**: drops signature phrases from
+  the subtitle dataset ("Subtitles by …", "Thanks for watching", "♪").
+- **External configuration** at `~/.config/jarvis/config.toml` (XDG-aware)
+  with a clear precedence order: defaults < TOML < CLI flags.
+- **Outputs for humans and for LLMs**: `.txt`, `.srt`, `.json`, and a
+  structured `.md`.
+- **Live bookmarks** via `SIGUSR1` or a FIFO at `/tmp/jarvis.fifo`.
+- **Status display** in the terminal with elapsed time, counters, and
+  pending queue.
+- **Desktop notification** on completion.
 - **Cross-platform**: Linux (PipeWire/PulseAudio), macOS (avfoundation +
-  BlackHole), Windows (dshow). Por defecto se ajusta a tu plataforma.
+  BlackHole), Windows (dshow). Defaults adapt to your platform.
 
-## Estructura
+## Structure
 
 ```
 assistant/
-├── jarvis_dual.py            # entry point (shim que llama al paquete)
-├── jarvis_dual               # wrapper shell: siempre usa .venv/bin/python
+├── jarvis_dual.py            # entry point (shim that calls the package)
+├── jarvis_dual               # shell wrapper: always uses .venv/bin/python
 ├── jarvis/
 │   ├── __init__.py
 │   ├── config.py             # dataclasses + autodetect device + paths
-│   ├── configfile.py         # loader TOML (~/.config/jarvis/config.toml)
-│   ├── detect.py             # dispositivos + ventana activa (cross-platform)
-│   ├── capture.py            # dos ffmpeg paralelos + VAD por stream
-│   ├── transcribe.py         # worker faster-whisper + filtros + unload()
+│   ├── configfile.py         # TOML loader (~/.config/jarvis/config.toml)
+│   ├── detect.py             # devices + active window (cross-platform)
+│   ├── capture.py            # two parallel ffmpegs + per-stream VAD
+│   ├── transcribe.py         # faster-whisper worker + filters + unload()
 │   ├── storage.py            # JSON/TXT/SRT/MD + resolve_session_dir + migrate
-│   ├── display.py            # status bar en terminal
+│   ├── display.py            # terminal status bar
 │   ├── bookmarks.py          # SIGUSR1 + FIFO listener
-│   ├── diarize.py            # interfaz Diarizer + write_speakers_template
-│   ├── diarize_pyannote.py   # backend pyannote-audio (lazy)
-│   ├── diarize_whisperx.py   # backend WhisperX (subprocess + run_on_wav)
-│   ├── reprocess.py          # --reprocess-whisperx + helper compartido
-│   ├── label_speakers.py     # TUI interactiva --label-speakers
-│   └── cli.py                # argparse + orquestación
+│   ├── diarize.py            # Diarizer interface + write_speakers_template
+│   ├── diarize_pyannote.py   # pyannote-audio backend (lazy)
+│   ├── diarize_whisperx.py   # WhisperX backend (subprocess + run_on_wav)
+│   ├── reprocess.py          # --reprocess-whisperx + shared helper
+│   ├── label_speakers.py     # interactive TUI for --label-speakers
+│   └── cli.py                # argparse + orchestration
 ├── tools/
-│   ├── doctor.py             # diagnóstico de entorno (Python/CUDA/deps)
-│   ├── run_whisperx.py       # subprocess oficial usado por diarize_whisperx
-│   ├── spike_whisperx.py     # runner standalone para spikes
+│   ├── doctor.py             # environment diagnostics (Python/CUDA/deps)
+│   ├── run_whisperx.py       # official subprocess used by diarize_whisperx
+│   ├── spike_whisperx.py     # standalone runner for spikes
 │   └── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
 ├── requirements/
-│   ├── base.in / base.lock   # deps Python + WhisperX (versionado en git)
-│   ├── cuda.in / cuda.lock   # CUDA libs (opcional, override)
-│   └── README.md             # workflow compile → sync
+│   ├── base.in / base.lock   # Python deps + WhisperX (versioned in git)
+│   ├── cuda.in / cuda.lock   # CUDA libs (optional, override)
+│   └── README.md             # compile → sync workflow
 ├── scripts/
-│   └── setup.sh              # bootstrap cross-platform idempotente
+│   └── setup.sh              # idempotent cross-platform bootstrap
 ├── docker/
-│   ├── Dockerfile.test-cpu   # validar reproducibilidad sin GPU
-│   ├── Dockerfile.test-gpu   # validar con NVIDIA
+│   ├── Dockerfile.test-cpu   # validate reproducibility without GPU
+│   ├── Dockerfile.test-gpu   # validate with NVIDIA
 │   └── test-reproducibility.sh
-├── config.example.toml       # referencia exhaustiva de todos los campos
-├── JARVIS_ROADMAP.md         # checklist de mejoras
+├── config.example.toml       # exhaustive reference for every field
+├── JARVIS_ROADMAP.md         # improvements checklist
 └── README.md
 ```
 
 ## Quick Start
 
 ```bash
-# 1. Instalar uv (gestor de Python/venvs).
+# 1. Install uv (Python/venv manager).
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# 2. Clonar el repo.
+# 2. Clone the repo.
 git clone <repo-url> && cd assistant
 
-# 3. Bootstrap automático (detecta OS + GPU; idempotente).
+# 3. Automatic bootstrap (detects OS + GPU; idempotent).
 ./scripts/setup.sh
 
-# 4. Exportar token de Hugging Face para la diarización.
-export HF_TOKEN=hf_xxx   # generar en https://hf.co/settings/tokens
+# 4. Export your Hugging Face token for diarization.
+export HF_TOKEN=hf_xxx   # generate one at https://hf.co/settings/tokens
 
-# 5. Validar que todo esté OK.
+# 5. Validate that everything is OK.
 .venv/bin/python tools/doctor.py
 
-# 6. Correr (usá el wrapper `./jarvis_dual` que SIEMPRE invoca .venv).
+# 6. Run (use the `./jarvis_dual` wrapper, which ALWAYS invokes .venv).
 ./jarvis_dual --diarize whisperx
 ```
 
-### Antes de correr la primera diarización
+### Before your first diarization
 
-Hay que aceptar los términos de uso (gratis, 1 click cada uno) de los modelos
-de `pyannote.audio` en Hugging Face. **El doctor te dice cuáles faltan**, pero
-la lista completa es:
+You have to accept the terms of use (free, one click each) for the
+`pyannote.audio` models on Hugging Face. **The doctor tells you which ones
+are missing**, but the full list is:
 
 - https://hf.co/pyannote/segmentation-3.0
 - https://hf.co/pyannote/speaker-diarization-3.1
 - https://hf.co/pyannote/speaker-diarization-community-1
 
-### Comandos clave de un día normal
+### Day-to-day key commands
 
-| Acción | Comando |
+| Action | Command |
 |---|---|
-| Grabar reunión con diarización word-level | `./jarvis_dual --diarize whisperx` |
-| Re-procesar una sesión vieja con WhisperX | `./jarvis_dual --reprocess-whisperx <id>` |
-| Etiquetar speakers escuchando audio (TUI) | `./jarvis_dual --label-speakers <id>` |
-| Regenerar MD/TXT/SRT tras editar el `.speakers.toml` | `./jarvis_dual --re-finalize <id>` |
-| Migrar sesiones viejas al layout por carpeta | `./jarvis_dual --migrate-sessions` |
-| Diagnosticar entorno (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
+| Record a meeting with word-level diarization | `./jarvis_dual --diarize whisperx` |
+| Re-process an old session with WhisperX | `./jarvis_dual --reprocess-whisperx <id>` |
+| Label speakers while listening to audio (TUI) | `./jarvis_dual --label-speakers <id>` |
+| Regenerate MD/TXT/SRT after editing the `.speakers.toml` | `./jarvis_dual --re-finalize <id>` |
+| Migrate old sessions to the per-folder layout | `./jarvis_dual --migrate-sessions` |
+| Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
 
-## Compatibilidad
+## Compatibility
 
-| OS | Arquitectura | GPU | Estado | Notas |
+| OS | Arch | GPU | Status | Notes |
 |---|---|---|---|---|
-| Linux | x86_64 | NVIDIA 8 GB+ | ✅ Probado | Setup óptimo. RTX 4070: WhisperX re-pass en ~5-6 s para 1 min de audio. |
-| Linux | x86_64 | Sin GPU | ✅ Compatible | CPU-only con `medium`: live a ~3× tiempo real. `setup.sh` skipea CUDA libs. |
-| macOS | Apple Silicon (M1-M4) | Integrada (MPS) | ⚠️ CPU-only | `faster-whisper` no soporta MPS; CT2 corre kernels ARM/NEON. Captura de audio del sistema requiere [BlackHole](https://github.com/ExistentialAudio/BlackHole). |
-| macOS | Intel | — | ⚠️ Sin probar | Debería funcionar con BlackHole; sin validación end-to-end. |
-| Linux | ARM | — | ⚠️ Sin probar | Compatible en teoría; sin validación. |
-| Windows | * | * | ❌ No soportado | Usar [WSL2](https://docs.microsoft.com/windows/wsl/) con setup Linux. |
+| Linux | x86_64 | NVIDIA 8 GB+ | ✅ Tested | Optimal setup. RTX 4070: WhisperX re-pass in ~5-6 s per 1 min of audio. |
+| Linux | x86_64 | No GPU | ✅ Supported | CPU-only with `medium`: live at ~3× realtime. `setup.sh` skips CUDA libs. |
+| macOS | Apple Silicon (M1-M4) | Integrated (MPS) | ⚠️ CPU-only | `faster-whisper` doesn't support MPS; CT2 runs ARM/NEON kernels. System audio capture requires [BlackHole](https://github.com/ExistentialAudio/BlackHole). |
+| macOS | Intel | — | ⚠️ Untested | Should work with BlackHole; no end-to-end validation. |
+| Linux | ARM | — | ⚠️ Untested | Compatible in theory; no validation. |
+| Windows | * | * | ❌ Not supported | Use [WSL2](https://docs.microsoft.com/windows/wsl/) with the Linux setup. |
 
-## Requisitos del sistema (manual, antes de `setup.sh`)
+## System requirements (manual, before `setup.sh`)
 
-`setup.sh` instala todas las deps de Python automáticamente, pero hay algunos
-binarios del sistema que dependen del package manager de tu OS:
+`setup.sh` installs every Python dep automatically, but a few system
+binaries depend on your OS package manager:
 
-- **`ffmpeg`** en `PATH` (audio capture + resampling).
+- **`ffmpeg`** in `PATH` (audio capture + resampling).
   - Linux Arch: `sudo pacman -S ffmpeg`
   - Linux Debian/Ubuntu: `sudo apt install ffmpeg`
   - macOS: `brew install ffmpeg`
-- **Audio backend** para captura del sistema:
-  - Linux: PipeWire o PulseAudio (`pactl`) — viene en todos los desktops modernos.
-  - macOS: [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) (`brew install blackhole-2ch`) o Loopback.
-- **`uv`** ≥ 0.4 para crear los venvs (paso 1 de Quick Start).
+- **Audio backend** for system capture:
+  - Linux: PipeWire or PulseAudio (`pactl`) — ships with every modern desktop.
+  - macOS: [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) (`brew install blackhole-2ch`) or Loopback.
+- **`uv`** ≥ 0.4 to create the venvs (step 1 of Quick Start).
 
-Si algo falta, `tools/doctor.py` te lo va a decir con la línea de comando exacta para fixearlo.
+If something is missing, `tools/doctor.py` will tell you with the exact
+command to fix it.
 
-## Diagnóstico (`tools/doctor.py`)
+## Diagnostics (`tools/doctor.py`)
 
-Antes de la primera grabación, después de un cambio de máquina o cuando algo
-falla "raro", corré:
+Before the first recording, after switching machines, or whenever something
+fails "weirdly", run:
 
 ```bash
 .venv/bin/python tools/doctor.py
 ```
 
-Imprime un resumen accionable de:
+It prints an actionable summary of:
 
-- Versión de Python y si hay `uv` instalado.
-- Binarios del sistema (`ffmpeg`, `ffplay`, `pactl`).
-- GPU detectada (CUDA + versión de libs) o fallback CPU + razón.
-- Presencia de `whisperx`, `pyannote.audio`, `faster_whisper` en el venv activo.
-- Token HF en env (`HF_TOKEN`).
-- Comando exacto para arreglar cada cosa que falte.
+- Python version and whether `uv` is installed.
+- System binaries (`ffmpeg`, `ffplay`, `pactl`).
+- Detected GPU (CUDA + lib versions) or CPU fallback + reason.
+- Presence of `whisperx`, `pyannote.audio`, `faster_whisper` in the active venv.
+- HF token in env (`HF_TOKEN`).
+- Exact command to fix anything that's missing.
 
-Es el primer comando a correr cuando alguien reporta que "no anda".
+It's the first command to run whenever someone reports that "it doesn't work".
 
-## Tooling de análisis (`tools/`)
+## Analysis tooling (`tools/`)
 
-| Tool | Para qué |
+| Tool | What it's for |
 |---|---|
-| `tools/doctor.py` | Diagnóstico de entorno (ver arriba). |
-| `tools/compare_models.py` | Bench `large-v3` vs `medium` vs `small` sobre el mismo WAV: load time, realtime factor, Jaccard de vocabulario vs baseline. Útil para decidir si bajar de modelo vale la pena en tu hardware. |
-| `tools/spike_whisperx.py` | Runner standalone de WhisperX sobre un WAV cualquiera (sin Jarvis). Útil para spikes de calidad o comparativas con audio externo. Auto-detecta GPU; soporta `--cpu-threads`. |
-| `tools/run_whisperx.py` | Subprocess oficial invocado por `WhisperXDiarizer` (contract JSON, retry-on-OOM, CPU threading). No se llama directo a mano. |
+| `tools/doctor.py` | Environment diagnostics (see above). |
+| `tools/compare_models.py` | Benchmarks `large-v3` vs `medium` vs `small` on the same WAV: load time, realtime factor, vocabulary Jaccard vs baseline. Useful to decide whether stepping down models is worth it on your hardware. |
+| `tools/spike_whisperx.py` | Standalone WhisperX runner over any WAV (without Jarvis). Useful for quality spikes or comparisons with external audio. Auto-detects GPU; supports `--cpu-threads`. |
+| `tools/run_whisperx.py` | Official subprocess invoked by `WhisperXDiarizer` (JSON contract, retry-on-OOM, CPU threading). Not meant to be called by hand. |
 
-Ejemplo de comparativa de modelos sobre un WAV de podcast (RTX 4070):
+Example model comparison on a podcast WAV (RTX 4070):
 
 ```bash
 .venv/bin/python tools/compare_models.py \
@@ -179,7 +182,7 @@ Ejemplo de comparativa de modelos sobre un WAV de podcast (RTX 4070):
     --models large-v3 medium small
 ```
 
-Output típico:
+Typical output:
 
 ```
 [large-v3] transcribe: 18.0 s  (18.0× realtime)  segments: 98  words: 900
@@ -190,273 +193,309 @@ Output típico:
 [small  vs large-v3]  speedup 5.22×  Jaccard vocab 0.894
 ```
 
-→ Confirma datamente cuándo conviene bajar de modelo. El auto-tune "live snappy"
-de WhisperX (medium en live, large-v3 en el re-pass) se sustenta en estos números.
+→ Confirms with data when stepping down models is worth it. The WhisperX
+"live snappy" auto-tune (medium in live, large-v3 on the re-pass) is backed
+by these numbers.
 
-## Validar reproducibilidad antes de compartir (opcional)
+## Validate reproducibility before sharing (optional)
 
-Si vas a pasarle el repo a otra persona o subirlo, conviene validar que el
-setup funcione en una máquina virgen. El proyecto incluye un orquestador
-Docker que simula exactamente eso:
+If you're handing the repo to someone else or publishing it, it's worth
+validating that the setup works on a fresh machine. The project ships a
+Docker orchestrator that simulates exactly that:
 
 ```bash
-# Pre-requisito: lockfile generado (ya commiteado en el repo; solo recompilá
-# si cambiaste base.in). WhisperX vive en el mismo venv que Jarvis.
+# Prerequisite: lockfile generated (already committed in the repo; only
+# recompile if you changed base.in). WhisperX lives in the same venv as Jarvis.
 uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock
 
-# cuda.lock es OPCIONAL (override de cublas/cudnn a versiones distintas a
-# las que trae torch). Default: skip.
+# cuda.lock is OPTIONAL (override cublas/cudnn to versions different from
+# the ones torch ships). Default: skip.
 # uv pip compile --python-version 3.13 requirements/cuda.in -o requirements/cuda.lock
 
-# Test "Linux sin GPU" (Ubuntu 24.04 limpia).
+# "Linux without GPU" test (clean Ubuntu 24.04).
 ./docker/test-reproducibility.sh cpu
 
-# Test "Linux + NVIDIA" (requiere nvidia-container-toolkit en host).
+# "Linux + NVIDIA" test (requires nvidia-container-toolkit on the host).
 ./docker/test-reproducibility.sh gpu
 
-# Ambos.
+# Both.
 ./docker/test-reproducibility.sh both
 ```
 
-El script copia el repo a `/tmp/jarvis-reproducibility-test` excluyendo
-`.venv*` y `__pycache__/`, buildea la imagen, monta la copia y corre
-`setup.sh` + `doctor.py` adentro. Si pasa, podés compartir con confianza.
+The script copies the repo to `/tmp/jarvis-reproducibility-test` excluding
+`.venv*` and `__pycache__/`, builds the image, mounts the copy, and runs
+`setup.sh` + `doctor.py` inside. If it passes, you can share with confidence.
 
-Limitaciones del test Docker:
-- No valida audio capture en vivo (containers no exponen PulseAudio).
-- No valida macOS (Docker no provee imágenes Darwin). Para Mac, el colega
-  corre `./scripts/setup.sh` nativo y `python tools/doctor.py`.
+Limitations of the Docker test:
+- It doesn't validate live audio capture (containers don't expose PulseAudio).
+- It doesn't validate macOS (Docker doesn't provide Darwin images). For
+  Mac, the recipient runs `./scripts/setup.sh` natively and
+  `python tools/doctor.py`.
 
-Ver `docker/Dockerfile.test-cpu` y `Dockerfile.test-gpu` para detalles.
+See `docker/Dockerfile.test-cpu` and `Dockerfile.test-gpu` for details.
 
-## Uso rápido
+## Quick usage
 
-### Interactivo (default)
+### Interactive (default)
 
 ```bash
 ./jarvis_dual
-# Pregunta idioma (es/en/auto) → modo → empieza a grabar.
-# Ctrl+C para terminar.
+# Asks for language (es/en/auto) → mode → starts recording.
+# Ctrl+C to stop.
 ```
 
-### Con flags (sin prompts)
+### With flags (no prompts)
 
 ```bash
 ./jarvis_dual --lang en --mode batch --title "Sprint Retro" --no-confirm
 ```
 
-### Forzar CPU (MacBooks y PCs sin GPU)
+### Force CPU (MacBooks and GPU-less PCs)
 
-Jarvis soporta inferencia 100% en CPU usando los kernels INT8/AVX2 de [CTranslate2](https://github.com/OpenNMT/CTranslate2) para Whisper y los hilos nativos de PyTorch para pyannote. La idea: que el mismo código corra en una workstation con RTX 4070, en una MacBook M-series y en un laptop sin GPU.
+Jarvis supports 100% CPU inference using the INT8/AVX2 kernels of
+[CTranslate2](https://github.com/OpenNMT/CTranslate2) for Whisper and
+PyTorch's native threads for pyannote. The idea: the same code runs on a
+workstation with an RTX 4070, on an M-series MacBook, and on a GPU-less
+laptop.
 
-Atajo recomendado:
+Recommended shortcut:
 
 ```bash
-# Usa el modelo más liviano y todos los cores disponibles.
+# Uses the lightest model and all available cores.
 ./jarvis_dual --cpu --model medium
 ```
 
-Equivale a `--device cpu` + `cpu_threads = os.cpu_count()` + `compute_type = int8`.
+Equivalent to `--device cpu` + `cpu_threads = os.cpu_count()` +
+`compute_type = int8`.
 
-Opciones finas:
+Fine-grained options:
 
-| Flag | Qué hace |
+| Flag | What it does |
 |---|---|
-| `--cpu` | Atajo de `--device cpu`. Si pasás también `--device`, el explícito gana. |
-| `--cpu-threads N` | Limita los threads de inferencia para Whisper **y** pyannote. `0` o ausente = autodetectar (`os.cpu_count()`). |
-| `--model {medium,small,base,tiny}` | Bajar el tamaño del modelo es la palanca con más impacto en CPU. `medium` da buena calidad multi-idioma; `small` corre cómodo en MacBooks de 8GB. |
-| `--compute-type int8` | Default cuando device=cpu. `int8_float16` y `float32` también funcionan; `int8` es el sweet spot. |
+| `--cpu` | Shortcut for `--device cpu`. If you also pass `--device`, the explicit one wins. |
+| `--cpu-threads N` | Caps the inference threads for Whisper **and** pyannote. `0` or absent = autodetect (`os.cpu_count()`). |
+| `--model {medium,small,base,tiny}` | Lowering the model size is the lever with the biggest impact on CPU. `medium` gives good multi-language quality; `small` runs comfortably on 8 GB MacBooks. |
+| `--compute-type int8` | Default when device=cpu. `int8_float16` and `float32` also work; `int8` is the sweet spot. |
 
-Combos típicos:
+Typical combos:
 
 ```bash
-# MacBook M2 (10 cores), sesión normal: medium + int8 + todos los cores.
+# MacBook M2 (10 cores), normal session: medium + int8 + all cores.
 ./jarvis_dual --cpu --model medium
 
-# PC sin GPU con CPU potente (ej. Ryzen 5800X, 8c/16t): limitar a cores
-# físicos para evitar contención de caché.
+# GPU-less PC with a strong CPU (e.g. Ryzen 5800X, 8c/16t): cap at physical
+# cores to avoid cache contention.
 ./jarvis_dual --cpu --cpu-threads 8 --model medium
 
-# Laptop débil (4 cores): bajar a small y dejar 1 core libre para el OS.
+# Weak laptop (4 cores): drop to small and leave 1 core free for the OS.
 ./jarvis_dual --cpu --cpu-threads 3 --model small
 ```
 
-Notas de performance:
+Performance notes:
 
-- **Benchmark empírico interno** (Ryzen 24-thread, INT8, audio en inglés con habla continua):
+- **Internal empirical benchmark** (Ryzen 24-thread, INT8, English audio with continuous speech):
 
-  | Modelo | Wall-time / duración audio | Calidad vs GPU |
+  | Model | Wall-time / audio duration | Quality vs GPU |
   |---|---|---|
-  | `large-v3` | **≈ 1× tiempo real** (alcanza live cómodo) | Idéntica (98.7% segs en bucket `[-0.5, 0)` en ambos) |
-  | `medium` | ~2-3× tiempo real | Equivalente para reuniones |
-  | `small` | ~5-8× tiempo real | Apta para idiomas mayores; nombres propios peor |
+  | `large-v3` | **≈ 1× realtime** (comfortably keeps up with live) | Identical (98.7% of segs in the `[-0.5, 0)` bucket on both) |
+  | `medium` | ~2-3× realtime | Equivalent for meetings |
+  | `small` | ~5-8× realtime | OK for major languages; proper nouns are worse |
 
-  → En CPUs modernas (12+ cores físicos, M3/M4) `large-v3` rinde tan bien que normalmente no necesitás bajar de modelo. En CPUs con 4-8 cores empezá con `medium`. La señal real para bajar modelo es que `q=...` en la status bar crezca durante la grabación.
+  → On modern CPUs (12+ physical cores, M3/M4) `large-v3` performs so well
+  that you usually don't need to step down. On 4-8 core CPUs, start with
+  `medium`. The real signal to step down is when `q=...` in the status bar
+  keeps growing during the recording.
 
-- CT2 con INT8 satura típicamente alrededor de **4-8 cores efectivos** sobre los kernels de Whisper (los matmul son chicos). Vas a ver `htop` con picos en pocos cores y caídas entre chunks — eso es normal y no implica que `cpu_threads` no esté funcionando. Lo que importa es el `%CPU` total del proceso durante el pico, no cuántos cores están al 100% simultáneamente.
-- `cpu_threads` solo afecta cuando el device efectivo es CPU. Si Jarvis detectó una GPU, se ignora silenciosamente (se loguea solo el device GPU).
-- En Apple Silicon (M1/M2/M3/M4), CTranslate2 dispatcha al kernel ARM/NEON automáticamente; no necesitás hacer nada especial. Whisper hoy NO usa la GPU del Mac (ver sección "Mac M-series y la GPU" más abajo).
-- Si querés acelerar **solo** la diarización con tu GPU mientras Whisper corre en CPU (caso emulación-Mac + speed real): `--cpu --diarize-device cuda --diarize pyannote`. El `--diarize-device` explícito gana sobre la propagación de `--cpu`.
+- CT2 with INT8 typically saturates around **4-8 effective cores** on
+  Whisper's kernels (the matmuls are small). You'll see `htop` spiking on
+  just a few cores and dropping between chunks — that's normal and doesn't
+  mean `cpu_threads` isn't working. What matters is the process's total
+  `%CPU` during the peak, not how many cores hit 100% simultaneously.
+- `cpu_threads` only takes effect when the effective device is CPU. If
+  Jarvis detected a GPU, it's silently ignored (only the GPU device is
+  logged).
+- On Apple Silicon (M1/M2/M3/M4), CTranslate2 dispatches to the ARM/NEON
+  kernel automatically; you don't need to do anything special. Whisper
+  does NOT use the Mac GPU today (see the "Mac M-series and the GPU"
+  section below).
+- If you want to accelerate **only** diarization with your GPU while
+  Whisper runs on CPU (Mac-emulation + real-speed case):
+  `--cpu --diarize-device cuda --diarize pyannote`. The explicit
+  `--diarize-device` wins over the `--cpu` propagation.
 
-### Cambiar modelo
+### Change model
 
 ```bash
 ./jarvis_dual --model large-v3-turbo --compute-type float16
 ```
 
-### Vocabulario propio para una sola sesión
+### Custom vocabulary for a single session
 
 ```bash
 ./jarvis_dual --names "Jacobo, María, BIZSYS"
-# o desde archivo (un nombre por línea, '#' para comentar):
+# or from a file (one name per line, '#' to comment):
 ./jarvis_dual --names-file ~/equipo.txt
 ```
 
-Los nombres pasados por flag se **acumulan** con los del TOML.
+Names passed via flag are **merged** with those from the TOML.
 
-### Listar dispositivos de audio detectados
+### List detected audio devices
 
 ```bash
 ./jarvis_dual --list-sources
 ```
 
-### Deshabilitar uno de los streams (`--no-mic` / `--no-system`)
+### Disable one of the streams (`--no-mic` / `--no-system`)
 
-Por defecto Jarvis abre **dos** pipelines `ffmpeg` paralelos (mic + monitor del sink) y genera dos masters: `*.mic.wav` (tú) y `*.others.wav` (sistema). Hay escenarios en los que querés grabar uno solo:
+By default Jarvis opens **two** parallel `ffmpeg` pipelines (mic + sink
+monitor) and produces two masters: `*.mic.wav` (you) and `*.others.wav`
+(system). There are scenarios in which you want to record only one:
 
-| Caso | Flag | Qué pasa |
+| Case | Flag | What happens |
 |---|---|---|
-| Probar diarización sobre un podcast / video de YouTube sin que tu voz contamine el lado `others` | `--no-mic` | No se abre el `ffmpeg` del mic, no se genera `*.mic.wav`, los warnings de "mic activo pero monitor silente" se silencian. |
-| Dictado puro / monólogo grabado con auriculares | `--no-system` | No se abre el `ffmpeg` del monitor, no se genera `*.others.wav`. |
-| Grabación normal de reunión | (ninguno) | Ambos streams activos. |
+| Test diarization on a podcast / YouTube video without your voice polluting the `others` side | `--no-mic` | The mic `ffmpeg` is not opened, no `*.mic.wav` is generated, and the "mic active but monitor silent" warnings are silenced. |
+| Pure dictation / monologue recorded with headphones | `--no-system` | The monitor `ffmpeg` is not opened and no `*.others.wav` is generated. |
+| Normal meeting recording | (none) | Both streams active. |
 
-Ejemplos:
+Examples:
 
 ```bash
-# Test de diarización: grabo SOLO la salida del sistema (un video con 2 voces),
-# sin que mi micrófono añada un tercer "speaker" fantasma.
-./jarvis_dual --no-mic --diarize pyannote --title "test diarización podcast"
+# Diarization test: record ONLY the system output (a video with 2 voices),
+# without my microphone adding a third phantom "speaker".
+./jarvis_dual --no-mic --diarize pyannote --title "podcast diarization test"
 
-# Dictado: solo mi voz, no quiero capturar nada del sistema.
-./jarvis_dual --no-system --title "notas dictadas"
+# Dictation: only my voice, I don't want to capture anything from the system.
+./jarvis_dual --no-system --title "dictated notes"
 ```
 
-Restricciones y comportamiento:
+Restrictions and behavior:
 
-- `--no-mic` y `--no-system` son **mutuamente excluyentes** (uno de los dos streams debe estar activo; si pasás ambos el CLI sale con código 2).
-- Si deshabilitás un stream, se saltan también su picker interactivo (`--no-confirm` no es necesario para evitar la pregunta del lado deshabilitado) y su línea en `🎤 Mic` / `🔊 System` aparece como `(deshabilitado: --no-mic)`.
-- El JSON de la sesión (`session_*.json`) y los outputs derivados (`.md`, `.txt`, `.srt`) solo contendrán segmentos del lado activo; `session_*.metrics.json` conserva las dos keys (`mic` y `monitor`) por compatibilidad, con `frames_total=0` para el lado desactivado.
-- La diarización (`--diarize pyannote`) corre **solo** sobre el lado `others`, por lo que `--no-mic` es la combinación natural para tests de speaker-diarization sobre audio externo.
+- `--no-mic` and `--no-system` are **mutually exclusive** (one of the two
+  streams must be active; if you pass both, the CLI exits with code 2).
+- If you disable a stream, its interactive picker is also skipped
+  (`--no-confirm` is not required to avoid the prompt for the disabled
+  side) and its line in `🎤 Mic` / `🔊 System` shows as
+  `(disabled: --no-mic)`.
+- The session JSON (`session_*.json`) and derived outputs (`.md`, `.txt`,
+  `.srt`) only contain segments from the active side;
+  `session_*.metrics.json` keeps both keys (`mic` and `monitor`) for
+  compatibility, with `frames_total=0` for the disabled side.
+- Diarization (`--diarize pyannote`) runs **only** on the `others` side,
+  so `--no-mic` is the natural combination for speaker-diarization tests
+  on external audio.
 
-## Bookmarks durante la sesión
+## Bookmarks during the session
 
-Marca momentos importantes para que el LLM los priorice en el resumen.
+Mark important moments so the LLM prioritizes them in the summary.
 
-### Por señal (sin texto)
+### By signal (no text)
 
 ```bash
 kill -USR1 $(pgrep -f jarvis_dual.py)
 ```
 
-### Por FIFO (con texto)
+### By FIFO (with text)
 
 ```bash
-echo "decisión clave sobre el rollout" > /tmp/jarvis.fifo
+echo "key decision about the rollout" > /tmp/jarvis.fifo
 ```
 
-Integración recomendada en Hyprland.
+Recommended integration with Hyprland.
 
-> **Si usás [Omarchy](https://omarchy.org/)**: editá `~/.config/hypr/bindings.conf`
-> (no `hyprland.conf` — ese solo sourcea). Omarchy ya ocupa `SUPER+SHIFT+B`
-> para `omarchy-launch-browser`, por eso usamos `SUPER+ALT+B` para el bookmark
-> con label, que está libre. El launcher dmenu nativo de Omarchy es `walker`
-> (no `wofi`).
+> **If you use [Omarchy](https://omarchy.org/)**: edit
+> `~/.config/hypr/bindings.conf` (not `hyprland.conf` — that one only
+> sources). Omarchy already binds `SUPER+SHIFT+B` to
+> `omarchy-launch-browser`, so we use `SUPER+ALT+B` for the labeled
+> bookmark, which is free. The native Omarchy dmenu launcher is `walker`
+> (not `wofi`).
 
 ```ini
-# Bookmark sin label (señal SIGUSR1 al proceso jarvis_dual.py).
-# No requiere picker; ideal para marcar "esto fue importante" en el momento.
+# Bookmark without label (SIGUSR1 signal to the jarvis_dual.py process).
+# No picker required; ideal to mark "this was important" in the moment.
 bind = SUPER, B, exec, pkill -USR1 -f jarvis_dual.py
 
-# Bookmark con label vía FIFO (walker en modo dmenu como picker).
-# En Omarchy el browser ocupa SUPER+SHIFT+B, así que usamos SUPER+ALT+B.
+# Labeled bookmark via FIFO (walker in dmenu mode as the picker).
+# In Omarchy the browser owns SUPER+SHIFT+B, so we use SUPER+ALT+B.
 bind = SUPER ALT, B, exec, sh -c 'label=$(printf "" | walker -d -I -p "bookmark") && [ -n "$label" ] && echo "$label" > /tmp/jarvis.fifo'
 ```
 
-Si no usás Omarchy y tu launcher es otro, reemplazá `walker -d -I -p "bookmark"`
-por el equivalente:
+If you don't use Omarchy and your launcher is different, replace
+`walker -d -I -p "bookmark"` with its equivalent:
 
-| Launcher | Comando |
+| Launcher | Command |
 |---|---|
 | `wofi` | `wofi --dmenu --prompt "bookmark"` |
 | `rofi` | `rofi -dmenu -p "bookmark"` |
 | `fuzzel` | `fuzzel --dmenu --prompt "bookmark:"` |
 | `dmenu` (i3) | `dmenu -p "bookmark"` |
 
-Equivalente para sway (`~/.config/sway/config`):
+Equivalent for sway (`~/.config/sway/config`):
 
 ```
 bindsym $mod+b exec pkill -USR1 -f jarvis_dual.py
 bindsym $mod+Alt+b exec sh -c 'label=$(printf "" | walker -d -I -p "bookmark") && [ -n "$label" ] && echo "$label" > /tmp/jarvis.fifo'
 ```
 
-Después de agregar los bindings, validá con:
+After adding the bindings, validate with:
 
 ```bash
 hyprctl reload && hyprctl configerrors
 ```
 
-Si `configerrors` reporta algo, revisá el snippet y reintentá.
+If `configerrors` reports something, review the snippet and retry.
 
-## Salidas
+## Outputs
 
-Cada sesión vive en su propia carpeta dentro de `~/Jarvis_Logs/sessions/`:
+Every session lives in its own folder under `~/Jarvis_Logs/sessions/`:
 
 ```
 ~/Jarvis_Logs/
-├── jarvis_log_YYYY-MM-DD.txt        ← log diario acumulado
+├── jarvis_log_YYYY-MM-DD.txt        ← cumulative daily log
 └── sessions/
-    └── session_YYYYMMDD_HHMMSS/     ← una carpeta por sesión
-        ├── session_*.mic.wav          ← master del micrófono (respaldo)
-        ├── session_*.others.wav       ← master del audio del sistema
-        ├── session_*.txt              ← transcripción plana con timestamps
-        ├── session_*.srt              ← subtítulos
+    └── session_YYYYMMDD_HHMMSS/     ← one folder per session
+        ├── session_*.mic.wav          ← microphone master (backup)
+        ├── session_*.others.wav       ← system audio master
+        ├── session_*.txt              ← flat transcript with timestamps
+        ├── session_*.srt              ← subtitles
         ├── session_*.json             ← source of truth (segments + metadata + bookmarks)
-        ├── session_*.md               ← markdown estructurado para LLM
-        ├── session_*.metrics.json     ← métricas de calidad (ver sección abajo)
-        ├── session_*.speakers.toml    ← mapping SPEAKER_XX → nombre real (opcional)
-        └── session_*.json.bak.<ts>    ← backup defensivo si hubo --reprocess-whisperx
+        ├── session_*.md               ← structured markdown for LLMs
+        ├── session_*.metrics.json     ← quality metrics (see section below)
+        ├── session_*.speakers.toml    ← SPEAKER_XX → real name mapping (optional)
+        └── session_*.json.bak.<ts>    ← defensive backup if --reprocess-whisperx was run
 ```
 
-Ventajas: agrupás todos los archivos de una reunión (zipear/compartir/borrar
-es una sola operación), `ls sessions/` queda legible aunque tengas cientos
-de sesiones, y los `.bak` de reproceso no contaminan el listado raíz.
+Advantages: every file for a meeting is grouped together
+(zip/share/delete is a single operation), `ls sessions/` stays readable
+even with hundreds of sessions, and the reprocess `.bak` files don't
+pollute the root listing.
 
-### Sesiones legacy (layout plano) y migración
+### Legacy sessions (flat layout) and migration
 
-Sesiones creadas antes del 2026-05-19 quedaron en layout plano (todos los
-archivos directo en `sessions/`). Las herramientas (`--re-finalize`,
-`--reprocess-whisperx`, `--label-speakers`) las siguen leyendo sin problema
-porque el resolver detecta ambos layouts.
+Sessions created before 2026-05-19 are in a flat layout (every file
+directly under `sessions/`). The tools (`--re-finalize`,
+`--reprocess-whisperx`, `--label-speakers`) still read them fine because
+the resolver detects both layouts.
 
-Para migrarlas físicamente a su carpeta nueva:
+To physically migrate them to their new folder:
 
 ```bash
-# Preview (no toca nada):
+# Preview (touches nothing):
 ./jarvis_dual --migrate-sessions --dry-run
 
-# Migración real:
+# Actual migration:
 ./jarvis_dual --migrate-sessions
 ```
 
-Es idempotente: las que ya están en su carpeta se ignoran. Si hay un
-conflicto de nombre (archivo del mismo nombre ya existe en nested) se
-preserva el legacy con sufijo `.legacy`.
+It's idempotent: sessions already in their folder are ignored. If there's
+a name conflict (a file with the same name already exists in the nested
+location), the legacy file is preserved with a `.legacy` suffix.
 
-## Métricas de calidad (`session_*.metrics.json`)
+## Quality metrics (`session_*.metrics.json`)
 
-Al cerrar cada sesión se escribe un JSON con histogramas y contadores
-agregados. **Sin estos datos, tunear `silence_rms` / `mic_gain` / blacklist
-es a ciegas**; con ellos podés decidir con números, no con sensación.
+When each session closes, a JSON with aggregated histograms and counters
+is written. **Without these numbers, tuning `silence_rms` / `mic_gain` /
+the blacklist is shooting in the dark**; with them you can decide based
+on data, not intuition.
 
 ### Schema
 
@@ -491,109 +530,110 @@ es a ciegas**; con ellos podés decidir con números, no con sensación.
 }
 ```
 
-### Interpretación rápida (cuándo tocar qué)
+### Quick interpretation (when to tweak what)
 
-| Síntoma en `metrics.json` | Qué tocar | Cómo |
+| Symptom in `metrics.json` | What to tweak | How |
 |---|---|---|
-| `vad.<stream>.silence_ratio > 0.7` y hay habla real | bajar `audio.silence_rms` | a 150-200 |
-| `vad.<stream>.silence_ratio < 0.2` | subir `audio.silence_rms` | a 350-500 (ruido pasando como speech) |
-| `vad.<stream>.chunks_at_max_cap` > 5% de `chunks_emitted` | el VAD no detecta el fin de frase | bajar `silence_rms` o subir `min_silence_ms` |
-| `vad.<stream>.avg_chunk_duration_ms` < 800 | chunks fragmentados en micropausas | subir `silence_rms` a 350-500 |
-| `audio.mic.rms_mean < 200` y `rms_p95 < 1000` | mic muy bajo | `pactl set-source-volume @DEFAULT_SOURCE@ 130%` y/o `audio.mic_gain = 2.0` |
-| `audio.monitor.rms_mean < 200` con reunión real | sink equivocado o gain bajo | revisar `--monitor-source` o subir `audio.system_gain` |
-| `whisper.temperature_fallback_count / n_segments > 0.3` | audio sucio o vocab raro | bajar gain (clipping), revisar `proper_nouns`, considerar `compute_type=float16` |
-| `whisper.avg_logprob_histogram` con cola larga en `<=-2.0` | calidad ASR baja en muchos segmentos | mejorar audio (ganancia, ruido), probar `--model large-v3-turbo` |
-| `hallucinations.by_pattern` con patrón nuevo recurrente | blacklist desactualizada | agregar el patrón a `whisper.hallucination_blacklist` en TOML |
-| `hallucinations.<empty_after_normalize>` alto | mucho silencio/ruido pasando la VAD inicial | subir `silence_rms` o subir `no_speech_threshold` a 0.7 |
+| `vad.<stream>.silence_ratio > 0.7` and there's real speech | lower `audio.silence_rms` | to 150-200 |
+| `vad.<stream>.silence_ratio < 0.2` | raise `audio.silence_rms` | to 350-500 (noise passing as speech) |
+| `vad.<stream>.chunks_at_max_cap` > 5% of `chunks_emitted` | VAD doesn't detect phrase ends | lower `silence_rms` or raise `min_silence_ms` |
+| `vad.<stream>.avg_chunk_duration_ms` < 800 | chunks fragmented on micropauses | raise `silence_rms` to 350-500 |
+| `audio.mic.rms_mean < 200` and `rms_p95 < 1000` | mic too quiet | `pactl set-source-volume @DEFAULT_SOURCE@ 130%` and/or `audio.mic_gain = 2.0` |
+| `audio.monitor.rms_mean < 200` with a real meeting | wrong sink or low gain | check `--monitor-source` or raise `audio.system_gain` |
+| `whisper.temperature_fallback_count / n_segments > 0.3` | dirty audio or unusual vocab | lower gain (clipping), revisit `proper_nouns`, consider `compute_type=float16` |
+| `whisper.avg_logprob_histogram` with a long tail in `<=-2.0` | low ASR quality on many segments | improve audio (gain, noise), try `--model large-v3-turbo` |
+| `hallucinations.by_pattern` with a new recurring pattern | outdated blacklist | add the pattern to `whisper.hallucination_blacklist` in the TOML |
+| `hallucinations.<empty_after_normalize>` high | a lot of silence/noise passing the initial VAD | raise `silence_rms` or raise `no_speech_threshold` to 0.7 |
 
-### Ejemplos rápidos con `jq`
+### Quick examples with `jq`
 
 ```bash
-# Ratio de silencio del mic en la última sesión
+# Mic silence ratio in the last session
 LAST=$(command ls -td ~/Jarvis_Logs/sessions/session_* | head -1)
 jq '.vad.mic.silence_ratio' "$LAST"/*.metrics.json
 
-# Top 5 patrones de alucinación que más se descartaron en el último mes
+# Top 5 hallucination patterns most frequently dropped in the last month
 jq -s 'map(.hallucinations.by_pattern) | add | to_entries | sort_by(-.value) | .[:5]' \
    ~/Jarvis_Logs/sessions/*/session_*.metrics.json
 
-# Tasa promedio de temperature fallback (señal de audio difícil)
+# Average temperature-fallback rate (signal of difficult audio)
 jq -s 'map({n: .whisper.temperature_fallback_count, t: .n_segments})
        | reduce .[] as $i ({n:0,t:0}; .n += $i.n | .t += $i.t)
        | .n / .t' ~/Jarvis_Logs/sessions/*/session_*.metrics.json
 ```
 
-## Diarización de hablantes (`pyannote-audio`)
+## Speaker diarization (`pyannote-audio`)
 
-Por defecto, el lado `others` se atribuye genéricamente. Si querés
-distinguir quién dijo qué (María vs Carlos vs …), activá el backend
-`pyannote`. La info se agrega después de la sesión sobre el WAV
-`*.others.wav`, así que no afecta a la transcripción en vivo.
+By default, the `others` side is attributed generically. If you want to
+distinguish who said what (María vs Carlos vs …), enable the `pyannote`
+backend. The info is added after the session over the `*.others.wav` WAV,
+so it doesn't affect live transcription.
 
-### Setup (una sola vez)
+### Setup (one-time)
 
-1. **Aceptar términos de uso** en Hugging Face. Son 3 repos gated
-   (gratuitos, solo piden tu nombre para tracking de uso):
+1. **Accept the terms of use** on Hugging Face. There are 3 gated repos
+   (free, they only ask for your name for usage tracking):
    - <https://huggingface.co/pyannote/speaker-diarization-3.1>
    - <https://huggingface.co/pyannote/segmentation-3.0>
    - <https://huggingface.co/pyannote/speaker-diarization-community-1>
-     (solo si usás `pyannote.audio` 4.x — la 4.x referencia este modelo
-     internamente al cargar el pipeline 3.1; en 3.x los primeros dos
-     alcanzan)
+     (only if you're on `pyannote.audio` 4.x — 4.x references this model
+     internally when loading the 3.1 pipeline; on 3.x the first two are
+     enough)
 
-2. **Generar un token de acceso** en
-   <https://huggingface.co/settings/tokens> (basta el rol *read*).
+2. **Generate an access token** at
+   <https://huggingface.co/settings/tokens> (the *read* role is enough).
 
-3. **Exportar el token** en tu shell:
+3. **Export the token** in your shell:
 
    ```bash
-   echo 'export HF_TOKEN=hf_xxxxxxxxxxxxx' >> ~/.zshrc   # o ~/.bashrc
+   echo 'export HF_TOKEN=hf_xxxxxxxxxxxxx' >> ~/.zshrc   # or ~/.bashrc
    source ~/.zshrc
    ```
 
-   Si preferís otra variable, cambialo en el config:
+   If you prefer a different variable, change it in the config:
    `diarize.pyannote.hf_token_env = "MY_HF_TOKEN"`.
 
-> **Nota**: `pyannote.audio` ya viene instalado en `.venv` vía `./scripts/setup.sh`
-> (forma parte de `requirements/base.lock`). No hace falta `pip install` manual.
+> **Note**: `pyannote.audio` ships installed in `.venv` via
+> `./scripts/setup.sh` (it's part of `requirements/base.lock`). No manual
+> `pip install` needed.
 
-### Activar por sesión
+### Enable per session
 
-**Caso normal (no sabés cuántos hablantes hasta el final):**
+**Normal case (you don't know how many speakers there'll be until the end):**
 
 ```bash
-# Auto-detect, no necesitás configurar nada del número.
+# Auto-detect, no need to configure the count at all.
 ./jarvis_dual --diarize pyannote
 ```
 
-**Para acotar el rango si tenés alguna pista** (mejora accuracy sin
-fijar exacto):
+**To bound the range if you have some hint** (improves accuracy without
+pinning):
 
 ```bash
-# Sabés que el equipo es de máx 8 personas (pero no sabés cuántas
-# atenderán hoy). Esta es la mejor palanca cuando no querés fijar.
+# You know the team is at most 8 people (but not how many show up today).
+# This is the best lever when you don't want to pin the number.
 ./jarvis_dual --diarize pyannote --max-speakers 8
 
-# Sabés que serán al menos 2 (vos + cliente, pero podrían sumarse más).
+# You know there are at least 2 (you + client, but more might join).
 ./jarvis_dual --diarize pyannote --min-speakers 2
 
-# Banda completa.
+# Full band.
 ./jarvis_dual --diarize pyannote --min-speakers 2 --max-speakers 5
 ```
 
-**Solo cuando lo sabés con certeza** (daily 1:1, standup recurrente):
+**Only when you know for sure** (1:1 daily, recurring standup):
 
 ```bash
-# 1:1 → 2 hablantes exactos del lado 'others'... espera, vos hablás
-# por el mic (lado 'you'), así que del lado 'others' hay 1 sola voz.
+# 1:1 → 2 speakers exactly on the 'others' side... wait, you talk on the
+# mic ('you' side), so on the 'others' side there's only 1 voice.
 ./jarvis_dual --diarize pyannote --num-speakers 1
 
-# Standup donde sabés que conectarán 4 personas (sin contarte a vos).
+# Standup where you know 4 people will join (not counting yourself).
 ./jarvis_dual --diarize pyannote --num-speakers 4
 ```
 
-O dejarlo por default en el config (vale lo mismo: si dejás todo en
-blanco, auto-detect):
+Or leave it as a default in the config (same thing: if you leave it all
+blank, auto-detect):
 
 ```toml
 [diarize]
@@ -601,70 +641,69 @@ backend = "pyannote"
 
 [diarize.pyannote]
 # device = "auto"        # auto | cuda | cpu | mps
-# num_speakers = 4       # SOLO si lo sabés con certeza
-# min_speakers = 2       # cota inferior (sin techo)
-# max_speakers = 8       # cota superior (sin piso) — la más útil
+# num_speakers = 4       # ONLY if you know for sure
+# min_speakers = 2       # lower bound (no ceiling)
+# max_speakers = 8       # upper bound (no floor) — the most useful one
 ```
 
-> **Regla del pulgar**: si tenés que pensar más de 2 segundos qué número
-> poner, **no pongas nada y dejá auto-detect**. Es lo que pyannote
-> está optimizado para hacer y el costo de equivocarse manualmente
-> (forzar 2 cuando había 3, o forzar 5 cuando había 2) es mayor que
-> el del auto-detect.
+> **Rule of thumb**: if you have to think for more than 2 seconds about
+> which number to put, **don't put any and leave auto-detect**. It's what
+> pyannote is optimized to do, and the cost of getting it wrong manually
+> (forcing 2 when there were 3, or forcing 5 when there were 2) is bigger
+> than the cost of auto-detect.
 
-### Asignar nombres reales (`<session>.speakers.toml`)
+### Assign real names (`<session>.speakers.toml`)
 
-Al terminar una sesión con `pyannote` o `whisperx`, Jarvis crea un template
-dentro de la carpeta de la sesión:
+When a session ends with `pyannote` or `whisperx`, Jarvis creates a
+template inside the session folder:
 
 ```
 ~/Jarvis_Logs/sessions/session_20260517_160000/session_20260517_160000.speakers.toml
 ```
 
-con los hablantes detectados:
+with the detected speakers:
 
 ```toml
 [speakers]
-SPEAKER_00 = ""  # 47 segmentos, 12.3 min hablados
-SPEAKER_01 = ""  # 22 segmentos, 5.8 min hablados
+SPEAKER_00 = ""  # 47 segments, 12.3 min spoken
+SPEAKER_01 = ""  # 22 segments, 5.8 min spoken
 ```
 
-#### Opción A: editar a mano (rápido si reconocés las voces por el texto)
+#### Option A: edit by hand (quick if you recognize the voices from the text)
 
-Editá los valores con los nombres reales y regenerá los outputs
-derivados (no re-transcribe ni re-diariza, solo reescribe MD/TXT/SRT
-con los nombres):
+Edit the values with the real names and regenerate the derived outputs
+(it does not re-transcribe or re-diarize, it just rewrites MD/TXT/SRT
+with the names):
 
 ```bash
 ./jarvis_dual --re-finalize session_20260517_160000
 ```
 
-#### Opción B: TUI interactivo con audio (`--label-speakers`)
+#### Option B: interactive TUI with audio (`--label-speakers`)
 
-Si la reunión tuvo muchos speakers o no estás seguro de quién es quién
-solo leyendo, abrí la herramienta interactiva:
+If the meeting had a lot of speakers or you're not sure who is who just
+from reading, open the interactive tool:
 
 ```bash
 ./jarvis_dual --label-speakers session_20260517_160000
 ```
 
-Te muestra una tabla con los SPEAKER_XX detectados (stats: segs, talk
-time, sample text). Speakers ya asignados aparecen marcados con `✓` y
-fila verde; los pendientes con `·` gris. El título incluye un contador
-de progreso (`3/8 con nombre`) para que veas el avance de un vistazo.
+It shows a table with the detected SPEAKER_XX entries (stats: segs, talk
+time, sample text). Speakers that are already assigned are marked with
+`✓` on a green row; pending ones with a gray `·`. The title includes a
+progress counter (`3/8 named`) so you can see progress at a glance.
 
-Seleccionás uno con su número y entra al detalle: top-10 fragmentos por
-duración (los más largos suelen ser monólogos limpios, ideales para
-identificar voz). Reproducís cada fragmento con `<N>` (`ffplay` sobre
-el WAV maestro, sin temp files); **Enter durante la reproducción la
-corta** para que no tengas que escuchar todo el fragmento si ya lo
-identificaste. Cuando estés seguro, escribís `name Juan` para guardarlo
-en el toml.
+You select one by its number and enter the detail view: top-10 fragments
+by duration (the longest are usually clean monologues, ideal for voice
+ID). You play each fragment with `<N>` (`ffplay` over the master WAV,
+no temp files); **Enter during playback cuts it** so you don't have to
+listen to the whole fragment if you already identified the voice. When
+you're sure, type `name Juan` to save it in the toml.
 
 ```
-📂 session_20260519_093222  (29:22, lang=en, 3/8 con nombre)
+📂 session_20260519_093222  (29:22, lang=en, 3/8 named)
 ┏━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━┳━━━━━━━┳────────────┳──────────────┓
-┃ N ┃ Speaker         ┃  Talk ┃ Segs ┃ Words ┃ Estado     ┃ Sample text  ┃
+┃ N ┃ Speaker         ┃  Talk ┃ Segs ┃ Words ┃ Status     ┃ Sample text  ┃
 ┡━━━╇━━━━━━━━━━━━━━━━━╇━━━━━━━╇━━━━━━╇━━━━━━━╇────────────╇──────────────┩
 │ ✓ │ SPEAKER_02      │ 06:43 │  114 │  1067 │ → Juan     │ I thought... │
 │ · │ SPEAKER_01      │ 05:39 │   69 │   793 │ —          │ hi guys...   │
@@ -677,58 +716,61 @@ en el toml.
    WAV: session_20260519_093222.others.wav
 
   ┌───┬─────────────────┬──────┬─────────────────────────────────┐
-  │ N │ Tiempo          │  Dur │ Texto                           │
+  │ N │ Time            │  Dur │ Text                            │
   ├───┼─────────────────┼──────┼─────────────────────────────────┤
   │ 1 │ 17:04 → 17:25   │ 21.6s│ do whatever she wants to the…   │
   │ 2 │ 18:26 → 18:46   │ 19.2s│ ordering part the the only thing│
   │ … │                 │      │                                 │
   └───┴─────────────────┴──────┴─────────────────────────────────┘
 
-Comandos: <N> reproducir · name <X> asignar · clear · back · ? ayuda
+Commands: <N> play · name <X> assign · clear · back · ? help
 > 1
 ▶ 17:04 → 17:25  "do whatever she wants to the board..."
-  (Enter para cortar)
+  (Enter to stop)
 
 > name Fabian
-✓ SPEAKER_01 → "Fabian" guardado.
+✓ SPEAKER_01 → "Fabian" saved.
 ```
 
-Cada `name` se guarda al instante en el `.speakers.toml` (nunca perdés
-trabajo si te interrumpen con Ctrl+C). Al salir te ofrece correr
-`--re-finalize` automáticamente para aplicar el mapping.
+Every `name` is saved instantly to the `.speakers.toml` (you never lose
+work if you're interrupted with Ctrl+C). On exit it offers to run
+`--re-finalize` automatically to apply the mapping.
 
-**Requisitos**: `ffplay` (viene con `ffmpeg`, ya dep transitiva del
-proyecto) y un terminal con soporte de input (no funciona sobre `ssh`
-sin TTY ni si lo redirigís a un pipe). El TUI fuerza modo cooked en la
-terminal y restaura el estado al salir, así que es robusto a librerías
-(sounddevice, torch) que dejan stdin en raw mode.
+**Requirements**: `ffplay` (ships with `ffmpeg`, already a transitive dep
+of the project) and a terminal with input support (doesn't work over
+`ssh` without a TTY, or if you redirect to a pipe). The TUI forces
+cooked mode on the terminal and restores the state on exit, so it's
+robust against libraries (sounddevice, torch) that leave stdin in raw
+mode.
 
 #### Source of truth
 
-El `.json` principal conserva los IDs crudos (`SPEAKER_00`) como source
-of truth, por si querés rehacer el mapping más adelante. El `.toml` es
-editable cuantas veces quieras: cada `--re-finalize` lo aplica.
+The main `.json` keeps the raw IDs (`SPEAKER_00`) as the source of truth,
+in case you want to redo the mapping later. The `.toml` is editable as
+many times as you want: every `--re-finalize` applies it.
 
-> **Voice fingerprinting automático** (mapeo cross-session sin etiquetar
-> de nuevo cada sesión) está planificado para una fase posterior. Por
-> ahora, con cada cara nueva editás el toml una vez (o usás el TUI) y listo.
+> **Automatic voice fingerprinting** (cross-session mapping without
+> re-labeling every session) is planned for a later phase. For now, with
+> each new face you edit the toml once (or use the TUI) and you're done.
 
-### Reproceso completo con WhisperX (`--reprocess-whisperx`)
+### Full reprocess with WhisperX (`--reprocess-whisperx`)
 
-Re-procesa una sesión ya grabada usando exactamente el **mismo pipeline**
-que el flujo live `--diarize whisperx`. La única diferencia: no captura
-audio nuevo (usa los WAVs ya guardados) y hace backup defensivo del JSON
-original. Output **equivalente** al que hubieras obtenido si la sesión
-original hubiera corrido con `--diarize whisperx` desde el principio.
+Re-processes an already-recorded session using exactly the **same
+pipeline** as the live `--diarize whisperx` flow. The only difference:
+it doesn't capture new audio (it uses the WAVs already on disk) and it
+makes a defensive backup of the original JSON. The output is
+**equivalent** to what you'd have gotten if the original session had run
+with `--diarize whisperx` from the start.
 
-Casos típicos:
+Typical cases:
 
-- Corriste la sesión sin `--diarize whisperx` y querés word-level
-  alignment + diarización integrada (lo más común).
-- La diarización original falló (HF_TOKEN faltante, OOM, etc.) y querés
-  reintentarla sobre los WAVs que sí quedaron en disco.
-- Estás iterando sobre los hints de speakers (`--max-speakers`,
-  `--num-speakers`) y querés probar varios sin re-grabar la reunión.
+- You ran the session without `--diarize whisperx` and you want
+  word-level alignment + integrated diarization (the most common).
+- The original diarization failed (missing HF_TOKEN, OOM, etc.) and you
+  want to retry it on the WAVs that were saved.
+- You're iterating on the speaker hints (`--max-speakers`,
+  `--num-speakers`) and you want to try several without re-recording the
+  meeting.
 
 ```bash
 ./jarvis_dual --reprocess-whisperx session_20260519_093222 \
@@ -736,290 +778,327 @@ Casos típicos:
     --lang en
 ```
 
-Qué hace (paso a paso):
+What it does (step by step):
 
-1. Localiza `<session>.mic.wav` y `<session>.others.wav` en el
+1. Locates `<session>.mic.wav` and `<session>.others.wav` in the
    `sessions_dir`.
-2. Hace **backup defensivo** del JSON original como
-   `<session>.json.bak.<timestamp>` (la source of truth de los segments
-   live, por si querés revertir).
-3. Corre WhisperX sobre cada WAV usando el helper compartido con el
-   flujo live (`run_whisperx_on_session_wavs`):
-   - `mic.wav` con `num_speakers=1` → segmentos con rol `you`, sin
-     `speaker_id` (no se necesita; el rol ya identifica al usuario).
-   - `others.wav` con los hints `--num-speakers/--min-speakers/--max-speakers`.
-4. Mergea los segmentos por timestamp.
-5. Regenera todos los outputs (`.json/.txt/.srt/.md/.metrics.json`).
-6. Crea `<session>.speakers.toml` con los SPEAKER_XX detectados (solo
-   si no existe ya, para no pisar nombres editados).
+2. Makes a **defensive backup** of the original JSON as
+   `<session>.json.bak.<timestamp>` (the source of truth of the live
+   segments, in case you want to revert).
+3. Runs WhisperX on each WAV using the helper shared with the live flow
+   (`run_whisperx_on_session_wavs`):
+   - `mic.wav` with `num_speakers=1` → segments tagged `you`, no
+     `speaker_id` (not needed; the role already identifies the user).
+   - `others.wav` with the `--num-speakers/--min-speakers/--max-speakers`
+     hints.
+4. Merges the segments by timestamp.
+5. Regenerates every output (`.json/.txt/.srt/.md/.metrics.json`).
+6. Creates `<session>.speakers.toml` with the detected SPEAKER_XX entries
+   (only if it doesn't already exist, so it doesn't overwrite edited
+   names).
 
-Diferencias con el flujo live `--diarize whisperx`:
+Differences with the live `--diarize whisperx` flow:
 
 | | Live | Reprocess |
 |---|---|---|
-| Captura audio | Sí | No (usa WAVs existentes) |
-| Streaming feedback en pantalla | Sí | No |
-| Output final (md/txt/srt/json) | **Idéntico** | **Idéntico** |
-| `metrics.json` con VAD + RMS | Sí | No (capture_metrics vacío) |
-| Backup del JSON anterior | No | Sí (`.json.bak.<ts>`) |
-| `metadata.reprocessed_at` | Ausente | Presente |
+| Captures audio | Yes | No (uses existing WAVs) |
+| Streaming feedback on screen | Yes | No |
+| Final output (md/txt/srt/json) | **Identical** | **Identical** |
+| `metrics.json` with VAD + RMS | Yes | No (capture_metrics empty) |
+| Backup of previous JSON | No | Yes (`.json.bak.<ts>`) |
+| `metadata.reprocessed_at` | Absent | Present |
 
-Performance esperada (GPU NVIDIA RTX 4070):
+Expected performance (NVIDIA RTX 4070 GPU):
 
-- Sesión de 30 min × 2 WAVs ≈ ~3-5 min totales.
-- En CPU multiplicá por 8-12× (~30-60 min).
+- 30 min session × 2 WAVs ≈ ~3-5 min total.
+- On CPU, multiply by 8-12× (~30-60 min).
 
-El reproceso respeta los mismos flags que el flujo live: `--cpu`,
-`--cpu-threads`, `--max-speakers`, `--num-speakers`, `--lang`. Si no
-pasás `--lang`, lo infiere del `metadata.language` del JSON original.
+Reprocess respects the same flags as the live flow: `--cpu`,
+`--cpu-threads`, `--max-speakers`, `--num-speakers`, `--lang`. If you
+don't pass `--lang`, it's inferred from the original JSON's
+`metadata.language`.
 
-### Performance esperada
+### Expected performance
 
-- **NVIDIA (Linux/Windows, p.ej. 4070)**: ~50× tiempo real
-  (10 min de audio → ~12 s) en CUDA.
-- **Mac Apple Silicon (M1/M2/M3/M4) en CPU**: ~10–20× tiempo real
-  (10 min → ~30–60 s). Es el default conservador y **el camino
-  recomendado hoy** (ver notas de MPS abajo).
-- **Mac Apple Silicon con `--diarize-device mps`** (experimental):
-  ~10× speedup adicional cuando funciona, pero hay un bug abierto en
-  M4 + PyTorch 2.11 + pyannote 4.0.4 que crashea durante la
-  extracción de embeddings ([pytorch/pytorch#181650](https://github.com/pytorch/pytorch/issues/181650)).
-  Jarvis activa automáticamente `PYTORCH_ENABLE_MPS_FALLBACK=1` y hace
-  **retry en CPU** si la inferencia falla a mitad de camino — la sesión
-  termina pero pierde el speedup.
-- **Mac Intel / CPU moderna**: ~5–10× tiempo real (10 min → ~1–2 min).
-- En todas las plataformas Whisper se descarga de VRAM antes de
-  invocar pyannote para evitar OOM.
+- **NVIDIA (Linux/Windows, e.g. 4070)**: ~50× realtime (10 min of audio
+  → ~12 s) on CUDA.
+- **Mac Apple Silicon (M1/M2/M3/M4) on CPU**: ~10–20× realtime (10 min
+  → ~30–60 s). It's the conservative default and **the recommended path
+  today** (see the MPS notes below).
+- **Mac Apple Silicon with `--diarize-device mps`** (experimental):
+  ~10× additional speedup when it works, but there's an open bug on
+  M4 + PyTorch 2.11 + pyannote 4.0.4 that crashes during embedding
+  extraction ([pytorch/pytorch#181650](https://github.com/pytorch/pytorch/issues/181650)).
+  Jarvis automatically enables `PYTORCH_ENABLE_MPS_FALLBACK=1` and
+  **retries on CPU** if inference fails halfway — the session finishes
+  but loses the speedup.
+- **Mac Intel / modern CPU**: ~5–10× realtime (10 min → ~1–2 min).
+- On every platform Whisper is unloaded from VRAM before pyannote is
+  invoked to avoid OOM.
 
-### Compatibilidad cross-platform
+### Cross-platform compatibility
 
-| Plataforma | Whisper | pyannote | Notas |
+| Platform | Whisper | pyannote | Notes |
 |---|---|---|---|
-| Linux + NVIDIA | ✅ cuda + float16 | ✅ cuda | Recomendado, ~50× realtime |
-| Linux + AMD/Intel iGPU | ⚠️ cpu + int8 | ⚠️ cpu | CTranslate2 no soporta ROCm |
-| **macOS Apple Silicon (M1–M4)** | **⚠️ cpu + int8** (NEON) | **⚠️ cpu** default, `mps` opt-in | Whisper sin GPU hoy (ver abajo) |
-| macOS Intel | ⚠️ cpu | ⚠️ cpu | Sin GPU disponible |
-| Windows + NVIDIA | ✅ cuda + float16 | ✅ cuda | Mismo flujo que Linux |
+| Linux + NVIDIA | ✅ cuda + float16 | ✅ cuda | Recommended, ~50× realtime |
+| Linux + AMD/Intel iGPU | ⚠️ cpu + int8 | ⚠️ cpu | CTranslate2 doesn't support ROCm |
+| **macOS Apple Silicon (M1–M4)** | **⚠️ cpu + int8** (NEON) | **⚠️ cpu** default, `mps` opt-in | Whisper without GPU today (see below) |
+| macOS Intel | ⚠️ cpu | ⚠️ cpu | No GPU available |
+| Windows + NVIDIA | ✅ cuda + float16 | ✅ cuda | Same flow as Linux |
 
-### Mac M-series y la GPU: estado real (2026)
+### Mac M-series and the GPU: actual state (2026)
 
-Cosa importante si planeás correr esto en MacBook:
+Important if you plan to run this on a MacBook:
 
-- **Whisper (faster-whisper / CTranslate2) NO usa la GPU del Mac**, ni
-  Metal ni MPS. CTranslate2 sigue siendo CPU-only en Apple Silicon
-  (hay un PR experimental [#1819](https://github.com/OpenNMT/CTranslate2/pull/1819) pero
-  no está mergeado). Esto **no es un bug de Jarvis** — es upstream.
-- En la práctica, `medium` en CPU en un M3/M4 corre a 3-5× tiempo real,
-  que es **suficiente para grabar y transcribir reuniones en vivo**.
-  Usá `--cpu --model medium` y olvidate.
-- Si querés exprimir la GPU del M-series para Whisper en serio, hay
-  que cambiar de motor: [MLX-Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
-  (Apple MLX, 5-8× realtime en M1, más en M4) o
-  [whisper.cpp con CoreML](https://github.com/ggerganov/whisper.cpp).
-  Está planificado como mejora opcional en el roadmap §7.
-- **pyannote SÍ puede usar MPS** vía `--diarize-device mps`, pero con
-  el caveat del bug del shader documentado arriba. Default `auto` →
-  `cpu` para no sorprender. Si tu combo (versión de torch + pyannote +
-  modelo de chip) funciona, ganás ~10× sobre CPU.
+- **Whisper (faster-whisper / CTranslate2) does NOT use the Mac GPU**,
+  not Metal nor MPS. CTranslate2 is still CPU-only on Apple Silicon
+  (there's an experimental PR
+  [#1819](https://github.com/OpenNMT/CTranslate2/pull/1819) but it isn't
+  merged). This is **not a Jarvis bug** — it's upstream.
+- In practice, `medium` on CPU on an M3/M4 runs at 3-5× realtime, which
+  is **enough to record and transcribe meetings live**. Use
+  `--cpu --model medium` and forget about it.
+- If you want to really squeeze the M-series GPU for Whisper, you have
+  to swap engines:
+  [MLX-Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
+  (Apple MLX, 5-8× realtime on M1, more on M4) or
+  [whisper.cpp with CoreML](https://github.com/ggerganov/whisper.cpp).
+  It's planned as an optional improvement in roadmap §7.
+- **pyannote CAN use MPS** via `--diarize-device mps`, but with the
+  shader bug caveat documented above. Default `auto` → `cpu` to avoid
+  surprises. If your combo (torch + pyannote + chip model) works, you
+  gain ~10× over CPU.
 
-> En Mac la instalación de `pyannote.audio` es idéntica
-> (`pip install 'pyannote.audio>=3.3,<5'`). El primer `--diarize pyannote`
-> descarga ~500 MB de modelos a `~/.cache/huggingface/`.
+> On Mac the installation of `pyannote.audio` is identical
+> (`pip install 'pyannote.audio>=3.3,<5'`). The first
+> `--diarize pyannote` downloads ~500 MB of models to
+> `~/.cache/huggingface/`.
 
-## Diarización avanzada con WhisperX (`--diarize whisperx`)
+## Advanced diarization with WhisperX (`--diarize whisperx`)
 
-Backend opcional que **re-procesa la sesión completa** (mic + others) al cierre usando [WhisperX](https://github.com/m-bain/whisperX). El streaming live durante la grabación es solo feedback visual; el output final siempre lo produce WhisperX sobre los WAVs maestros. Esto garantiza output **equivalente** entre `--diarize whisperx` (live) y `--reprocess-whisperx <session>` (offline) sobre el mismo audio.
+Optional backend that **re-processes the entire session** (mic + others) on
+close using [WhisperX](https://github.com/m-bain/whisperX). The live
+streaming during recording is only visual feedback; the final output is
+always produced by WhisperX over the master WAVs. This guarantees
+**equivalent** output between `--diarize whisperx` (live) and
+`--reprocess-whisperx <session>` (offline) over the same audio.
 
-A diferencia del pipeline default (faster-whisper + pyannote por máximo overlap), WhisperX:
+Unlike the default pipeline (faster-whisper + pyannote for maximum
+overlap), WhisperX:
 
-- Hace **forced alignment word-level** con wav2vec2 (timestamps a sub-100 ms por palabra).
-- Asigna speaker a cada **palabra individual**, no al segmento entero. Eso evita el "winner takes all" del backend pyannote estándar en casos de overlap o turn-taking rápido.
-- Produce transcripciones con **menos repeticiones espurias** que Whisper (porque usa VAD pre-processing antes del batched inference).
-- Procesa **ambos WAVs** (mic y others): tu lado con `num_speakers=1` (sos vos), el otro con diarización completa. Mergeados por timestamp en un solo documento.
+- Does **word-level forced alignment** with wav2vec2 (sub-100 ms
+  timestamps per word).
+- Assigns a speaker to each **individual word**, not to the whole
+  segment. That avoids the "winner takes all" of the standard pyannote
+  backend in cases of overlap or fast turn-taking.
+- Produces transcriptions with **fewer spurious repetitions** than
+  Whisper (because it uses VAD pre-processing before the batched
+  inference).
+- Processes **both WAVs** (mic and others): your side with
+  `num_speakers=1` (it's you), the other with full diarization. Merged
+  by timestamp into a single document.
 
-Caso de ejemplo donde se nota la diferencia:
+Example case where the difference shows up:
 
-- **Pipeline pyannote (default)**: Whisper produce un segmento `[10s-15s] "yeah no that's right exactly"` y pyannote ve `[10s-12s]=SPEAKER_00`, `[12s-15s]=SPEAKER_01`. Por mayoría temporal todo se atribuye a SPEAKER_01: `SPEAKER_01: "yeah no that's right exactly"`. El "yeah no" de SPEAKER_00 se pierde.
-- **WhisperX**: el mismo audio queda como dos turnos separados: `SPEAKER_00: "yeah no"` + `SPEAKER_01: "that's right exactly"`.
+- **pyannote pipeline (default)**: Whisper produces a segment
+  `[10s-15s] "yeah no that's right exactly"` and pyannote sees
+  `[10s-12s]=SPEAKER_00`, `[12s-15s]=SPEAKER_01`. By temporal majority
+  everything is attributed to SPEAKER_01:
+  `SPEAKER_01: "yeah no that's right exactly"`. SPEAKER_00's "yeah no"
+  is lost.
+- **WhisperX**: the same audio comes out as two separate turns:
+  `SPEAKER_00: "yeah no"` + `SPEAKER_01: "that's right exactly"`.
 
 ### Trade-offs
 
 | | Default (pyannote) | WhisperX |
 |---|---|---|
-| Costo al cierre (CPU) | ~10-30 s | **+~1.5-2× duración del audio** (sesión 10 min → +20 min en CPU) |
-| Costo al cierre (GPU) | ~2 s | ~30 s |
-| Soporte Mac (MPS) | Sí, opt-in | No (cae a CPU) |
-| Mejora overlap | Limitada | Sustancial |
-| Calidad transcripción | Buena | Marginalmente mejor (menos repeticiones, agrupación más natural) |
-| Deps | `pyannote.audio` | `whisperx + transformers + torchvision` (todo en el mismo venv) |
-| Live feedback | Idéntico | Idéntico (la sustitución es solo al cierre) |
+| Closing cost (CPU) | ~10-30 s | **+~1.5-2× the audio duration** (10 min session → +20 min on CPU) |
+| Closing cost (GPU) | ~2 s | ~30 s |
+| Mac support (MPS) | Yes, opt-in | No (falls back to CPU) |
+| Overlap improvement | Limited | Substantial |
+| Transcript quality | Good | Marginally better (fewer repetitions, more natural grouping) |
+| Deps | `pyannote.audio` | `whisperx + transformers + torchvision` (all in the same venv) |
+| Live feedback | Identical | Identical (the substitution only happens on close) |
 
-### Setup (una vez)
+### Setup (one-time)
 
-WhisperX se instala automáticamente con `./scripts/setup.sh` desde el 2026-05-17.
-Antes vivía en un venv aislado (`.venv-whisperx/`); ahora todo unifica en `.venv`
-gracias al pin `torch>=2.7,<2.9` que matchea el requirement de WhisperX 3.8.
+WhisperX is installed automatically by `./scripts/setup.sh` since
+2026-05-17. It used to live in an isolated venv (`.venv-whisperx/`); now
+everything unifies into `.venv` thanks to the `torch>=2.7,<2.9` pin that
+matches the WhisperX 3.8 requirement.
 
 ```bash
-# Si ya corriste setup.sh, WhisperX ya está instalado. Verificá:
+# If you already ran setup.sh, WhisperX is already installed. Verify:
 .venv/bin/python -c "import whisperx; print(whisperx.__version__)"
 ```
 
-El primer `--diarize whisperx` descarga el modelo de alineación wav2vec2
-(~400 MB para inglés, modelos distintos por idioma) a `~/.cache/torch/`.
+The first `--diarize whisperx` downloads the wav2vec2 alignment model
+(~400 MB for English, different models per language) into
+`~/.cache/torch/`.
 
-> **Histórico**: hasta 2026-05-17 WhisperX vivía en `.venv-whisperx/` aparte
-> porque pineaba `torch~=2.8` y Jarvis usaba `torch>=2.10`. Al re-pinear
-> Jarvis a torch 2.8 (compatible con CTranslate2/faster-whisper y unificable
-> con WhisperX), eliminamos el venv duplicado y ahorramos ~7 GB.
+> **Historical note**: until 2026-05-17 WhisperX lived in a separate
+> `.venv-whisperx/` because it pinned `torch~=2.8` and Jarvis used
+> `torch>=2.10`. By re-pinning Jarvis to torch 2.8 (compatible with
+> CTranslate2/faster-whisper and unifiable with WhisperX), we removed
+> the duplicated venv and saved ~7 GB.
 
-### Uso
+### Usage
 
 ```bash
-# Reemplaza al pipeline pyannote default. Mismos flags de hints.
+# Replaces the default pyannote pipeline. Same hint flags.
 ./jarvis_dual --diarize whisperx --max-speakers 3
 
-# Combinable con CPU-only.
+# Combinable with CPU-only.
 ./jarvis_dual --cpu --diarize whisperx --max-speakers 3 --no-mic
 ```
 
-Al cerrar la sesión vas a ver:
+When the session closes you'll see:
 
 ```
-🗣️  Diarizando con backend 'whisperx'...
-🔁 WhisperX: ejecutando re-pass (large-v3, cpu, int8) sobre session_*.others.wav ...
+🗣️  Diarizing with backend 'whisperx'...
+🔁 WhisperX: running re-pass (large-v3, cpu, int8) on session_*.others.wav ...
 [whisperx-runner] audio=session_*.others.wav  model=large-v3  device=cpu
 [whisperx-runner] audio_duration=324.6s
 [whisperx-runner] transcribed in 73.0s (28 raw segs)
 [whisperx-runner] aligned in 11.5s (878 words)
 [whisperx-runner] diarized in 108.2s
 [whisperx-runner] DONE total=192.7s
-✓ WhisperX: 324.6s audio en 192.7s (whisper=73.0s align=11.5s diarize=108.2s).
+✓ WhisperX: 324.6s audio in 192.7s (whisper=73.0s align=11.5s diarize=108.2s).
 ```
 
-Si el subprocess falla (venv no creado, HF_TOKEN no exportado, OOM, etc.), Jarvis **NO aborta la sesión**: loguea un warning y preserva los outputs del pipeline live. El backend whisperx es siempre una **mejora opcional al cierre**, nunca un punto crítico.
+If the subprocess fails (venv not created, HF_TOKEN not exported, OOM,
+etc.), Jarvis **does NOT abort the session**: it logs a warning and
+preserves the outputs of the live pipeline. The whisperx backend is
+always an **optional improvement on close**, never a critical path.
 
-### Configuración fina
+### Fine-grained configuration
 
-Bloque `[diarize.whisperx]` en el TOML. Lo más útil:
+`[diarize.whisperx]` block in the TOML. The most useful settings:
 
 ```toml
 [diarize.whisperx]
-# Si tu CPU está justo, usá modelo más liviano solo para el re-pass.
+# If your CPU is tight, use a lighter model just for the re-pass.
 model = "medium"
 
-# Para alinear con el modelo de diarización del backend pyannote estándar
-# (más rápido que el default community-1).
+# To align with the diarization model of the standard pyannote backend
+# (faster than the default community-1).
 diar_model = "pyannote/speaker-diarization-3.1"
 
-# Si tenés GPU NVIDIA, esto baja el re-pass de minutos a segundos.
+# If you have an NVIDIA GPU, this drops the re-pass from minutes to seconds.
 device = "cuda"
 ```
 
-### Auto-tune "live snappy" cuando WhisperX está activo
+### "Live snappy" auto-tune when WhisperX is active
 
-Cuando se detecta `--diarize whisperx`, Jarvis aplica automáticamente un preset que prioriza la responsividad de la transcripción live, sabiendo que el `.md` final será regenerado por WhisperX con `large-v3` al cierre. El preset cambia (solo si el usuario NO los overrideó):
+When `--diarize whisperx` is detected, Jarvis automatically applies a
+preset that prioritizes live transcription responsiveness, knowing the
+final `.md` will be regenerated by WhisperX with `large-v3` on close. The
+preset changes (only if the user has NOT overridden them):
 
-| Campo | Default | Auto-tune | Por qué |
+| Field | Default | Auto-tune | Why |
 |---|---|---|---|
-| `whisper.model_size` | `large-v3` | **`medium`** | 3× más rápido en GPU; Jaccard 0.953 vs large-v3 (vocab casi idéntico). |
-| `audio.min_silence_ms` | 700 | **400** | Cierra chunks 300 ms más rápido tras pausas. |
-| `audio.max_chunk_ms` | 30000 | **10000** | En monólogos, mostrar líneas cada 10 s en vez de 30 s. |
-| `diarize.whisperx.model` | `auto` (hereda) | **`large-v3`** | Forzar calidad full en el re-pass aunque live haya bajado a medium. |
+| `whisper.model_size` | `large-v3` | **`medium`** | 3× faster on GPU; Jaccard 0.953 vs large-v3 (vocab nearly identical). |
+| `audio.min_silence_ms` | 700 | **400** | Closes chunks 300 ms faster after pauses. |
+| `audio.max_chunk_ms` | 30000 | **10000** | In monologues, show lines every 10 s instead of 30 s. |
+| `diarize.whisperx.model` | `auto` (inherits) | **`large-v3`** | Force full quality on the re-pass even if live dropped to medium. |
 
-Resultado típico: líneas en pantalla **~1 s** tras una pausa (vs ~3 s con defaults), mientras el `.md` final mantiene calidad `large-v3` gracias al re-pass.
+Typical result: lines on screen **~1 s** after a pause (vs ~3 s with
+defaults), while the final `.md` keeps `large-v3` quality thanks to the
+re-pass.
 
-**Para desactivar el preset** y mantener `large-v3` también en live, basta con setear cualquier campo explícitamente en `~/.config/jarvis/config.toml`:
+**To disable the preset** and keep `large-v3` on live too, just set any
+field explicitly in `~/.config/jarvis/config.toml`:
 
 ```toml
 [whisper]
-model_size = "large-v3"   # ← override explícito; el auto-tune lo respeta
+model_size = "large-v3"   # ← explicit override; auto-tune respects it
 ```
 
-O por CLI: `--model large-v3 --diarize whisperx`.
+Or via CLI: `--model large-v3 --diarize whisperx`.
 
-Cuando el preset se aplica, Jarvis lo reporta en stdout al inicio:
+When the preset is applied, Jarvis reports it to stdout at startup:
 
 ```
-⚡ WhisperX auto-tune: preset 'live snappy' (re-pass al cierre restaura calidad).
+⚡ WhisperX auto-tune: 'live snappy' preset (re-pass on close restores quality).
    • whisper.model_size: large-v3 → medium
    • audio.min_silence_ms: 700 → 400
    • audio.max_chunk_ms: 30000 → 10000
-   • diarize.whisperx.model: auto → large-v3 (re-pass full calidad)
+   • diarize.whisperx.model: auto → large-v3 (re-pass full quality)
 ```
 
-## Configuración
+## Configuration
 
-Jarvis lee opcionalmente `~/.config/jarvis/config.toml` (en Linux/macOS;
-`%APPDATA%/jarvis/config.toml` en Windows). Todo lo que no esté ahí usa los
-defaults del código. Los flags CLI siempre ganan sobre el archivo.
+Jarvis optionally reads `~/.config/jarvis/config.toml` (on Linux/macOS;
+`%APPDATA%/jarvis/config.toml` on Windows). Anything not in there uses
+the code's defaults. CLI flags always win over the file.
 
-### Empezar desde el ejemplo
+### Start from the example
 
-El archivo `config.example.toml` (en la raíz del repo) lista **todos** los
-campos disponibles con sus defaults y comentarios. Usalo como referencia.
-Para crearte el tuyo:
+The `config.example.toml` file (at the repo root) lists **every**
+available field with its defaults and comments. Use it as a reference. To
+create your own:
 
 ```bash
 cp config.example.toml ~/.config/jarvis/config.toml
 $EDITOR ~/.config/jarvis/config.toml
 ```
 
-O dejá que Jarvis te genere un template más breve:
+Or let Jarvis generate a briefer template for you:
 
 ```bash
-./jarvis_dual --init-config       # crea ~/.config/jarvis/config.toml
-./jarvis_dual --init-config --force   # sobrescribe si ya existe
+./jarvis_dual --init-config       # creates ~/.config/jarvis/config.toml
+./jarvis_dual --init-config --force   # overwrites if it already exists
 ```
 
-Y para usar un TOML fuera de la ubicación canónica:
+And to use a TOML outside the canonical location:
 
 ```bash
-./jarvis_dual --config /ruta/a/mi-config.toml
+./jarvis_dual --config /path/to/my-config.toml
 ```
 
-Cuando Jarvis carga un archivo te lo confirma al arrancar con
-`📄 Config: …`. Si hay claves desconocidas o tipos inválidos, los reporta
-como `⚠️ Config: …` y sigue corriendo con los defaults.
+When Jarvis loads a file it confirms it on startup with
+`📄 Config: …`. If there are unknown keys or invalid types, it reports
+them as `⚠️ Config: …` and keeps running with the defaults.
 
-### Lo que casi siempre conviene tocar
+### What you almost always want to tweak
 
 ```toml
 [whisper]
-language = "es"               # o "en", o "auto"
+language = "es"               # or "en", or "auto"
 proper_nouns = [
-  "Jacobo",                   # nombres de tu equipo / clientes recurrentes
+  "Jacobo",                   # names of your recurring team / clients
   # "María",
-  # "BIZSYS",                  # productos / jerga interna
+  # "BIZSYS",                  # internal products / jargon
 ]
 ```
 
-### Tuneo por síntoma
+### Tuning by symptom
 
-| Síntoma | Qué tocar | Cómo |
+| Symptom | What to tweak | How |
 |---|---|---|
-| Chunks fragmentados en cada micropausa | `audio.silence_rms` | subir a 350-500 |
-| Nunca corta y siempre llega al tope | `audio.silence_rms` | bajar a 150-200 |
-| Se pierde el inicio de las palabras | `audio.pre_roll_ms` | subir a 500 |
-| Mic suena bajito (`lvl mic=<200`) | PulseAudio primero, después `audio.mic_gain` | `pactl set-source-volume @DEFAULT_SOURCE@ 130%`, luego subir gain a 2.0 |
-| Audio del sistema bajo | `audio.system_gain` o `audio.dynaudnorm_g_system` | gain 1.3-1.5; dynaudnorm 18-20 |
-| Acentos cuelan palabras inventadas | `whisper.compression_ratio_threshold` | bajar a 2.4 (más estricto) |
-| Whisper omite habla válida | `whisper.no_speech_threshold` | bajar a 0.5 |
-| Whisper inserta "Subtitles by …" o similares | `whisper.hallucination_blacklist` | ya cubierto por default; extender la lista para casos nuevos |
+| Chunks fragmented at every micropause | `audio.silence_rms` | raise to 350-500 |
+| Never cuts and always hits the ceiling | `audio.silence_rms` | lower to 150-200 |
+| Beginnings of words are lost | `audio.pre_roll_ms` | raise to 500 |
+| Mic sounds quiet (`lvl mic=<200`) | PulseAudio first, then `audio.mic_gain` | `pactl set-source-volume @DEFAULT_SOURCE@ 130%`, then raise gain to 2.0 |
+| System audio low | `audio.system_gain` or `audio.dynaudnorm_g_system` | gain 1.3-1.5; dynaudnorm 18-20 |
+| Accents introduce invented words | `whisper.compression_ratio_threshold` | lower to 2.4 (stricter) |
+| Whisper drops valid speech | `whisper.no_speech_threshold` | lower to 0.5 |
+| Whisper inserts "Subtitles by …" or similar | `whisper.hallucination_blacklist` | already covered by default; extend the list for new cases |
 
-La referencia completa de cada campo está en `config.example.toml`.
+The full reference for every field is in `config.example.toml`.
 
-## Plataformas no-Linux
+## Non-Linux platforms
 
 ### macOS
 
-Necesitas un dispositivo de loopback virtual (BlackHole 2ch, Loopback, etc.) y
-enrutar el audio del sistema a él (multi-output en Audio MIDI Setup).
+You need a virtual loopback device (BlackHole 2ch, Loopback, etc.) and to
+route the system audio to it (multi-output in Audio MIDI Setup).
 
 ```bash
-ffmpeg -f avfoundation -list_devices true -i ""   # listar índices
+ffmpeg -f avfoundation -list_devices true -i ""   # list indices
 export JARVIS_MIC=":0"        # default mic
-export JARVIS_MONITOR=":2"    # BlackHole 2ch (ajustar índice)
+export JARVIS_MONITOR=":2"    # BlackHole 2ch (adjust the index)
 ./jarvis_dual
 ```
 
@@ -1034,5 +1113,6 @@ set JARVIS_MONITOR=audio=Stereo Mix (Realtek)
 
 ## Roadmap
 
-Ver [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) para el plan completo, incluyendo
-la integración con Claude (resúmenes, Q&A histórico via embeddings, etc.).
+See [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) for the full plan,
+including the integration with Claude (summaries, historical Q&A via
+embeddings, etc.).

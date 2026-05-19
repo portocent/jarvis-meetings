@@ -1,15 +1,15 @@
-"""Carga de configuración desde TOML en ~/.config/jarvis/config.toml.
+"""Configuration loading from TOML at ~/.config/jarvis/config.toml.
 
-Prioridad final que aplica `cli.py`:
-    defaults (dataclasses) < archivo TOML < flags CLI
+Final precedence applied by `cli.py`:
+    defaults (dataclasses) < TOML file < CLI flags
 
-Diseño intencionalmente minimalista: sólo wireamos las claves que el resto del
-código ya consume hoy. Agregar más es trivial — añadí entradas en
-`_WHISPER_KEYS`, `_AUDIO_KEYS` o `_PATHS_KEYS`.
+Intentionally minimalist design: we only wire the keys that the rest of the
+code already consumes today. Adding more is trivial — add entries to
+`_WHISPER_KEYS`, `_AUDIO_KEYS`, or `_PATHS_KEYS`.
 
-Ubicación por defecto:
+Default location:
     Linux / macOS:  $XDG_CONFIG_HOME/jarvis/config.toml
-                    o ~/.config/jarvis/config.toml
+                    or ~/.config/jarvis/config.toml
     Windows:        %APPDATA%/jarvis/config.toml
 """
 
@@ -32,9 +32,9 @@ from .config import (
 CONFIG_FILENAME = "config.toml"
 
 
-# Tipos esperados por sección. Cada entrada: (atributo_dataclass, caster).
-# El caster recibe el valor crudo del TOML y devuelve el tipo correcto, o
-# levanta ValueError si el formato es inválido.
+# Expected types per section. Each entry: (dataclass_attribute, caster).
+# The caster receives the raw TOML value and returns the correct type, or
+# raises ValueError if the format is invalid.
 _WHISPER_KEYS: dict[str, Any] = {
     "model_size": str,
     "device": str,
@@ -104,7 +104,7 @@ _WHISPERX_KEYS: dict[str, Any] = {
 
 
 def default_config_path() -> Path:
-    """Ruta canónica del config, respetando XDG / APPDATA."""
+    """Canonical config path, honoring XDG / APPDATA."""
     if os.name == "nt":
         base = os.environ.get("APPDATA") or str(Path.home())
         return Path(base) / "jarvis" / CONFIG_FILENAME
@@ -116,16 +116,17 @@ def default_config_path() -> Path:
 def load_config_file(
     path: Path | None = None,
 ) -> tuple[dict[str, Any], Path | None]:
-    """Carga el TOML como dict y devuelve (data, ruta_resuelta_o_None).
+    """Load the TOML as a dict and return (data, resolved_path_or_None).
 
-    Si `path` se especifica explícito y no existe, se levanta FileNotFoundError.
-    Si se usa el default y no existe, se devuelve ({}, None) silenciosamente.
+    If `path` is explicitly specified and does not exist, FileNotFoundError is
+    raised. If the default is used and does not exist, ({}, None) is returned
+    silently.
     """
     explicit = path is not None
     target = path or default_config_path()
     if not target.exists():
         if explicit:
-            raise FileNotFoundError(f"No existe el archivo de config: {target}")
+            raise FileNotFoundError(f"Config file does not exist: {target}")
         return {}, None
 
     try:
@@ -135,7 +136,7 @@ def load_config_file(
             import tomli as tomllib  # type: ignore[no-redef]
         except ImportError as e:  # pragma: no cover
             raise RuntimeError(
-                "Cargar config TOML requiere Python 3.11+ o el paquete `tomli`."
+                "Loading the TOML config requires Python 3.11+ or the `tomli` package."
             ) from e
 
     with open(target, "rb") as f:
@@ -144,7 +145,7 @@ def load_config_file(
 
 
 def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
-    """Aplica el dict del TOML sobre `cfg`. Devuelve advertencias humanas."""
+    """Apply the TOML dict onto `cfg`. Returns human-readable warnings."""
     warnings: list[str] = []
     if not data:
         return warnings
@@ -159,7 +160,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
     diarize_section = data.get("diarize")
     if diarize_section is not None:
         if not isinstance(diarize_section, dict):
-            warnings.append("`[diarize]` debe ser tabla; se ignora")
+            warnings.append("`[diarize]` must be a table; ignoring")
         else:
             scalar_only = {
                 k: v for k, v in diarize_section.items()
@@ -192,7 +193,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
     known_sections = {"whisper", "audio", "paths", "diarize"}
     for key in data.keys():
         if key not in known_sections:
-            warnings.append(f"sección desconocida '[{key}]' ignorada")
+            warnings.append(f"unknown section '[{key}]' ignored")
 
     return warnings
 
@@ -205,26 +206,26 @@ def _apply_section(
     warnings: list[str],
     overrides: set[str] | None = None,
 ) -> None:
-    """Aplica `section` (dict del TOML) sobre `target`.
+    """Apply `section` (TOML dict) onto `target`.
 
-    Si `overrides` está provisto, cada campo aplicado se registra como
-    `"<label>.<key>"` en el set. Esto permite que presets posteriores
-    (auto-tuning) sepan qué tocar y qué respetar.
+    If `overrides` is provided, every applied field is recorded as
+    `"<label>.<key>"` in the set. This lets later presets (auto-tuning) know
+    which values to adjust and which to leave alone.
     """
     if section is None:
         return
     if not isinstance(section, dict):
-        warnings.append(f"`[{label}]` debe ser tabla; se ignora")
+        warnings.append(f"`[{label}]` must be a table; ignoring")
         return
     for key, value in section.items():
         caster = schema.get(key)
         if caster is None:
-            warnings.append(f"`{label}.{key}` desconocida; ignorada")
+            warnings.append(f"`{label}.{key}` is unknown; ignored")
             continue
         try:
             casted = _cast(value, caster)
         except (TypeError, ValueError) as e:
-            warnings.append(f"`{label}.{key}` inválido ({e}); ignorado")
+            warnings.append(f"`{label}.{key}` is invalid ({e}); ignored")
             continue
         setattr(target, key, casted)
         if overrides is not None:
@@ -234,7 +235,7 @@ def _apply_section(
 def _cast(value: Any, caster: Any) -> Any:
     if caster == "list[str]":
         if not isinstance(value, list):
-            raise ValueError("debe ser array")
+            raise ValueError("must be an array")
         out: list[str] = []
         for v in value:
             if v is None:
@@ -245,16 +246,16 @@ def _cast(value: Any, caster: Any) -> Any:
         return out
     if caster == "list[float]":
         if not isinstance(value, list):
-            raise ValueError("debe ser array de floats")
+            raise ValueError("must be an array of floats")
         return [float(v) for v in value]
     if caster == "path":
         if not isinstance(value, str):
-            raise ValueError("debe ser string")
+            raise ValueError("must be a string")
         return Path(value).expanduser()
     if caster == "optional_int":
         if value is None:
             return None
-        # TOML no tiene null nativo, así que aceptamos 0 / "" / "auto" como "sin fijar".
+        # TOML has no native null, so we accept 0 / "" / "auto" as "unset".
         if isinstance(value, str):
             stripped = value.strip().lower()
             if stripped in ("", "auto", "none", "null"):
@@ -270,25 +271,25 @@ def _cast(value: Any, caster: Any) -> Any:
             if stripped.lower() in ("", "none", "null", "auto"):
                 return None
             return stripped
-        raise ValueError("debe ser string o null")
+        raise ValueError("must be a string or null")
     return caster(value)  # int / float / str / bool
 
 
-# Template TOML para `--init-config`. Mantenelo corto y comentado: lo que el
-# usuario vea acá es lo que va a copiar y modificar.
+# TOML template for `--init-config`. Keep it short and commented: what the
+# user sees here is what they will copy and modify.
 _TEMPLATE = """# ~/.config/jarvis/config.toml
-# Configuración de Jarvis. Todos los campos son opcionales — los que no
-# definas usan el default del código. Los flags CLI siempre ganan sobre esto.
+# Jarvis configuration. All fields are optional — anything you don't set
+# uses the code default. CLI flags always win over this file.
 
 [whisper]
-# Idioma forzado: "es", "en" o "auto".
+# Forced language: "es", "en", or "auto".
 # language = "es"
 
-# Nombres propios o términos de dominio. Se inyectan en el initial_prompt
-# para que Whisper reconozca palabras fuera de su vocabulario natural del
-# idioma activo (nombres en otro idioma, productos, jerga interna). Mantené
-# la lista corta y específica para no contaminar el output con falsos
-# positivos.
+# Proper nouns or domain-specific terms. They are injected into the
+# initial_prompt so Whisper recognizes words outside the natural vocabulary
+# of the active language (foreign-language names, products, internal
+# jargon). Keep the list short and specific so the output isn't polluted
+# with false positives.
 proper_nouns = [
   # "Jacobo",
   # "María",
@@ -296,98 +297,99 @@ proper_nouns = [
   # "Salesforce",
 ]
 
-# Frases que Whisper aluciona cuando recibe silencio o ruido leve (firmas del
-# dataset de subtítulos con el que fue entrenado: "Subtitles by ...", "Thanks
-# for watching", etc.). El default ya cubre las más comunes — descomentá
-# SÓLO para REEMPLAZAR la lista completa (no se acumula con el default). Para
-# extender, copiá el default actual y agregá las tuyas.
+# Phrases Whisper hallucinates when it receives silence or mild noise
+# (signatures from the subtitle dataset it was trained on: "Subtitles by ...",
+# "Thanks for watching", etc.). The default already covers the most common
+# ones — uncomment ONLY to REPLACE the full list (it does not merge with the
+# default). To extend, copy the current default and append your own entries.
 # hallucination_blacklist = [
 #   "subtitles by subtitle workshop",
 #   "thanks for watching",
 #   "gracias por ver",
 # ]
 
-# Modelo. Default: "large-v3". Opciones comunes: large-v3, medium, small, base.
+# Model. Default: "large-v3". Common options: large-v3, medium, small, base.
 # model_size = "large-v3"
 
-# Compute. Default: auto (cuda+float16 si hay GPU, si no cpu+int8).
+# Compute. Default: auto (cuda+float16 if a GPU is available, otherwise cpu+int8).
 # device = "auto"
 # compute_type = "auto"
 
-# CPU-only: threads para inferencia (Whisper) cuando device se resuelve a "cpu".
-# 0 = autodetectar (os.cpu_count()). En Macs con M-series y PCs sin GPU,
-# subir cpu_threads acelera la transcripción linealmente hasta el #cores físicos.
-# Si tu CPU tiene SMT/hyperthreading, probá primero con #cores físicos (no lógicos);
-# pasar de ahí suele dar diminishing returns por contención de caché.
+# CPU-only: threads for inference (Whisper) when device resolves to "cpu".
+# 0 = autodetect (os.cpu_count()). On Macs with M-series chips and PCs
+# without a GPU, raising cpu_threads speeds up transcription linearly up to
+# the number of physical cores. If your CPU has SMT/hyperthreading, try
+# physical (not logical) cores first; going beyond that usually gives
+# diminishing returns due to cache contention.
 # cpu_threads = 0
-# num_workers = 1  # subir solo si vas a transcribir varios chunks en paralelo
+# num_workers = 1  # raise only if you'll transcribe several chunks in parallel
 
 [audio]
-# Ganancias relativas mic/sistema antes de mezclar. >1.0 amplifica.
-# Si el mic suena bajo, primero subí el volumen del SOURCE en PulseAudio:
+# Relative mic/system gains before mixing. >1.0 amplifies.
+# If the mic sounds quiet, first raise the SOURCE volume in PulseAudio:
 #   pactl set-source-volume @DEFAULT_SOURCE@ 130%
-# y dejá mic_gain como amplificación residual suave (1.5–2.0). Pasar de
-# 2.5 generalmente sólo amplifica ruido.
+# and leave mic_gain as a gentle residual amplification (1.5–2.0). Going
+# past 2.5 usually just amplifies noise.
 # mic_gain = 1.5
 # system_gain = 1.0
 
-# Umbrales VAD por silencio para chunking en modo batch.
+# Silence-based VAD thresholds for chunking in batch mode.
 # silence_rms = 250
 # min_silence_ms = 700
 
 [paths]
-# Directorios de salida. Se crean si no existen. Acepta '~'.
+# Output directories. Created if missing. '~' is accepted.
 # log_dir = "~/Jarvis_Logs"
 # sessions_dir = "~/Jarvis_Logs/sessions"
 # temp_dir = "~/Jarvis_Logs/temp_chunks"
 
 [diarize]
-# Backend de diarización al cerrar sesión. "noop" (default) no hace nada.
-# "pyannote" requiere instalar `pyannote.audio` y aceptar términos en HF.
+# Diarization backend to run on session close. "noop" (default) does nothing.
+# "pyannote" requires installing `pyannote.audio` and accepting the HF terms.
 # backend = "noop"
 
 [diarize.pyannote]
-# Pipeline en Hugging Face. El default es 3.1; aceptá sus términos antes:
+# Hugging Face pipeline. The default is 3.1; accept its terms first:
 #   https://huggingface.co/pyannote/speaker-diarization-3.1
 #   https://huggingface.co/pyannote/segmentation-3.0
 # pipeline = "pyannote/speaker-diarization-3.1"
 
-# Variable de entorno donde Jarvis lee tu token de Hugging Face.
-# Por defecto: HF_TOKEN. Generá uno en https://huggingface.co/settings/tokens
+# Environment variable Jarvis reads your Hugging Face token from.
+# Default: HF_TOKEN. Generate one at https://huggingface.co/settings/tokens
 # hf_token_env = "HF_TOKEN"
 
-# Dispositivo. "auto" usa cuda si está disponible, si no cpu.
+# Device. "auto" uses cuda if available, otherwise cpu.
 # device = "auto"
 
-# Pistas para el clustering. Dejá comentado (o 0/"auto") para auto-detectar.
-# Definí num_speakers SOLO si lo sabés con certeza (ej. reunión 1:1 → 2).
+# Hints for clustering. Leave commented (or 0/"auto") to auto-detect.
+# Set num_speakers ONLY if you know it for sure (e.g. 1:1 meeting → 2).
 # num_speakers = 0
 # min_speakers = 2
 # max_speakers = 6
 
-# Threads de torch para diarizar en CPU. 0 = autodetectar (os.cpu_count()).
-# Compartido con [whisper].cpu_threads si pasás --cpu-threads por CLI.
+# Torch threads when diarizing on CPU. 0 = autodetect (os.cpu_count()).
+# Shared with [whisper].cpu_threads if you pass --cpu-threads via CLI.
 # cpu_threads = 0
 
 [diarize.whisperx]
-# Backend opcional `whisperx`: re-procesa el WAV de others al cierre con
-# alignment word-level + diarización integrada. Mejor para overlap.
-# Se instala con `./scripts/setup.sh` (mismo venv que Jarvis desde 2026-05-17).
-# Activá con --diarize whisperx o backend = "whisperx" arriba.
+# Optional `whisperx` backend: re-processes the "others" WAV at close with
+# word-level alignment + integrated diarization. Better for overlap.
+# Installed with `./scripts/setup.sh` (same venv as Jarvis since 2026-05-17).
+# Enable with --diarize whisperx or backend = "whisperx" above.
 
-# python_bin = ""               # vacío = sys.executable (mismo venv)
-# model = "auto"               # "auto" hereda whisper.model_size
-# device = "auto"              # "auto" → cuda si hay GPU, si no cpu (mps no soportado)
-# diar_model = "pyannote/speaker-diarization-3.1"   # opcional, override del modelo
+# python_bin = ""               # empty = sys.executable (same venv)
+# model = "auto"               # "auto" inherits whisper.model_size
+# device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)
+# diar_model = "pyannote/speaker-diarization-3.1"   # optional, overrides the model
 # timeout_s = 1800
 """
 
 
 def write_template(path: Path, overwrite: bool = False) -> Path:
-    """Crea un template comentado en `path`. Devuelve la ruta final."""
+    """Create a commented template at `path`. Returns the final path."""
     if path.exists() and not overwrite:
         raise FileExistsError(
-            f"Ya existe {path}; usá --init-config --force para sobrescribir."
+            f"{path} already exists; use --init-config --force to overwrite."
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(_TEMPLATE, encoding="utf-8")

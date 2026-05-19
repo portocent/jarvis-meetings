@@ -1,30 +1,30 @@
-"""Diarización de hablantes (separar voces dentro del lado `others`).
+"""Speaker diarization (separating voices within the `others` side).
 
-Hoy esto es un **stub**: define el contrato y un `NoopDiarizer` que no hace nada.
-Mañana se enchufa una implementación real (recomendado: `pyannote.audio`) sin
-tocar `capture.py`, `transcribe.py` ni `storage.py`.
+Today this is a **stub**: it defines the contract and a `NoopDiarizer` that does
+nothing. Tomorrow a real implementation can be plugged in (recommended:
+`pyannote.audio`) without touching `capture.py`, `transcribe.py` or `storage.py`.
 
-Diseño:
-    - El audio del usuario (`speaker == "you"`) NO se diariza: ya sabemos quién es.
-    - Se diariza solamente el WAV maestro de `others` (los demás participantes).
-    - Cada segmento transcrito recibe `speaker_id` (ej. "SPEAKER_00" o "Carlos")
-      tras la diarización. `speaker` se mantiene como rol ("you"/"others").
-    - Se devuelve una lista de `SpeakerProfile` con métricas y opcionalmente
-      embeddings para permitir asignar nombres entre sesiones.
+Design:
+    - The user's audio (`speaker == "you"`) is NOT diarized: we already know who it is.
+    - Only the master WAV for `others` (the other participants) is diarized.
+    - Each transcribed segment receives `speaker_id` (e.g. "SPEAKER_00" or "Carlos")
+      after diarization. `speaker` is kept as the role ("you"/"others").
+    - A list of `SpeakerProfile` is returned with metrics and optionally
+      embeddings to allow assigning names across sessions.
 
-Contrato para implementaciones futuras:
+Contract for future implementations:
     class PyannoteDiarizer(Diarizer):
         def diarize(self, audio_path, segments, speaker_role="others"):
-            # 1. Cargar pipeline pyannote/speaker-diarization-3.1
-            # 2. Ejecutar sobre audio_path → lista de (start, end, label)
-            # 3. Para cada segmento con speaker == speaker_role:
-            #      - buscar el label con mayor solapamiento en [start, end]
-            #      - asignarlo a seg.speaker_id (mutación in-place)
-            # 4. Construir SpeakerProfile por cada label único, con conteos y
-            #    embedding centroide.
-            # 5. (Opcional) llamar a voice_profile_store para sustituir
-            #    SPEAKER_XX por nombre conocido.
-            # 6. Retornar la lista de SpeakerProfile.
+            # 1. Load the pyannote/speaker-diarization-3.1 pipeline
+            # 2. Run it on audio_path → list of (start, end, label)
+            # 3. For each segment with speaker == speaker_role:
+            #      - find the label with the greatest overlap in [start, end]
+            #      - assign it to seg.speaker_id (in-place mutation)
+            # 4. Build a SpeakerProfile per unique label, with counts and
+            #    a centroid embedding.
+            # 5. (Optional) call voice_profile_store to substitute
+            #    SPEAKER_XX with a known name.
+            # 6. Return the list of SpeakerProfile.
 """
 
 from __future__ import annotations
@@ -37,9 +37,9 @@ if TYPE_CHECKING:
     from .transcribe import TranscribedSegment
 
 
-# Sufijo del archivo donde el usuario edita `SPEAKER_XX → "Nombre"` para
-# una sesión específica. Vive acá (no en `diarize_pyannote.py`) para que
-# el resto del código (storage, cli) pueda referenciarlo sin importar el
+# Suffix of the file where the user edits `SPEAKER_XX → "Name"` for a
+# specific session. It lives here (not in `diarize_pyannote.py`) so the
+# rest of the code (storage, cli) can reference it without importing the
 # backend.
 SPEAKERS_TOML_SUFFIX = ".speakers.toml"
 
@@ -50,40 +50,40 @@ def write_speakers_template(
     profiles: "list[SpeakerProfile]",
     overwrite: bool = False,
 ) -> Path | None:
-    """Escribe `<session_id>.speakers.toml` con el listado de speakers a nombrar.
+    """Write `<session_id>.speakers.toml` with the list of speakers to name.
 
-    Es la "interfaz semi-manual" para que el usuario asocie SPEAKER_XX → nombre
-    real. Skipea perfiles con `role == "you"` (el usuario es siempre `you`,
-    no necesita ID).
+    This is the "semi-manual interface" for the user to associate SPEAKER_XX →
+    real name. Skips profiles with `role == "you"` (the user is always `you`,
+    no ID needed).
 
-    Si `overwrite=False` y el archivo ya existe, no hace nada (devuelve None)
-    para no pisar mappings ya editados.
+    If `overwrite=False` and the file already exists, this does nothing
+    (returns None) so we don't clobber mappings that were already edited.
     """
     if not profiles:
         return None
     path = session_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}"
     if path.exists() and not overwrite:
         return None
-    # Filtrar `you` antes de evaluar lista vacía (caso: solo había YOU detectado).
+    # Filter `you` before checking for an empty list (case: only YOU was detected).
     others = [p for p in profiles if p.role != "you"]
     if not others:
         return None
     try:
         with open(path, "w", encoding="utf-8") as f:
             f.write(
-                "# Mapping de SPEAKER_XX → nombre real para esta sesión.\n"
-                "# Editá los valores y volvé a generar los outputs con:\n"
+                "# Mapping of SPEAKER_XX → real name for this session.\n"
+                "# Edit the values and regenerate the outputs with:\n"
                 f"#     jarvis --re-finalize {session_id}\n"
-                "# El JSON conserva los IDs crudos como source of truth;\n"
-                "# este mapping se aplica al MD/TXT/SRT al regenerar.\n"
+                "# The JSON keeps the raw IDs as the source of truth;\n"
+                "# this mapping is applied to MD/TXT/SRT on regeneration.\n"
                 "\n"
                 "[speakers]\n"
             )
             for sp in sorted(others, key=lambda p: -p.talk_time_s):
                 talk_min = sp.talk_time_s / 60.0
                 f.write(
-                    f'{sp.id} = ""  # {sp.n_segments} segmentos, '
-                    f"{talk_min:.1f} min hablados\n"
+                    f'{sp.id} = ""  # {sp.n_segments} segments, '
+                    f"{talk_min:.1f} min spoken\n"
                 )
     except OSError:
         return None
@@ -92,24 +92,24 @@ def write_speakers_template(
 
 @dataclass
 class SpeakerProfile:
-    """Perfil de un hablante detectado en una sesión.
+    """Profile of a speaker detected in a session.
 
-    `id` es la etiqueta canónica que aparece en `TranscribedSegment.speaker_id`.
-    Si la diarización conoce el nombre humano lo refleja en `name`.
+    `id` is the canonical label that appears in `TranscribedSegment.speaker_id`.
+    If diarization knows the human name it is reflected in `name`.
     """
-    id: str                          # "SPEAKER_00" o nombre asignado
+    id: str                          # "SPEAKER_00" or assigned name
     role: str = "others"             # "you" | "others"
-    name: str | None = None          # nombre humano si está identificado
+    name: str | None = None          # human name if identified
     n_segments: int = 0
     talk_time_s: float = 0.0
     word_count: int = 0
-    # Embedding centroide para matching cross-session (futuro).
-    # No se persiste por defecto en el JSON; los stores de voz lo manejan aparte.
+    # Centroid embedding for cross-session matching (future).
+    # Not persisted in the JSON by default; voice stores handle it separately.
     embedding: list[float] | None = field(default=None, repr=False)
 
 
 class Diarizer:
-    """Interfaz base. Implementaciones reales viven en submódulos opcionales."""
+    """Base interface. Real implementations live in optional submodules."""
 
     enabled: bool = False
 
@@ -119,19 +119,19 @@ class Diarizer:
         segments: "list[TranscribedSegment]",
         speaker_role: str = "others",
     ) -> list[SpeakerProfile]:
-        """Anota `segments` (mutación in-place) con `speaker_id` y retorna perfiles.
+        """Annotate `segments` (in-place) with `speaker_id` and return profiles.
 
         Args:
-            audio_path: WAV maestro del rol a diarizar (mono 16 kHz).
-            segments: todos los segmentos de la sesión. Sólo se mutan los que
-                tengan `speaker == speaker_role`.
-            speaker_role: rol a diarizar (típicamente "others").
+            audio_path: master WAV of the role to diarize (mono 16 kHz).
+            segments: all session segments. Only those with
+                `speaker == speaker_role` are mutated.
+            speaker_role: role to diarize (typically "others").
         """
         raise NotImplementedError
 
 
 class NoopDiarizer(Diarizer):
-    """No hace nada. Default mientras la implementación real no esté lista."""
+    """Does nothing. Default while the real implementation is not ready."""
 
     enabled = False
 
@@ -150,17 +150,17 @@ def make_diarizer(
     whisperx_cfg: "WhisperXConfig | None" = None,
     whisper_cfg: "WhisperConfig | None" = None,
 ) -> Diarizer:
-    """Factory que selecciona el backend.
+    """Factory that selects the backend.
 
-    Backends soportados:
-      - "noop": no-op (default), no carga ningún modelo.
-      - "pyannote": requiere `pyannote.audio` instalado + HF token.
-      - "whisperx": pasada extra al cierre con WhisperX (alignment word-level +
-        diarización integrada). Vive en el mismo venv que Jarvis (unificado el
-        2026-05-17) e invocada por subprocess para aislar VRAM. Mejora la
-        atribución de speakers en overlap y produce transcripciones más
-        coherentes (menos repeticiones de Whisper). Tarda ~1.5-2× la duración
-        del audio en CPU al cierre de la sesión.
+    Supported backends:
+      - "noop": no-op (default), loads no model.
+      - "pyannote": requires `pyannote.audio` installed + HF token.
+      - "whisperx": extra pass at session close using WhisperX (word-level
+        alignment + integrated diarization). Lives in the same venv as Jarvis
+        (unified on 2026-05-17) and is invoked via subprocess to isolate VRAM.
+        Improves speaker attribution on overlap and produces more coherent
+        transcripts (fewer Whisper repetitions). Takes ~1.5-2x the audio
+        duration on CPU at session close.
     """
     if backend in ("noop", "off", "none", "false"):
         return NoopDiarizer()
@@ -169,8 +169,8 @@ def make_diarizer(
             from .diarize_pyannote import PyannoteDiarizer  # type: ignore
         except ImportError as e:
             raise RuntimeError(
-                "Backend 'pyannote' no disponible. Instalá `pip install "
-                "pyannote.audio>=3.3` y volvé a intentar."
+                "Backend 'pyannote' not available. Install `pip install "
+                "pyannote.audio>=3.3` and try again."
             ) from e
         return PyannoteDiarizer(cfg=pyannote_cfg)
     if backend == "whisperx":
@@ -178,9 +178,9 @@ def make_diarizer(
         return WhisperXDiarizer(
             cfg=whisperx_cfg, whisper_cfg=whisper_cfg, pyannote_cfg=pyannote_cfg,
         )
-    raise ValueError(f"Backend de diarización desconocido: {backend}")
+    raise ValueError(f"Unknown diarization backend: {backend}")
 
 
-# Forward reference para type hints sin import circular en runtime.
+# Forward reference for type hints without a circular import at runtime.
 if TYPE_CHECKING:
     from .config import PyannoteConfig, WhisperConfig, WhisperXConfig  # noqa: F401

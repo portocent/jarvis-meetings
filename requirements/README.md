@@ -1,54 +1,54 @@
-# Dependencias de Jarvis
+# Jarvis dependencies
 
-Este directorio contiene las dependencias de Python con un esquema de
-**inputs + lockfiles** para garantizar reproducibilidad cross-OS.
+This directory holds the Python dependencies under an **inputs + lockfiles**
+scheme to guarantee cross-OS reproducibility.
 
-## Estructura
+## Structure
 
-| Archivo | Tipo | Propósito |
+| File | Type | Purpose |
 |---|---|---|
-| `base.in` | input | Deps high-level del venv único de Jarvis (incluye WhisperX). Editable. |
-| `base.lock` | generado | Versiones EXACTAS resueltas (incluye transitivas). Commiteado. |
-| `cuda.in` | input | **OPCIONAL/deprecated en flujo default.** Override de cublas/cudnn >12.9. `setup.sh` ya NO lo instala (torch <2.9 trae CU12 bundled). |
-| `cuda.lock` | generado | — (solo si se usa manualmente). |
-| `whisperx.in` | **DEPRECATED** | Stub. WhisperX se mergeó a `base.in` (2026-05-17). |
-| `whisperx.lock` | — | Eliminado (2026-05-17). |
+| `base.in` | input | High-level deps for the single Jarvis venv (includes WhisperX). Editable. |
+| `base.lock` | generated | EXACT resolved versions (including transitive). Committed. |
+| `cuda.in` | input | **OPTIONAL / deprecated in the default flow.** Override of cublas/cudnn >12.9. `setup.sh` no longer installs it (torch <2.9 ships CU12 bundled). |
+| `cuda.lock` | generated | — (only if used manually). |
+| `whisperx.in` | **DEPRECATED** | Stub. WhisperX was merged into `base.in` (2026-05-17). |
+| `whisperx.lock` | — | Removed (2026-05-17). |
 
-## Flujo normal (instalación)
+## Normal flow (install)
 
-Si solo querés instalar el proyecto, **no edites estos archivos**: corré
-desde la raíz del repo:
+If you just want to install the project, **don't edit these files**: run
+from the repo root:
 
 ```bash
 ./scripts/setup.sh
 ```
 
-Eso lee los `.lock` y crea los venvs determinísticamente. Si los venvs ya
-existen, hace `uv pip sync` (idempotente: instala faltantes, remueve sobrantes).
+That reads the `.lock` files and creates the venv deterministically. If the
+venv already exists, it runs `uv pip sync` (idempotent: installs what's
+missing, removes what's extra).
 
-## Actualizar dependencias (mantenimiento)
+## Updating dependencies (maintenance)
 
-Cuando querés actualizar una dep o agregar una nueva:
+When you want to bump a dep or add a new one:
 
-1. Editá `requirements/base.in` (única fuente activa; `cuda.in` solo en casos edge).
-2. Regenerá el lockfile:
+1. Edit `requirements/base.in` (the only active source; `cuda.in` only for edge cases).
+2. Regenerate the lockfile:
 
    ```bash
    uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock
    ```
 
-3. Aplicá al venv: `./scripts/setup.sh` (re-sincroniza con el nuevo lock).
-4. Validá: `.venv/bin/python tools/doctor.py` debería seguir verde.
-5. Commiteá `base.in` Y `base.lock` juntos.
+3. Apply to the venv: `./scripts/setup.sh` (re-syncs against the new lock).
+4. Validate: `.venv/bin/python tools/doctor.py` should still be green.
+5. Commit `base.in` AND `base.lock` together.
 
-## ¿Por qué este esquema?
+## Why this scheme?
 
-Los lockfiles capturan versiones EXACTAS de todas las deps transitivas
-(no solo las que pusiste en el `.in`). Eso garantiza que tu PC, el de un
-colega, y el CI van a tener **exactamente** la misma resolución de
-versiones.
+Lockfiles capture EXACT versions of every transitive dep (not just the
+ones you put in the `.in`). That guarantees your machine, a colleague's
+machine, and CI all get **exactly** the same version resolution.
 
-Sin lockfiles, `uv pip install -r requirements.txt` resuelve cada vez la
-"última versión compatible", lo que puede traer breaking changes
-silenciosos (el bug torch 2.12+CUDA 13 que sufrimos en 2026-05 es
-exactamente ese caso).
+Without lockfiles, `uv pip install -r requirements.txt` resolves "latest
+compatible version" each time, which can introduce silent breaking
+changes (the torch 2.12 + CUDA 13 bug we hit in 2026-05 is exactly that
+kind of case).

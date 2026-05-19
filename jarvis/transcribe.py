@@ -1,10 +1,11 @@
-"""Worker de transcripción basado en faster-whisper.
+"""Transcription worker based on faster-whisper.
 
-Consume `CaptureChunk`s desde una cola, transcribe cada uno con Whisper y
-emite `TranscribedSegment` al callback (típicamente `SessionWriter.add_segment`).
+Consumes `CaptureChunk`s from a queue, transcribes each one with Whisper and
+emits `TranscribedSegment`s to the callback (typically `SessionWriter.add_segment`).
 
-Mantiene un rolling context por idioma y por hablante para mejorar coherencia
-sin contaminar entre cadenas (`condition_on_previous_text=False` a nivel de Whisper).
+Maintains a rolling context per language and per speaker to improve coherence
+without cross-stream contamination (`condition_on_previous_text=False` at the
+Whisper level).
 """
 
 from __future__ import annotations
@@ -21,31 +22,32 @@ from .capture import CaptureChunk
 from .config import WhisperConfig, resolve_cpu_threads, resolve_device
 
 
-# Caracteres no alfanuméricos (excepto ♪ que queremos preservar para detectar
-# segmentos musicales típicos) los reemplazamos por espacio antes de comparar.
+# Replace non-alphanumeric characters (except ♪, which we preserve to detect
+# typical musical segments) with spaces before comparing.
 _NORMALIZE_RX = re.compile(r"[^\w\s♪]", re.UNICODE)
 _COLLAPSE_RX = re.compile(r"\s+")
 
 
 def _normalize_text(text: str) -> str:
-    """Lowercase + sin puntuación + espacios colapsados.
+    """Lowercase + no punctuation + collapsed whitespace.
 
-    Pensado para comparar texto generado por Whisper contra una blacklist
-    estable. Usar SOLO para matching, no para almacenar.
+    Designed for comparing Whisper-generated text against a stable blacklist.
+    Use ONLY for matching, never for storage.
     """
     cleaned = _NORMALIZE_RX.sub(" ", text.lower())
     return _COLLAPSE_RX.sub(" ", cleaned).strip()
 
 
 def _proc_vram_mb() -> float:
-    """Devuelve VRAM usada por ESTE proceso en MB (suma de todas las GPUs).
+    """Return VRAM used by THIS process in MB (sum across all GPUs).
 
-    Usa pynvml (vía nvidia-ml-py3) si está, sino cae a `nvidia-smi`. Si nada
-    está disponible devuelve 0.0 sin lanzar excepción.
+    Uses pynvml (via nvidia-ml-py3) if available, otherwise falls back to
+    `nvidia-smi`. If neither is available returns 0.0 without raising.
 
-    Es necesario porque faster-whisper usa CTranslate2 y NO torch, así que
-    `torch.cuda.memory_allocated()` reporta 0 aunque el modelo ocupe varios GB.
-    `nvidia-smi --query-compute-apps` sí ve la VRAM real del proceso.
+    Needed because faster-whisper uses CTranslate2 and NOT torch, so
+    `torch.cuda.memory_allocated()` reports 0 even when the model takes
+    several GB. `nvidia-smi --query-compute-apps` does see the process's
+    actual VRAM.
     """
     import os
 
@@ -89,7 +91,7 @@ def _proc_vram_mb() -> float:
 
 @dataclass
 class TranscribedSegment:
-    speaker: str            # rol respecto al usuario: "you" | "others"
+    speaker: str            # role relative to the user: "you" | "others"
     start: float
     end: float
     text: str
@@ -97,8 +99,8 @@ class TranscribedSegment:
     timestamp: str
     no_speech_prob: float
     avg_logprob: float
-    # ID anónimo o nombrado producido por diarización (ej. "SPEAKER_00" o "Carlos").
-    # None mientras no se haya ejecutado diarización sobre la sesión.
+    # Anonymous or named ID produced by diarization (e.g. "SPEAKER_00" or "Carlos").
+    # None until diarization has run on the session.
     speaker_id: str | None = None
 
 
@@ -112,30 +114,30 @@ class Transcriber:
         self.cfg = cfg
         self.on_segment = on_segment
         self.queue: queue.Queue = queue.Queue()
-        self.model = None  # cargado en el worker
+        self.model = None  # loaded inside the worker
         self.device: str = "?"
         self.compute_type: str = "?"
-        # Rolling context por (lang, speaker) para no mezclar hilos de conversación.
+        # Rolling context per (lang, speaker) so we don't mix conversation threads.
         self.rolling: dict[tuple[str, str], str] = {}
         self.worker = Thread(target=self._run, daemon=True, name="transcriber")
         self._print = printer if printer is not None else print
-        # Blacklist: mapeamos `normalizado → original` para poder reportar qué
-        # patrón disparó cada drop en las métricas.
+        # Blacklist: map `normalized → original` so we can report which
+        # pattern triggered each drop in the metrics.
         self._hallucination_map: dict[str, str] = {
             _normalize_text(p): p
             for p in cfg.hallucination_blacklist
             if p and p.strip()
         }
-        # Contadores para `session_*.metrics.json` (lectura post-shutdown).
+        # Counters for `session_*.metrics.json` (read post-shutdown).
         self.hallucinations_dropped: int = 0
         self.hallucinations_by_pattern: Counter[str] = Counter()
-        # Cuántas veces Whisper cayó a temperatura > 0.0 (señal de audio
-        # difícil / vocab raro). `temperature_fallback_by_step` desglosa por
-        # el valor exacto al que cayó.
+        # How many times Whisper fell back to temperature > 0.0 (a signal of
+        # difficult audio / rare vocab). `temperature_fallback_by_step` breaks
+        # this down by the exact value it landed on.
         self.temperature_fallback_count: int = 0
         self.temperature_fallback_by_step: Counter[float] = Counter()
 
-    # ----- API pública -----
+    # ----- Public API -----
 
     def start(self) -> None:
         self.worker.start()
@@ -151,18 +153,18 @@ class Transcriber:
         self.worker.join(timeout=timeout)
 
     def unload(self) -> dict:
-        """Libera el modelo y VRAM/RAM asociadas.
+        """Release the model and the associated VRAM/RAM.
 
-        Llamarlo después de `shutdown()` y antes de la diarización (especialmente
-        si esta usa CUDA, como WhisperX) para evitar que dos modelos peleen por
-        la misma VRAM.
+        Call this after `shutdown()` and before diarization (especially if
+        diarization uses CUDA, like WhisperX) to prevent two models from
+        fighting over the same VRAM.
 
-        faster-whisper usa CTranslate2 (no torch directamente), así que para medir
-        VRAM real del proceso usamos `pynvml` o `nvidia-smi`. Si ninguno está
-        disponible, devuelve `freed_mb=0.0` pero el descargo sigue ocurriendo.
+        faster-whisper uses CTranslate2 (not torch directly), so to measure
+        the process's real VRAM we use `pynvml` or `nvidia-smi`. If neither
+        is available, `freed_mb=0.0` is returned but the unload still happens.
 
         Returns:
-            Diccionario con estadísticas: `{"freed_mb": float, "device": str}`.
+            Dictionary with stats: `{"freed_mb": float, "device": str}`.
         """
         import gc
 
@@ -186,27 +188,27 @@ class Transcriber:
                 stats["freed_mb"] = max(0.0, before_mb - after_mb)
         return stats
 
-    # ----- Interno -----
+    # ----- Internal -----
 
     def _load_model(self) -> None:
-        from faster_whisper import WhisperModel  # import perezoso
+        from faster_whisper import WhisperModel  # lazy import
 
         self.device, self.compute_type = resolve_device(self.cfg)
         if self.device == "cpu" and self.cfg.model_size in ("large-v3", "large-v2", "large"):
-            # En CPUs modernas con muchos cores (Ryzen/i7/i9 12+ threads,
-            # Apple M3/M4) large-v3 INT8 alcanza realtime sin problema. En
-            # CPUs más viejas / con pocos cores la cola puede crecer.
-            # Sugerencia, no warning duro.
+            # On modern CPUs with many cores (Ryzen/i7/i9 12+ threads,
+            # Apple M3/M4) large-v3 INT8 hits realtime fine. On older CPUs
+            # or those with few cores the queue can grow. Treat this as a
+            # suggestion, not a hard warning.
             self._print(
-                f"ℹ️  Modelo '{self.cfg.model_size}' en CPU: en hardware moderno "
-                f"(12+ cores, M3/M4) alcanza realtime; en CPUs con 4-8 cores "
-                f"considerá --model medium si ves la cola crecer."
+                f"ℹ️  Model '{self.cfg.model_size}' on CPU: on modern hardware "
+                f"(12+ cores, M3/M4) it runs realtime; on CPUs with 4-8 cores "
+                f"consider --model medium if you see the queue grow."
             )
 
-        # En CPU resolvemos cuántos threads usar (0 = todos los cores físicos
-        # según CTranslate2; nosotros mostramos os.cpu_count() para que el
-        # usuario sepa qué techo está pidiendo). En GPU pasamos cpu_threads=0
-        # para no limitar accidentalmente la cola de preprocesado.
+        # On CPU we decide how many threads to use (0 = all physical cores
+        # per CTranslate2; we display os.cpu_count() so the user knows what
+        # ceiling they are requesting). On GPU we pass cpu_threads=0 so we
+        # don't accidentally throttle the preprocessing queue.
         cpu_threads_kw = 0
         threads_msg = ""
         if self.device == "cpu":
@@ -218,7 +220,7 @@ class Transcriber:
             )
 
         self._print(
-            f"🧠 [JARVIS] Cargando {self.cfg.model_size} "
+            f"🧠 [JARVIS] Loading {self.cfg.model_size} "
             f"({self.device}, {self.compute_type}{threads_msg})..."
         )
         self.model = WhisperModel(
@@ -228,7 +230,7 @@ class Transcriber:
             cpu_threads=cpu_threads_kw,
             num_workers=max(1, int(self.cfg.num_workers)),
         )
-        self._print("🚀 [JARVIS] Motor de transcripción listo.")
+        self._print("🚀 [JARVIS] Transcription engine ready.")
 
     def _pick_language(self, file_path: Path) -> str:
         choice = self.cfg.language
@@ -250,7 +252,7 @@ class Transcriber:
                     return
                 self._transcribe(item)
             except Exception as e:
-                self._print(f"❌ Error transcribiendo: {e}")
+                self._print(f"❌ Transcription error: {e}")
             finally:
                 self.queue.task_done()
 
@@ -291,14 +293,14 @@ class Transcriber:
                 self.hallucinations_dropped += 1
                 self.hallucinations_by_pattern[matched_pattern] += 1
                 self._print(
-                    f"🧹 [{lang}/{chunk.speaker}] hallucination descartada: {text!r}"
+                    f"🧹 [{lang}/{chunk.speaker}] hallucination discarded: {text!r}"
                 )
                 continue
-            # Trackear si Whisper usó temperatura > 0 (fallback de decoding).
+            # Track when Whisper used temperature > 0 (decoding fallback).
             seg_temp = float(getattr(seg, "temperature", 0.0))
             if seg_temp > 0.0:
                 self.temperature_fallback_count += 1
-                # Redondear a 1 decimal para agrupar bien las bins (0.2/0.4/0.6).
+                # Round to 1 decimal so bins group cleanly (0.2/0.4/0.6).
                 self.temperature_fallback_by_step[round(seg_temp, 1)] += 1
             ts_seg = TranscribedSegment(
                 speaker=chunk.speaker,
@@ -316,29 +318,30 @@ class Transcriber:
         if new_texts:
             self.rolling[(lang, chunk.speaker)] = " ".join(new_texts[-3:])
 
-        # Sólo borrar chunks temporales, nunca el WAV maestro de la sesión.
+        # Only delete temporary chunks, never the session's master WAV.
         if chunk.path.name.startswith("chunk_"):
             try:
                 chunk.path.unlink()
             except OSError:
                 pass
 
-    # ----- Filtro de alucinaciones conocidas de Whisper -----
+    # ----- Known Whisper hallucination filter -----
 
-    # Pseudo-pattern usado para reportar drops por texto que quedó vacío al
-    # normalizar (no matcheó la blacklist, pero igual lo descartamos).
+    # Pseudo-pattern used to report drops for text that became empty after
+    # normalization (it didn't match the blacklist, but we still drop it).
     _EMPTY_NORMALIZED_PATTERN = "<empty_after_normalize>"
 
     def _match_hallucination(self, text: str) -> str | None:
-        """Devuelve el patrón original de la blacklist que matcheó, o None.
+        """Return the original blacklist pattern that matched, or None.
 
-        Whisper inventa frases firma del dataset de subtítulos (YouTube)
-        cuando recibe silencio / ruido leve que pasa la VAD. Esto las elimina
-        comparando contra una lista fija (override-able vía TOML).
+        Whisper invents signature phrases from its subtitle dataset
+        (YouTube) when fed silence / mild noise that slipped past the VAD.
+        This filter removes them by comparing against a fixed list
+        (override-able via TOML).
 
-        Si el texto quedó vacío después de normalizar, devolvemos el pattern
-        especial `_EMPTY_NORMALIZED_PATTERN` para distinguirlo en las
-        métricas de los matches contra patrones reales.
+        If the text became empty after normalization, we return the special
+        `_EMPTY_NORMALIZED_PATTERN` pattern to distinguish it in the metrics
+        from matches against real patterns.
         """
         if not self._hallucination_map:
             return None
@@ -347,34 +350,35 @@ class Transcriber:
             return self._EMPTY_NORMALIZED_PATTERN
         return self._hallucination_map.get(norm)
 
-    # ----- Métricas para session_*.metrics.json -----
+    # ----- Metrics for session_*.metrics.json -----
 
     def metrics(self) -> dict[str, Any]:
-        """Snapshot de contadores agregados durante la sesión.
+        """Snapshot of the counters aggregated during the session.
 
-        Llamar SOLO después de `shutdown()` (el worker ya no escribe).
+        Call ONLY after `shutdown()` (the worker is no longer writing).
         """
         return {
             "hallucinations_dropped": self.hallucinations_dropped,
             "hallucinations_by_pattern": dict(self.hallucinations_by_pattern),
             "temperature_fallback_count": self.temperature_fallback_count,
             "temperature_fallback_by_step": {
-                # JSON no soporta floats como keys; convertimos a string.
+                # JSON does not support floats as keys; convert to string.
                 f"{k:.1f}": v
                 for k, v in sorted(self.temperature_fallback_by_step.items())
             },
         }
 
-    # ----- Construcción de prompts -----
+    # ----- Prompt construction -----
 
     def _build_initial_prompt(self, lang: str, rolling: str) -> str | None:
         """
-        Construye el `initial_prompt` para Whisper.
+        Build Whisper's `initial_prompt`.
 
-        Prefijo con nombres propios / términos del dominio (si los hay) seguido
-        del rolling context reciente. Whisper trata el prompt como "texto
-        previo a la transcripción", así que verlo en lenguaje natural sesga al
-        modelo a usar esos tokens si los oye, sin contaminar todo el output.
+        Prefix with proper nouns / domain terms (if any) followed by the
+        recent rolling context. Whisper treats the prompt as "text preceding
+        the transcription", so seeing it in natural language biases the
+        model toward using those tokens when it hears them, without
+        contaminating the whole output.
         """
         nouns = [n.strip() for n in self.cfg.proper_nouns if n and n.strip()]
         parts: list[str] = []
@@ -389,16 +393,16 @@ class Transcriber:
         if not parts:
             return None
         prompt = " ".join(parts)
-        # Whisper acepta ~224 tokens; recortamos por longitud de caracteres
-        # para mantener el comportamiento previo y dejar siempre al final el
-        # rolling (más relevante para coherencia inmediata).
+        # Whisper accepts ~224 tokens; we truncate by character length to
+        # preserve the previous behavior and always leave the rolling
+        # context at the end (most relevant for immediate coherence).
         return prompt[-900:]
 
-    # ----- Helpers para single-pass -----
+    # ----- Single-pass helpers -----
 
     def transcribe_master(
         self, wav_path: Path, speaker: str, timestamp: str
     ) -> None:
-        """Transcribe un WAV completo (modo single-pass)."""
+        """Transcribe a complete WAV (single-pass mode)."""
         from .capture import CaptureChunk as _Chunk
         self._transcribe(_Chunk(path=wav_path, speaker=speaker, offset_s=0.0, timestamp=timestamp))

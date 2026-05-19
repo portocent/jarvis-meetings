@@ -1,32 +1,32 @@
-"""Backend de diarización basado en WhisperX (subprocess en venv aislado).
+"""Diarization backend based on WhisperX (subprocess in an isolated venv).
 
-A diferencia de `PyannoteDiarizer`, este backend NO reusa los segmentos de
-faster-whisper que ya produjo el pipeline live de Jarvis. Re-transcribe el
-WAV maestro con WhisperX para obtener:
+Unlike `PyannoteDiarizer`, this backend does NOT reuse the faster-whisper
+segments already produced by Jarvis's live pipeline. It re-transcribes the
+master WAV with WhisperX to obtain:
 
-  1) Word-level timestamps vía forced alignment wav2vec2 (sub-100ms accuracy).
-  2) Diarización pyannote integrada en el mismo pipeline.
-  3) Speaker assignment a nivel de PALABRA (no de segmento), lo que evita el
-     "winner takes all" del backend pyannote estándar en casos de overlap o
-     turn-taking rápido.
+  1) Word-level timestamps via wav2vec2 forced alignment (sub-100ms accuracy).
+  2) Pyannote diarization integrated into the same pipeline.
+  3) Speaker assignment at the WORD level (not the segment level), which avoids
+     the "winner takes all" of the standard pyannote backend in overlap or
+     fast turn-taking cases.
 
-El resultado se aplica reemplazando los segmentos con `speaker == speaker_role`
-en la lista que recibe `diarize()`. Los segmentos `speaker == "you"` (mic)
-quedan intactos.
+The result is applied by replacing the segments with `speaker == speaker_role`
+in the list passed to `diarize()`. Segments with `speaker == "you"` (mic) are
+left untouched.
 
-Diseño subprocess:
-    WhisperX ahora vive en el mismo venv que Jarvis (torch unificado en 2.8).
-    Lo seguimos ejecutando como subprocess para aislar el modelo pesado
-    durante el re-pass: Jarvis libera VRAM con `transcriber.unload()` ANTES
-    de invocarlo. Esto evita CUDA OOM en GPUs medianas (8-12 GB) al cargar
-    large-v3 + alignment + diar en simultáneo.
-    El contrato es un JSON estable vía `tools/run_whisperx.py`.
+Subprocess design:
+    WhisperX now lives in the same venv as Jarvis (torch unified in 2.8).
+    We still run it as a subprocess to isolate the heavy model during the
+    re-pass: Jarvis frees VRAM with `transcriber.unload()` BEFORE invoking
+    it. This avoids CUDA OOM on mid-range GPUs (8-12 GB) when loading
+    large-v3 + alignment + diar simultaneously.
+    The contract is a stable JSON via `tools/run_whisperx.py`.
 
-Errores:
-    - Si el subprocess falla, este backend **NO aborta la sesión**: loguea
-      el error y devuelve []. Jarvis ya tiene las salidas del pipeline live
-      (md/txt/srt) escritas en pyannote/noop. WhisperX es una mejora
-      opcional, no un requisito.
+Errors:
+    - If the subprocess fails, this backend **does NOT abort the session**: it
+      logs the error and returns []. Jarvis already has the live pipeline
+      outputs (md/txt/srt) written under pyannote/noop. WhisperX is an
+      optional improvement, not a requirement.
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 
 
 class WhisperXDiarizer(Diarizer):
-    """Backend WhisperX vía subprocess al venv aislado."""
+    """WhisperX backend via subprocess to the isolated venv."""
 
     enabled = True
 
@@ -60,14 +60,14 @@ class WhisperXDiarizer(Diarizer):
         from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
 
         self.cfg = cfg or WhisperXConfig()
-        # Necesitamos saber qué modelo / device usar; si cfg.whisperx.model
-        # es "auto", caemos al modelo configurado para el pipeline live.
+        # We need to know which model / device to use; if cfg.whisperx.model
+        # is "auto", fall back to the model configured for the live pipeline.
         self.whisper_cfg = whisper_cfg or WhisperConfig()
-        # Reusamos hints de speakers desde el bloque pyannote (mismos flags
-        # CLI: --num-speakers / --min-speakers / --max-speakers).
+        # Reuse speaker hints from the pyannote block (same CLI flags:
+        # --num-speakers / --min-speakers / --max-speakers).
         self.pyannote_cfg = pyannote_cfg or PyannoteConfig()
 
-    # ----- API pública -----
+    # ----- Public API -----
 
     def diarize(
         self,
@@ -75,18 +75,18 @@ class WhisperXDiarizer(Diarizer):
         segments: "list[TranscribedSegment]",
         speaker_role: str = "others",
     ) -> list[SpeakerProfile]:
-        """Live flow: re-transcribe `audio_path` con WhisperX y mergea con `segments`.
+        """Live flow: re-transcribe `audio_path` with WhisperX and merge with `segments`.
 
-        Mantiene el comportamiento histórico: reemplaza in-place los segmentos
-        con `speaker == speaker_role` por los frescos de WhisperX, conserva el
-        resto (típicamente 'you' del mic).
+        Preserves the historical behavior: replaces in-place the segments with
+        `speaker == speaker_role` with the fresh WhisperX ones, and keeps the
+        rest (typically 'you' from the mic).
         """
-        # Idioma del corpus de segments: mayoritario.
+        # Language of the segments corpus: the majority one.
         lang_counts = Counter(s.lang for s in segments if s.speaker == speaker_role and s.lang)
         if not lang_counts:
             print(
-                f"⚠️  WhisperX: no hay segmentos con speaker='{speaker_role}' "
-                f"para inferir idioma; skip.",
+                f"⚠️  WhisperX: no segments with speaker='{speaker_role}' "
+                f"to infer language; skip.",
                 file=sys.stderr,
             )
             return []
@@ -97,15 +97,15 @@ class WhisperXDiarizer(Diarizer):
             return []
         new_segments, profiles = result
 
-        # Reemplazar in-place los segmentos de `speaker_role` por los nuevos.
-        # Mantener todo lo demás (típicamente 'you' del mic).
+        # Replace in-place the `speaker_role` segments with the new ones.
+        # Keep everything else (typically 'you' from the mic).
         segments[:] = [s for s in segments if s.speaker != speaker_role] + new_segments
         segments.sort(key=lambda s: s.start)
 
-        # Escribir el template `speakers.toml` para que el usuario nombre los
-        # SPEAKER_XX. PyannoteDiarizer lo hacía hace tiempo; el backend WhisperX
-        # se había quedado atrás (el CLI mentía: anunciaba "template creado"
-        # pero el archivo no se escribía).
+        # Write the `speakers.toml` template so the user can name the
+        # SPEAKER_XX entries. PyannoteDiarizer did this long ago; the WhisperX
+        # backend had fallen behind (the CLI was lying: it announced
+        # "template created" but the file wasn't being written).
         session_dir = audio_path.parent
         session_id = audio_path.stem.split(".")[0]  # session_YYYYMMDD_HHMMSS
         write_speakers_template(session_dir, session_id, profiles)
@@ -119,30 +119,31 @@ class WhisperXDiarizer(Diarizer):
         lang: str,
         num_speakers_override: int | None = None,
     ) -> "tuple[list[TranscribedSegment], list[SpeakerProfile]] | None":
-        """Corre WhisperX sobre un WAV y devuelve segmentos + perfiles frescos.
+        """Run WhisperX on a WAV and return fresh segments + profiles.
 
-        A diferencia de `diarize()`, NO mergea con segmentos previos. Pensado
-        para reproceso de sesiones completas (ver `jarvis.reprocess`) donde
-        queremos regenerar todo desde cero.
+        Unlike `diarize()`, this does NOT merge with previous segments. Intended
+        for full-session reprocessing (see `jarvis.reprocess`) where we want to
+        regenerate everything from scratch.
 
         Args:
-            audio_path: WAV a procesar (mono 16 kHz ideal).
-            speaker_role: rol que llevarán los segmentos devueltos ("you" |
-                "others"). Solo afecta el campo `.speaker`; el `.speaker_id`
-                viene de pyannote como SPEAKER_XX.
-            lang: código de idioma forzado (en/es/...). Requerido porque
-                este método no infiere del corpus previo.
-            num_speakers_override: si se provee, fuerza ese N exacto y
-                ignora los hints min/max del config. Útil para `mic.wav`
-                donde sabemos que hay 1 solo speaker.
+            audio_path: WAV to process (mono 16 kHz ideal).
+            speaker_role: role the returned segments will carry ("you" |
+                "others"). Only affects the `.speaker` field; the
+                `.speaker_id` comes from pyannote as SPEAKER_XX.
+            lang: forced language code (en/es/...). Required because this
+                method does not infer it from a prior corpus.
+            num_speakers_override: if provided, forces that exact N and
+                ignores the min/max hints from the config. Useful for
+                `mic.wav` where we know there is only 1 speaker.
 
         Returns:
-            `(segments, profiles)` en éxito, `None` si el subprocess falla
-            (loguea al stderr y deja la decisión de continuar al caller).
+            `(segments, profiles)` on success, `None` if the subprocess
+            fails (logs to stderr and leaves the decision to continue to
+            the caller).
         """
         if not audio_path.exists() or audio_path.stat().st_size <= 44:
             print(
-                f"⚠️  WhisperX: WAV vacío o inexistente ({audio_path}); skip.",
+                f"⚠️  WhisperX: empty or missing WAV ({audio_path}); skip.",
                 file=sys.stderr,
             )
             return None
@@ -168,44 +169,44 @@ class WhisperXDiarizer(Diarizer):
         lang: str,
         num_speakers_override: int | None = None,
     ) -> dict | None:
-        """Lanza `tools/run_whisperx.py` y devuelve el payload parseado.
+        """Launch `tools/run_whisperx.py` and return the parsed payload.
 
-        Encapsula resolución de python/runner, device/compute_type, hints
-        de speakers, manejo de stderr y errores. Compartido entre el flujo
-        live (`diarize()`) y el reproceso (`run_on_wav()`).
+        Encapsulates resolution of python/runner, device/compute_type,
+        speaker hints, stderr handling and error reporting. Shared between
+        the live flow (`diarize()`) and the reprocessing flow (`run_on_wav()`).
         """
         python_bin = self._resolve_python_bin()
         runner = self._resolve_runner_script()
         if python_bin is None:
             print(
-                "⚠️  WhisperX: no se encontró ningún Python con `whisperx` instalado.\n"
+                "⚠️  WhisperX: no Python with `whisperx` installed was found.\n"
                 f"   sys.executable: {sys.executable}\n"
-                "   Verificá uno de estos:\n"
-                "     a) Arrancá Jarvis con `.venv/bin/python jarvis_dual.py ...`\n"
-                "        (o usá el wrapper `./jarvis_dual ...`)\n"
-                "     b) Reinstalá deps: `./scripts/setup.sh --recreate`\n"
-                "     c) Si usás un venv custom, exportá: JARVIS_WHISPERX_PYTHON=/path/to/python\n"
-                "Skip WhisperX, transcripción live preservada.",
+                "   Check one of these:\n"
+                "     a) Start Jarvis with `.venv/bin/python jarvis_dual.py ...`\n"
+                "        (or use the `./jarvis_dual ...` wrapper)\n"
+                "     b) Reinstall deps: `./scripts/setup.sh --recreate`\n"
+                "     c) If you use a custom venv, export: JARVIS_WHISPERX_PYTHON=/path/to/python\n"
+                "Skipping WhisperX, live transcription preserved.",
                 file=sys.stderr,
             )
             return None
         if runner is None:
             print(
-                "⚠️  WhisperX: no se encontró el script runner `tools/run_whisperx.py`. "
-                "Reinstalá con:\n    ./scripts/setup.sh --recreate\n"
-                "Skip WhisperX, transcripción live preservada.",
+                "⚠️  WhisperX: runner script `tools/run_whisperx.py` not found. "
+                "Reinstall with:\n    ./scripts/setup.sh --recreate\n"
+                "Skipping WhisperX, live transcription preserved.",
                 file=sys.stderr,
             )
             return None
 
-        # Resolver model / device / compute_type efectivos.
+        # Resolve effective model / device / compute_type.
         model = self.cfg.model if self.cfg.model not in ("auto", "") else self.whisper_cfg.model_size
         device = self.cfg.device if self.cfg.device != "auto" else _resolve_device(self.whisper_cfg)
         if device not in ("cpu", "cuda"):
-            # WhisperX (faster-whisper) NO soporta mps; degradar a cpu.
+            # WhisperX (faster-whisper) does NOT support mps; degrade to cpu.
             print(
-                f"⚠️  WhisperX: device '{device}' no soportado (faster-whisper "
-                f"solo cpu/cuda); usando cpu.",
+                f"⚠️  WhisperX: device '{device}' not supported (faster-whisper "
+                f"only cpu/cuda); using cpu.",
                 file=sys.stderr,
             )
             device = "cpu"
@@ -214,7 +215,7 @@ class WhisperXDiarizer(Diarizer):
             else ("float16" if device == "cuda" else "int8")
         )
 
-        # Resolver hints de speakers: override > pyannote_cfg.
+        # Resolve speaker hints: override > pyannote_cfg.
         if num_speakers_override is not None:
             num_sp: int | None = num_speakers_override
             min_sp: int | None = None
@@ -234,8 +235,8 @@ class WhisperXDiarizer(Diarizer):
             "--batch-size", str(self.cfg.batch_size),
             "--hf-token-env", self.cfg.hf_token_env,
         ]
-        # Propagar cpu_threads cuando WhisperX corre en CPU. Usamos el del
-        # bloque whisper (compartido); el usuario lo seteó vía CLI o config.
+        # Propagate cpu_threads when WhisperX runs on CPU. We use the value
+        # from the whisper block (shared); the user set it via CLI or config.
         if device == "cpu":
             cmd += ["--cpu-threads", str(self.whisper_cfg.cpu_threads or 0)]
         if num_sp:
@@ -248,12 +249,12 @@ class WhisperXDiarizer(Diarizer):
             cmd += ["--diar-model", self.cfg.diar_model]
 
         print(
-            f"🔁 WhisperX: ejecutando re-pass ({model}, {device}, {compute_type}) "
-            f"sobre {audio_path.name} ...",
+            f"🔁 WhisperX: running re-pass ({model}, {device}, {compute_type}) "
+            f"on {audio_path.name} ...",
             file=sys.stderr,
         )
 
-        # Pasar el HF_TOKEN al subprocess: lo lee del environ del padre.
+        # Pass HF_TOKEN to the subprocess: it reads it from the parent's environ.
         env = os.environ.copy()
         try:
             result = subprocess.run(
@@ -263,15 +264,15 @@ class WhisperXDiarizer(Diarizer):
             )
         except subprocess.TimeoutExpired:
             print(
-                f"⚠️  WhisperX: subprocess excedió el timeout de {self.cfg.timeout_s}s; skip.",
+                f"⚠️  WhisperX: subprocess exceeded the timeout of {self.cfg.timeout_s}s; skip.",
                 file=sys.stderr,
             )
             return None
         except FileNotFoundError as e:
-            print(f"⚠️  WhisperX: no se pudo lanzar el subprocess: {e}", file=sys.stderr)
+            print(f"⚠️  WhisperX: could not launch the subprocess: {e}", file=sys.stderr)
             return None
 
-        # Reenviar stderr del runner para que el usuario vea los logs `[whisperx-runner] ...`
+        # Forward the runner's stderr so the user sees the `[whisperx-runner] ...` logs.
         stderr_text = result.stderr.decode(errors="replace")
         if stderr_text.strip():
             print(stderr_text, end="", file=sys.stderr)
@@ -280,14 +281,14 @@ class WhisperXDiarizer(Diarizer):
             hint = self._error_hint(stderr_text, device)
             print(
                 f"⚠️  WhisperX: subprocess exit={result.returncode}; skip "
-                f"(transcripción live preservada).{hint}",
+                f"(live transcription preserved).{hint}",
                 file=sys.stderr,
             )
             return None
 
         if not out_json.exists():
             print(
-                f"⚠️  WhisperX: subprocess terminó OK pero no escribió {out_json}; skip.",
+                f"⚠️  WhisperX: subprocess finished OK but did not write {out_json}; skip.",
                 file=sys.stderr,
             )
             return None
@@ -295,7 +296,7 @@ class WhisperXDiarizer(Diarizer):
         try:
             payload = json.loads(out_json.read_text(encoding="utf-8"))
         except Exception as e:
-            print(f"⚠️  WhisperX: JSON inválido ({e}); skip.", file=sys.stderr)
+            print(f"⚠️  WhisperX: invalid JSON ({e}); skip.", file=sys.stderr)
             return None
         finally:
             try:
@@ -307,11 +308,11 @@ class WhisperXDiarizer(Diarizer):
 
     @staticmethod
     def _log_timings(payload: dict, audio_path: Path) -> None:
-        """Imprime el resumen `whisper/align/diarize` del re-pass al stderr."""
+        """Print the `whisper/align/diarize` re-pass summary to stderr."""
         timings = payload.get("timings", {})
         print(
             f"✓ WhisperX ({audio_path.name}): "
-            f"{payload.get('audio_duration_s', 0):.1f}s audio en "
+            f"{payload.get('audio_duration_s', 0):.1f}s audio in "
             f"{timings.get('total', 0):.1f}s "
             f"(whisper={timings.get('whisper', 0):.1f}s "
             f"align={timings.get('align', 0):.1f}s "
@@ -320,18 +321,18 @@ class WhisperXDiarizer(Diarizer):
         )
 
     def _resolve_python_bin(self) -> Path | None:
-        """Resuelve el intérprete Python a usar para el subprocess.
+        """Resolve which Python interpreter to use for the subprocess.
 
-        Prioridad:
+        Priority:
             1. $JARVIS_WHISPERX_PYTHON (env override).
-            2. cfg.python_bin si está seteado (legacy: usuarios con
-               .venv-whisperx aislado).
-            3. sys.executable SI tiene whisperx importable (caso ideal:
-               el usuario arrancó Jarvis con .venv/bin/python directamente).
-            4. .venv/bin/python del repo si existe Y tiene whisperx.
-               (caso típico: el usuario arrancó Jarvis con `python jarvis_dual.py`
-               usando el python del sistema, que NO tiene whisperx.)
-            5. None (no se encuentra ningún python con whisperx).
+            2. cfg.python_bin if set (legacy: users with an isolated
+               .venv-whisperx).
+            3. sys.executable IF it has whisperx importable (ideal case:
+               the user started Jarvis with .venv/bin/python directly).
+            4. The repo's .venv/bin/python if it exists AND has whisperx.
+               (typical case: the user started Jarvis with `python jarvis_dual.py`
+               using the system python, which does NOT have whisperx.)
+            5. None (no python with whisperx was found).
         """
         env_override = os.environ.get("JARVIS_WHISPERX_PYTHON")
         if env_override:
@@ -363,7 +364,7 @@ class WhisperXDiarizer(Diarizer):
 
     @staticmethod
     def _has_whisperx(python_bin: Path) -> bool:
-        """¿El intérprete tiene `whisperx` importable? Subprocess corto (~200ms)."""
+        """Does this interpreter have `whisperx` importable? Short subprocess (~200ms)."""
         try:
             r = subprocess.run(
                 [str(python_bin), "-c", "import whisperx"],
@@ -385,51 +386,51 @@ class WhisperXDiarizer(Diarizer):
 
     @staticmethod
     def _error_hint(stderr_text: str, device: str) -> str:
-        """Genera una pista accionable en función del stderr del subprocess."""
+        """Build an actionable hint based on the subprocess stderr."""
         low = stderr_text.lower()
         if "out of memory" in low or "cuda failed" in low:
             return (
-                "\n   → Causa probable: VRAM insuficiente en GPU.\n"
-                "     Soluciones (en orden de fricción):\n"
-                "       • CPU: relanzá con `--cpu` (Jarvis lo propaga a WhisperX).\n"
-                "       • Bajá batch: [diarize.whisperx] batch_size = 4 (o 2).\n"
-                "       • Modelo más liviano: [diarize.whisperx] model = \"medium\".\n"
-                "       • Liberá VRAM (cerrar browser/IDE/otros modelos)."
+                "\n   → Likely cause: insufficient GPU VRAM.\n"
+                "     Fixes (in order of friction):\n"
+                "       • CPU: relaunch with `--cpu` (Jarvis propagates it to WhisperX).\n"
+                "       • Lower batch: [diarize.whisperx] batch_size = 4 (or 2).\n"
+                "       • Lighter model: [diarize.whisperx] model = \"medium\".\n"
+                "       • Free VRAM (close browser/IDE/other models)."
             )
         if "hf_token" in low or "gated" in low or "401" in low or "huggingface" in low:
             return (
-                "\n   → Causa probable: token de Hugging Face faltante/inválido.\n"
-                "     Verificá `echo $HF_TOKEN` y aceptación de términos en:\n"
+                "\n   → Likely cause: missing/invalid Hugging Face token.\n"
+                "     Check `echo $HF_TOKEN` and acceptance of terms at:\n"
                 "       https://hf.co/pyannote/speaker-diarization-community-1\n"
                 "       https://hf.co/pyannote/segmentation-3.0"
             )
         if "no module" in low or "modulenotfound" in low:
             return (
-                "\n   → Causa probable: venv incompleto (falta whisperx u otra dep).\n"
-                "     Reinstalá con:\n"
+                "\n   → Likely cause: incomplete venv (whisperx or another dep is missing).\n"
+                "     Reinstall with:\n"
                 "       ./scripts/setup.sh --recreate"
             )
         if "timeout" in low or "timed out" in low:
             return (
-                "\n   → Causa probable: timeout descargando modelo (primera ejecución).\n"
-                "     Reintentá la sesión; el cache queda en ~/.cache/huggingface/."
+                "\n   → Likely cause: timeout downloading the model (first run).\n"
+                "     Retry the session; the cache stays in ~/.cache/huggingface/."
             )
-        return f"\n   → Device usado: {device}. Revisá los logs `[whisperx-runner]` arriba para el error específico."
+        return f"\n   → Device used: {device}. Check the `[whisperx-runner]` logs above for the specific error."
 
     def _speaker_hints(self) -> tuple[int | None, int | None, int | None]:
-        """Reusa los hints num/min/max_speakers del bloque pyannote.
+        """Reuse the num/min/max_speakers hints from the pyannote block.
 
-        WhisperX no expone hints propios en el config (lo que el usuario
-        pasó por CLI ya está en `cfg.diarize.pyannote.*`). Esto evita
-        duplicar flags entre backends.
+        WhisperX does not expose its own hints in the config (whatever the
+        user passed via CLI is already in `cfg.diarize.pyannote.*`). This
+        avoids duplicating flags between backends.
         """
         p = self.pyannote_cfg
         return (p.num_speakers, p.min_speakers, p.max_speakers)
 
-    # Label estable para segments donde pyannote no pudo asignar speaker
-    # (overlaps muy cortos, audio borderline, etc.). Aparece como una "voz"
-    # más en el speakers.toml; el usuario puede ignorarla o mapearla a un
-    # nombre real si la inspección manual identifica de quién era.
+    # Stable label for segments where pyannote could not assign a speaker
+    # (very short overlaps, borderline audio, etc.). Appears as one more
+    # "voice" in the speakers.toml; the user can ignore it or map it to a
+    # real name if manual inspection identifies who it was.
     UNKNOWN_SPEAKER_ID = "SPEAKER_UNKNOWN"
 
     @classmethod
@@ -438,17 +439,17 @@ class WhisperXDiarizer(Diarizer):
         payload: dict,
         speaker_role: str,
     ) -> "list[TranscribedSegment]":
-        """Convierte segments+words+speakers de WhisperX a TranscribedSegments.
+        """Convert WhisperX segments+words+speakers to TranscribedSegments.
 
-        Re-segmenta por cambio de speaker dentro de un mismo turno de WhisperX:
-        si una oración tiene words asignadas a 2 speakers distintos, emite 2
-        TranscribedSegments separados (uno por speaker). Eso preserva la
-        ventaja word-level del backend WhisperX.
+        Re-segments on speaker change within the same WhisperX turn: if a
+        sentence has words assigned to 2 distinct speakers, emit 2 separate
+        TranscribedSegments (one per speaker). This preserves the word-level
+        advantage of the WhisperX backend.
 
-        Words/segments sin `speaker` (caso raro: pyannote no logró asignar)
-        reciben `SPEAKER_UNKNOWN` para no contaminar el display name con el
-        rol genérico `others`. El usuario puede ignorar esa entrada o
-        renombrarla en `speakers.toml`.
+        Words/segments without `speaker` (rare case: pyannote could not
+        assign one) receive `SPEAKER_UNKNOWN` so the display name is not
+        polluted with the generic `others` role. The user can ignore that
+        entry or rename it in `speakers.toml`.
         """
         from datetime import datetime
 
@@ -460,8 +461,8 @@ class WhisperXDiarizer(Diarizer):
         for seg in payload.get("segments", []):
             words = seg.get("words") or []
             if not words:
-                # Sin alignment para este seg: emitir uno solo con el speaker
-                # del segmento (puede ser SPEAKER_UNKNOWN si pyannote no asignó).
+                # No alignment for this seg: emit just one with the segment's
+                # speaker (may be SPEAKER_UNKNOWN if pyannote did not assign).
                 txt = (seg.get("text") or "").strip()
                 if not txt:
                     continue
@@ -477,10 +478,10 @@ class WhisperXDiarizer(Diarizer):
                     speaker_id=seg.get("speaker") or cls.UNKNOWN_SPEAKER_ID,
                 ))
                 continue
-            # Agrupar palabras consecutivas del mismo speaker en un sub-segmento.
-            # Words sin speaker asignado quedan como SPEAKER_UNKNOWN para que
-            # NO se mezclen con words que sí tienen speaker (las separamos en
-            # turnos distintos, igual que con cualquier otra transición).
+            # Group consecutive words from the same speaker into a sub-segment.
+            # Words without an assigned speaker become SPEAKER_UNKNOWN so they
+            # do NOT mix with words that do have a speaker (we split them into
+            # distinct turns, the same as with any other transition).
             cur_sp: str | None = None
             cur_words: list[str] = []
             cur_start: float | None = None
@@ -558,7 +559,7 @@ class WhisperXDiarizer(Diarizer):
 
 
 def _resolve_device(whisper_cfg: "WhisperConfig") -> str:
-    """Replica la lógica de `config.resolve_device` sin import circular."""
+    """Replicate `config.resolve_device`'s logic without a circular import."""
     if whisper_cfg.device != "auto":
         return whisper_cfg.device
     try:

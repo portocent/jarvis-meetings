@@ -1,24 +1,23 @@
-"""Implementación real de diarización con `pyannote.audio`.
+"""Real diarization implementation using `pyannote.audio`.
 
-Carga perezosa: `pyannote.audio` se importa SOLO al construir el diarizer
-(cuando el usuario pidió explícitamente `--diarize pyannote`). Esto evita
-arrastrar la dep a sesiones con `--diarize noop`, que es el default.
+Lazy loading: `pyannote.audio` is imported ONLY when constructing the diarizer
+(i.e. when the user explicitly asked for `--diarize pyannote`). This avoids
+pulling in the dep for sessions with `--diarize noop`, which is the default.
 
-Flujo:
-    1. Carga el pipeline `pyannote/speaker-diarization-3.1` con el HF token.
-    2. Lo corre sobre `audio_path` (el WAV maestro de `others`).
-    3. Para cada `TranscribedSegment` con `speaker == speaker_role`, le
-       asigna el `SPEAKER_XX` cuyo intervalo de pyannote tiene mayor
-       solapamiento temporal con `[seg.start, seg.end]`.
-    4. Construye un `SpeakerProfile` por cada label único con stats
-       agregados.
-    5. (Opcional) Aplica mapping `SPEAKER_XX → "Nombre"` desde
-       `<session_dir>/<session_id>.speakers.toml` si existe. Si no existe,
-       deja un template inicial para que el usuario lo complete.
+Flow:
+    1. Load the `pyannote/speaker-diarization-3.1` pipeline with the HF token.
+    2. Run it on `audio_path` (the master WAV for `others`).
+    3. For each `TranscribedSegment` with `speaker == speaker_role`, assign
+       the `SPEAKER_XX` whose pyannote interval has the greatest temporal
+       overlap with `[seg.start, seg.end]`.
+    4. Build a `SpeakerProfile` per unique label with aggregated stats.
+    5. (Optional) Apply the `SPEAKER_XX → "Name"` mapping from
+       `<session_dir>/<session_id>.speakers.toml` if it exists. If it does
+       not exist, leave an initial template for the user to fill in.
 
-El `speakers.toml` es la interfaz semi-manual para nombrar voces. El
-voice fingerprinting automático (matching por embeddings cross-session)
-queda para §3.9 Bloque B (Fase E).
+The `speakers.toml` is the semi-manual interface for naming voices.
+Automatic voice fingerprinting (cross-session matching via embeddings) is
+deferred to §3.9 Block B (Phase E).
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ if TYPE_CHECKING:
 
 
 class PyannoteDiarizer(Diarizer):
-    """Backend real basado en pyannote-audio 3.x."""
+    """Real backend based on pyannote-audio 3.x."""
 
     enabled = True
 
@@ -49,10 +48,10 @@ class PyannoteDiarizer(Diarizer):
         from .config import PyannoteConfig
 
         self.cfg = cfg or PyannoteConfig()
-        self._pipeline: Any = None  # pyannote.audio.Pipeline, cargado lazy
-        self._device_used: str = "cpu"  # se actualiza en _load_pipeline
+        self._pipeline: Any = None  # pyannote.audio.Pipeline, loaded lazily
+        self._device_used: str = "cpu"  # updated in _load_pipeline
 
-    # ----- API pública -----
+    # ----- Public API -----
 
     def diarize(
         self,
@@ -90,7 +89,7 @@ class PyannoteDiarizer(Diarizer):
 
         return profiles
 
-    # ----- Carga del pipeline -----
+    # ----- Pipeline loading -----
 
     def _load_pipeline(self) -> Any:
         if self._pipeline is not None:
@@ -99,22 +98,22 @@ class PyannoteDiarizer(Diarizer):
             from pyannote.audio import Pipeline
         except ImportError as e:
             raise RuntimeError(
-                "`pyannote.audio` no está instalado. Ejecutá:\n"
+                "`pyannote.audio` is not installed. Run:\n"
                 "    pip install --user 'pyannote.audio>=3.3'"
             ) from e
 
         token = os.environ.get(self.cfg.hf_token_env)
         if not token:
             raise RuntimeError(
-                f"Falta el token de Hugging Face en la variable de entorno "
-                f"`${self.cfg.hf_token_env}`. Generá uno en "
-                f"https://huggingface.co/settings/tokens y exportalo, o "
-                f"cambiá `diarize.pyannote.hf_token_env` en el config."
+                f"Missing Hugging Face token in environment variable "
+                f"`${self.cfg.hf_token_env}`. Generate one at "
+                f"https://huggingface.co/settings/tokens and export it, or "
+                f"change `diarize.pyannote.hf_token_env` in the config."
             )
 
-        # pyannote.audio 3.x usa `use_auth_token=`, 4.x lo renombró a `token=`
-        # (alineado con huggingface_hub). Intentamos el nombre moderno primero
-        # y caemos al legacy si el firmamento no lo acepta.
+        # pyannote.audio 3.x uses `use_auth_token=`, 4.x renamed it to `token=`
+        # (aligned with huggingface_hub). We try the modern name first and
+        # fall back to the legacy one if it isn't accepted.
         pipeline = None
         last_error: Exception | None = None
         for kwarg_name in ("token", "use_auth_token"):
@@ -126,18 +125,18 @@ class PyannoteDiarizer(Diarizer):
             except TypeError as e:
                 last_error = e
                 continue
-            except Exception as e:  # pragma: no cover - depende de red / HF
+            except Exception as e:  # pragma: no cover - depends on network / HF
                 raise RuntimeError(
-                    f"No se pudo cargar `{self.cfg.pipeline}`. "
-                    f"Verificá que aceptaste sus términos de uso en su página "
-                    f"de Hugging Face (y los de `pyannote/segmentation-3.0`). "
-                    f"Error original: {e}"
+                    f"Could not load `{self.cfg.pipeline}`. "
+                    f"Verify that you accepted its terms of use on its "
+                    f"Hugging Face page (and those of `pyannote/segmentation-3.0`). "
+                    f"Original error: {e}"
                 ) from e
         if pipeline is None:
             raise RuntimeError(
-                f"Pipeline.from_pretrained() no aceptó ni `token=` ni "
-                f"`use_auth_token=`. ¿Versión de pyannote.audio incompatible? "
-                f"Último error: {last_error}"
+                f"Pipeline.from_pretrained() did not accept either `token=` or "
+                f"`use_auth_token=`. Incompatible pyannote.audio version? "
+                f"Last error: {last_error}"
             )
 
         device = self._resolve_device()
@@ -146,22 +145,22 @@ class PyannoteDiarizer(Diarizer):
         except ImportError:
             torch = None  # type: ignore[assignment]
 
-        # MPS (Apple Silicon): activamos el fallback automático a CPU para ops
-        # que el backend Metal no implementa todavía. Mejora la probabilidad
-        # de que la inferencia termine en M-series. Ver caveat conocido en
-        # M4 + torch 2.11 + pyannote 4.0.4 documentado en el README.
+        # MPS (Apple Silicon): enable the automatic CPU fallback for ops the
+        # Metal backend does not implement yet. Improves the odds that
+        # inference completes on M-series. See the known caveat for
+        # M4 + torch 2.11 + pyannote 4.0.4 documented in the README.
         if device == "mps":
             os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
-        # En CPU maximizamos los hilos de torch para diarización: por defecto
-        # torch toma 1 thread intra-op (lento). El usuario puede forzar un
-        # valor exacto vía `cpu_threads` en el config; 0 ⇒ os.cpu_count().
+        # On CPU we maximize torch's threads for diarization: by default torch
+        # uses 1 intra-op thread (slow). The user can force an exact value via
+        # `cpu_threads` in the config; 0 ⇒ os.cpu_count().
         if torch is not None and (device is None or device == "cpu"):
             cores = self.cfg.cpu_threads if self.cfg.cpu_threads > 0 else (os.cpu_count() or 1)
             try:
                 torch.set_num_threads(int(cores))
-                # set_num_interop_threads solo se puede llamar una vez por
-                # proceso y antes de cualquier op; lo intentamos best-effort.
+                # set_num_interop_threads can only be called once per process
+                # and before any op; try it best-effort.
                 try:
                     torch.set_num_interop_threads(max(1, int(cores) // 2))
                 except RuntimeError:
@@ -175,14 +174,14 @@ class PyannoteDiarizer(Diarizer):
                 assert torch is not None
                 pipeline.to(torch.device(device))
             except Exception as e:
-                # En Mac MPS o GPUs con drivers raros esto puede fallar
-                # post-load (op no soportada, OOM, etc.). Loggeamos y
-                # seguimos en CPU en vez de matar la sesión.
+                # On Mac MPS or GPUs with quirky drivers this can fail
+                # post-load (unsupported op, OOM, etc.). Log it and continue
+                # on CPU instead of killing the session.
                 import sys
 
                 print(
-                    f"⚠️  No se pudo mover pyannote a `{device}` "
-                    f"({type(e).__name__}: {e}); usando CPU.",
+                    f"⚠️  Could not move pyannote to `{device}` "
+                    f"({type(e).__name__}: {e}); using CPU.",
                     file=sys.stderr,
                 )
                 self._device_used = "cpu"
@@ -191,15 +190,15 @@ class PyannoteDiarizer(Diarizer):
         return pipeline
 
     def _resolve_device(self) -> str | None:
-        """Resuelve `cfg.device` a un identificador concreto para torch.
+        """Resolve `cfg.device` to a concrete torch identifier.
 
-        - `auto` en Linux/Windows con NVIDIA → `cuda`.
-        - `auto` en Mac (Apple Silicon) → `cpu` por elección conservadora:
-          MPS está disponible pero pyannote-audio tiene historial de
-          ops no soportadas en MPS. Si el usuario quiere probarlo, debe
-          setear explícitamente `device = "mps"` en el config.
-        - `auto` en cualquier otro caso → `cpu`.
-        - Valor explícito (`cuda`/`cpu`/`mps`) → se respeta tal cual.
+        - `auto` on Linux/Windows with NVIDIA → `cuda`.
+        - `auto` on Mac (Apple Silicon) → `cpu` as a conservative choice:
+          MPS is available but pyannote-audio has a history of unsupported
+          ops on MPS. If the user wants to try it, they must explicitly set
+          `device = "mps"` in the config.
+        - `auto` in any other case → `cpu`.
+        - Explicit value (`cuda`/`cpu`/`mps`) → respected as-is.
         """
         device = self.cfg.device
         if device != "auto":
@@ -212,7 +211,7 @@ class PyannoteDiarizer(Diarizer):
             return "cuda"
         return "cpu"
 
-    # ----- Ejecución -----
+    # ----- Execution -----
 
     def _run_pipeline(self, pipeline: Any, audio_path: Path) -> Any:
         kwargs: dict[str, Any] = {}
@@ -227,10 +226,10 @@ class PyannoteDiarizer(Diarizer):
         try:
             return pipeline(str(audio_path), **kwargs)
         except Exception as e:
-            # Retry-en-CPU si el fallo huele a backend GPU (MPS / CUDA): bug
-            # conocido en M4 + torch 2.11 (pytorch/pytorch#181650) y casos
-            # de op no soportada en MPS / OOM. El usuario prefiere que la
-            # sesión se complete (aunque sea más lenta) a perder los datos.
+            # Retry-on-CPU if the failure smells like a GPU backend (MPS /
+            # CUDA): known bug on M4 + torch 2.11 (pytorch/pytorch#181650)
+            # and cases of unsupported MPS op / OOM. The user prefers that
+            # the session complete (even slower) over losing the data.
             if self._device_used not in ("cuda", "mps"):
                 raise
             msg = str(e).lower()
@@ -240,8 +239,8 @@ class PyannoteDiarizer(Diarizer):
             import sys
 
             print(
-                f"⚠️  pyannote falló en `{self._device_used}` durante la inferencia "
-                f"({type(e).__name__}: {e}). Reintentando en CPU...",
+                f"⚠️  pyannote failed on `{self._device_used}` during inference "
+                f"({type(e).__name__}: {e}). Retrying on CPU...",
                 file=sys.stderr,
             )
             try:
@@ -257,17 +256,17 @@ class PyannoteDiarizer(Diarizer):
     def _extract_intervals(
         diarization: Any,
     ) -> list[tuple[float, float, str]]:
-        """Devuelve [(start, end, label), ...] desde el output del pipeline.
+        """Return [(start, end, label), ...] from the pipeline output.
 
-        Soporta dos formatos:
-          - pyannote 3.x: `pyannote.core.Annotation` directo con `.itertracks()`.
+        Supports two formats:
+          - pyannote 3.x: a direct `pyannote.core.Annotation` with `.itertracks()`.
           - pyannote 4.x: `DiarizeOutput(speaker_diarization,
-            exclusive_speaker_diarization, speaker_embeddings)`. Preferimos
-            `exclusive_speaker_diarization` para asignar `speaker_id` por
-            overlap sin ambigüedad (un timepoint = un solo speaker).
+            exclusive_speaker_diarization, speaker_embeddings)`. We prefer
+            `exclusive_speaker_diarization` to assign `speaker_id` by
+            overlap without ambiguity (one timepoint = one single speaker).
         """
         annotation = diarization
-        # pyannote 4.x: extraer el Annotation que tiene .itertracks().
+        # pyannote 4.x: extract the Annotation that has .itertracks().
         if not hasattr(annotation, "itertracks"):
             for attr in ("exclusive_speaker_diarization", "speaker_diarization"):
                 candidate = getattr(annotation, attr, None)
@@ -276,9 +275,9 @@ class PyannoteDiarizer(Diarizer):
                     break
             else:
                 raise RuntimeError(
-                    f"Output del pipeline no expone `.itertracks()` ni "
+                    f"Pipeline output exposes neither `.itertracks()` nor "
                     f"`speaker_diarization`/`exclusive_speaker_diarization`. "
-                    f"Tipo recibido: {type(diarization).__name__}"
+                    f"Received type: {type(diarization).__name__}"
                 )
 
         intervals: list[tuple[float, float, str]] = []
@@ -292,7 +291,7 @@ class PyannoteDiarizer(Diarizer):
         segments: "list[TranscribedSegment]",
         intervals: list[tuple[float, float, str]],
     ) -> None:
-        """Asigna `speaker_id` por máximo solapamiento temporal."""
+        """Assign `speaker_id` by maximum temporal overlap."""
         for seg in segments:
             best_label: str | None = None
             best_overlap = 0.0
@@ -308,14 +307,14 @@ class PyannoteDiarizer(Diarizer):
             if best_label is not None:
                 seg.speaker_id = best_label
 
-    # ----- speakers.toml (mapping semi-manual) -----
+    # ----- speakers.toml (semi-manual mapping) -----
 
     @staticmethod
     def _infer_session_id(audio_path: Path) -> str:
-        """Recupera el `session_id` desde el nombre del WAV.
+        """Recover the `session_id` from the WAV filename.
 
-        El WAV se llama `<session_id>.others.wav`, así que el id es el
-        prefijo antes del primer `.`.
+        The WAV is called `<session_id>.others.wav`, so the id is the
+        prefix before the first `.`.
         """
         name = audio_path.name
         if ".others.wav" in name:
@@ -358,7 +357,7 @@ class PyannoteDiarizer(Diarizer):
             if seg.speaker_id and seg.speaker_id in mapping:
                 seg.speaker_id = mapping[seg.speaker_id]
 
-    # ----- Perfiles agregados -----
+    # ----- Aggregated profiles -----
 
     @staticmethod
     def _build_profiles(
@@ -377,7 +376,7 @@ class PyannoteDiarizer(Diarizer):
             entry["words"] += len(seg.text.split())
             entry["talk_s"] += max(0.0, seg.end - seg.start)
 
-        # Resolver el raw_id ("SPEAKER_00") para cada display_id mapeado.
+        # Resolve the raw_id ("SPEAKER_00") for each mapped display_id.
         reverse: dict[str, str] = Counter()  # type: ignore[assignment]
         reverse = {v: k for k, v in mapping.items()}
 

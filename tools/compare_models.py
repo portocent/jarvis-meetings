@@ -1,12 +1,12 @@
-"""Compara la transcripción del MISMO audio con distintos tamaños de Whisper.
+"""Compares the transcription of the SAME audio across different Whisper sizes.
 
-Útil para decidir qué modelo usar para la pasada LIVE cuando se planea
-hacer un re-pass con WhisperX al cierre (donde la calidad se recupera
-con `large-v3`). La pregunta clave es: ¿cuán inferior es `medium` o
-`small` para que sea aceptable como pasada provisoria que el usuario ve
-en pantalla?
+Useful for deciding which model to use for the LIVE pass when you plan
+to do a re-pass with WhisperX at close (where quality is recovered
+with `large-v3`). The key question is: how much worse is `medium` or
+`small` so that it's still acceptable as a provisional pass the user sees
+on screen?
 
-Uso (correr en el venv principal de Jarvis, que ya tiene faster-whisper):
+Usage (run inside Jarvis's main venv, which already has faster-whisper):
 
     .venv/bin/python tools/compare_models.py \\
         --audio ~/Jarvis_Logs/sessions/session_<id>.others.wav \\
@@ -14,11 +14,11 @@ Uso (correr en el venv principal de Jarvis, que ya tiene faster-whisper):
         --models large-v3 medium small \\
         --device cuda
 
-Salida:
-    - Tiempo de carga + transcripción por cada modelo (real-time factor).
-    - Cantidad de segmentos.
-    - Diff word-count y Jaccard entre transcripciones (proxy de similitud).
-    - Las primeras 5 líneas de cada transcripción para inspección manual.
+Output:
+    - Load time + transcription time per model (real-time factor).
+    - Number of segments.
+    - Word-count diff and Jaccard between transcriptions (similarity proxy).
+    - First 5 lines of each transcription for manual inspection.
 """
 from __future__ import annotations
 
@@ -27,15 +27,15 @@ import sys
 import time
 from pathlib import Path
 
-# CRÍTICO: configurar LD_LIBRARY_PATH para CUDA ANTES de importar faster-whisper.
-# Sin esto, CTranslate2 falla con "Library libcublas.so.12 is not found" en venvs
-# donde nvidia-cublas-cu12 / nvidia-cudnn-cu12 están instalados via pip.
+# CRITICAL: configure LD_LIBRARY_PATH for CUDA BEFORE importing faster-whisper.
+# Without this, CTranslate2 fails with "Library libcublas.so.12 is not found" in venvs
+# where nvidia-cublas-cu12 / nvidia-cudnn-cu12 are installed via pip.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from jarvis.config import setup_cuda_libs  # noqa: E402
 
 _cuda_paths = setup_cuda_libs()
 if _cuda_paths:
-    print(f"🔧 CUDA libs añadidas a LD_LIBRARY_PATH ({len(_cuda_paths)} paths).", flush=True)
+    print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(_cuda_paths)} paths).", flush=True)
 
 
 def parse_args() -> argparse.Namespace:
@@ -44,16 +44,16 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--lang", default="en")
     p.add_argument(
         "--models", nargs="+", default=["large-v3", "medium", "small"],
-        help="Lista de modelos a comparar (default: large-v3 medium small).",
+        help="List of models to compare (default: large-v3 medium small).",
     )
     p.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     p.add_argument(
         "--compute-type", default="auto",
-        help="Default: float16 en cuda, int8 en cpu.",
+        help="Default: float16 on cuda, int8 on cpu.",
     )
     p.add_argument(
         "--head", type=int, default=8,
-        help="Cuántas líneas iniciales mostrar por transcripción (default 8).",
+        help="How many leading lines to show per transcription (default 8).",
     )
     return p.parse_args()
 
@@ -72,7 +72,7 @@ def transcribe(audio: Path, model_size: str, lang: str, device: str, compute_typ
     segments = list(segments_iter)
     trans_s = time.monotonic() - t_trans
 
-    # Liberar antes del próximo modelo.
+    # Free resources before the next model.
     del model
     try:
         import gc; gc.collect()
@@ -98,7 +98,7 @@ def words_set(text: str) -> set[str]:
 def main() -> None:
     args = parse_args()
     if not args.audio.exists():
-        raise SystemExit(f"❌ No existe el audio: {args.audio}")
+        raise SystemExit(f"❌ Audio does not exist: {args.audio}")
 
     compute_type = args.compute_type
     if compute_type == "auto":
@@ -111,7 +111,7 @@ def main() -> None:
 
     results: dict[str, dict] = {}
     for m in args.models:
-        print(f"\n[{m}] transcribiendo...", flush=True)
+        print(f"\n[{m}] transcribing...", flush=True)
         r = transcribe(args.audio, m, args.lang, args.device, compute_type)
         results[m] = r
         rtf = r["duration_s"] / r["trans_s"] if r["trans_s"] > 0 else 0
@@ -122,7 +122,7 @@ def main() -> None:
         print(f"   words:     {len(full.split())}")
 
     print("\n" + "=" * 70)
-    print("CONTRASTE DE CALIDAD vs baseline (primer modelo de --models)")
+    print("QUALITY CONTRAST vs baseline (first model in --models)")
     print("=" * 70)
     baseline = args.models[0]
     base_words = words_set(" ".join(s["text"] for s in results[baseline]["segments"]))
@@ -136,10 +136,10 @@ def main() -> None:
         print(f"\n[{m} vs {baseline}]")
         print(f"   speedup:        {speedup:.2f}×")
         print(f"   word vocab Δ:   {word_delta:+d}  ({len(m_words)} vs {len(base_words)} unique words)")
-        print(f"   Jaccard vocab:  {jaccard:.3f}   (1.0 = vocab idéntico, 0 = ninguna palabra común)")
+        print(f"   Jaccard vocab:  {jaccard:.3f}   (1.0 = identical vocab, 0 = no common words)")
 
     print("\n" + "=" * 70)
-    print(f"PRIMERAS {args.head} LÍNEAS POR MODELO (inspección manual de calidad)")
+    print(f"FIRST {args.head} LINES PER MODEL (manual quality inspection)")
     print("=" * 70)
     for m, r in results.items():
         print(f"\n--- [{m}] ---")

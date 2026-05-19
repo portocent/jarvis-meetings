@@ -1,13 +1,13 @@
-"""Status display en terminal con una línea que se refresca en sitio.
+"""Terminal status display with a single line that refreshes in place.
 
-Uso:
+Usage:
     display = StatusDisplay(get_stats=lambda: f"elapsed={...}")
     display.start()
-    display.println("📝 hola")       # imprime arriba de la línea de status
+    display.println("📝 hello")       # prints above the status line
     ...
     display.stop()
 
-Si el stdout no es un TTY, degrada a prints normales sin ANSI.
+If stdout is not a TTY, it degrades to plain prints without ANSI.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class StatusDisplay:
                 sys.stdout.flush()
 
     def println(self, msg: str) -> None:
-        """Imprime una línea por encima de la status bar y la redibuja."""
+        """Print a line above the status bar and redraw it."""
         if not self._is_tty:
             print(msg)
             return

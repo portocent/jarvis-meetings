@@ -1,26 +1,26 @@
-# Dockerfile.test-cpu — valida reproducibilidad de Jarvis en Linux SIN GPU.
+# Dockerfile.test-cpu — validates Jarvis reproducibility on Linux WITHOUT GPU.
 #
-# Simula: "colega con laptop Linux sin GPU NVIDIA clona el repo y corre setup".
-# Cubre el escenario más común (cualquier laptop/desktop sin GPU dedicada).
+# Simulates: "colleague with a Linux laptop without NVIDIA GPU clones the repo and runs setup".
+# Covers the most common scenario (any laptop/desktop without a dedicated GPU).
 #
 # Build:
 #     docker build -f docker/Dockerfile.test-cpu -t jarvis-test:cpu .
 #
-# Run (desde la raíz del repo):
+# Run (from the repo root):
 #     docker run --rm -it \
 #         -v "$PWD":/workspace \
 #         -e HF_TOKEN="$HF_TOKEN" \
 #         jarvis-test:cpu
 #
-# Lo que valida:
-#   1. setup.sh detecta correctamente "linux sin GPU" y skipea cuda.lock.
-#   2. uv pip sync funciona desde el base.lock commiteado.
-#   3. .venv queda funcional (WhisperX unificado adentro desde 2026-05-17).
-#   4. tools/doctor.py pasa todos los checks aplicables (los de GPU saldrán "skip").
+# What it validates:
+#   1. setup.sh correctly detects "linux without GPU" and skips cuda.lock.
+#   2. uv pip sync works from the committed base.lock.
+#   3. .venv ends up functional (WhisperX unified inside since 2026-05-17).
+#   4. tools/doctor.py passes every applicable check (GPU ones return "skip").
 #
-# Lo que NO valida (intencional):
-#   - Audio capture en vivo (containers no tienen pulseaudio típicamente).
-#   - GPU inference (es el path "CPU only" por diseño).
+# What it does NOT validate (by design):
+#   - Live audio capture (containers typically don't have pulseaudio).
+#   - GPU inference (this is the "CPU only" path by design).
 
 FROM ubuntu:24.04
 
@@ -30,8 +30,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     UV_PYTHON_INSTALL_DIR=/opt/uv/python \
     PATH="/root/.local/bin:$PATH"
 
-# Mínimo del sistema: lo mismo que un Linux limpio debería tener
-# (uv + ffmpeg + audio backend stub + git para clonar si fuera el caso).
+# Minimum system: what a clean Linux should already have
+# (uv + ffmpeg + audio backend stub + git in case you clone in here).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
@@ -40,16 +40,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         pulseaudio-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Instalación de uv (gestor canónico, mismo método que el README sugiere).
+# Install uv (canonical installer, same method the README suggests).
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 
 WORKDIR /workspace
 
-# Por defecto: bootstrap + doctor con output legible. Si querés interactivo,
+# Default: bootstrap + doctor with readable output. For interactive use,
 # `docker run -it ... bash`.
 CMD ["/bin/bash", "-c", "\
     echo '═══════════════════════════════════════════════════════' && \
-    echo '  Test reproducibilidad Jarvis — Linux SIN GPU         ' && \
+    echo '  Jarvis reproducibility test — Linux WITHOUT GPU      ' && \
     echo '═══════════════════════════════════════════════════════' && \
     echo && \
     echo '▶ uname / cpu / memory:' && \
@@ -57,13 +57,13 @@ CMD ["/bin/bash", "-c", "\
     nproc && \
     echo && \
     if [ ! -f requirements/base.lock ]; then \
-        echo '✗ Falta requirements/base.lock — generalo primero en tu host:' && \
+        echo '✗ Missing requirements/base.lock — generate it first on your host:' && \
         echo '    uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock' && \
         exit 1; \
     fi && \
-    echo '▶ Ejecutando ./scripts/setup.sh' && \
+    echo '▶ Running ./scripts/setup.sh' && \
     ./scripts/setup.sh && \
     echo && \
-    echo '▶ Ejecutando tools/doctor.py --no-color' && \
+    echo '▶ Running tools/doctor.py --no-color' && \
     .venv/bin/python tools/doctor.py --no-color || true \
 "]

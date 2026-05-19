@@ -34,7 +34,7 @@ from typing import Callable
 from .config import Config, resolve_device
 from .diarize import SpeakerProfile, write_speakers_template
 from .diarize_whisperx import WhisperXDiarizer
-from .storage import SessionWriter, write_metrics
+from .storage import SessionWriter, resolve_session_dir, write_metrics
 from .transcribe import TranscribedSegment
 
 
@@ -181,16 +181,21 @@ def reprocess_session_with_whisperx(
     Raises:
         FileNotFoundError: si no hay ningún WAV de la sesión (mic ni others).
     """
-    sessions_dir = cfg.paths.sessions_dir
-    mic_wav = sessions_dir / f"{session_id}.mic.wav"
-    others_wav = sessions_dir / f"{session_id}.others.wav"
-    json_path = sessions_dir / f"{session_id}.json"
+    # Resolver el directorio de la sesión (soporta layout nested y legacy plano).
+    sessions_root = cfg.paths.sessions_dir
+    try:
+        session_dir = resolve_session_dir(sessions_root, session_id, must_exist=False)
+    except FileNotFoundError:
+        session_dir = sessions_root / session_id  # fallback: asumimos nested
+    mic_wav = session_dir / f"{session_id}.mic.wav"
+    others_wav = session_dir / f"{session_id}.others.wav"
+    json_path = session_dir / f"{session_id}.json"
 
     have_mic = mic_wav.exists() and mic_wav.stat().st_size > 44
     have_others = others_wav.exists() and others_wav.stat().st_size > 44
     if not have_mic and not have_others:
         raise FileNotFoundError(
-            f"No hay WAVs para la sesión {session_id} en {sessions_dir}. "
+            f"No hay WAVs para la sesión {session_id} en {session_dir}. "
             f"Esperaba `{mic_wav.name}` y/o `{others_wav.name}`."
         )
 
@@ -231,7 +236,7 @@ def reprocess_session_with_whisperx(
         lang = "en"
 
     printer(f"🔁 Reproceso WhisperX de {session_id}")
-    printer(f"   • sessions_dir: {sessions_dir}")
+    printer(f"   • session_dir: {session_dir}")
     printer(f"   • mic.wav:    {'sí' if have_mic else 'no'}")
     printer(f"   • others.wav: {'sí' if have_others else 'no'}")
     printer(f"   • lang:       {lang}")
@@ -256,9 +261,9 @@ def reprocess_session_with_whisperx(
 
     # ----- Construir writer y regenerar -----
     writer = SessionWriter(
-        session_dir=sessions_dir,
+        session_dir=session_dir,
         session_id=session_id,
-        log_dir=cfg.paths.log_dir or sessions_dir,
+        log_dir=cfg.paths.log_dir or session_dir,
     )
     writer.segments = all_segments
     writer.bookmarks = original_bookmarks
@@ -289,7 +294,7 @@ def reprocess_session_with_whisperx(
 
     # ----- Speakers.toml: escribir solo si no existe (no pisar nombres ya editados) -----
     speakers_toml_path = write_speakers_template(
-        sessions_dir, session_id, others_profiles, overwrite=False
+        session_dir, session_id, others_profiles, overwrite=False
     )
     if speakers_toml_path:
         outputs["speakers_toml"] = speakers_toml_path
@@ -311,7 +316,7 @@ def reprocess_session_with_whisperx(
     # downstream tenga la sección.
     try:
         metrics_path = write_metrics(
-            path=sessions_dir / f"{session_id}.metrics.json",
+            path=session_dir / f"{session_id}.metrics.json",
             segments=all_segments,
             capture_metrics={},  # no tenemos métricas de capture en reproceso
             transcriber_metrics={},

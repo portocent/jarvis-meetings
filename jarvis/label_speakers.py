@@ -134,22 +134,30 @@ class SpeakerInfo:
 
 
 def load_session(
-    sessions_dir: Path, session_id: str
-) -> tuple[dict, Path, Path | None, Path | None]:
-    """Carga JSON + paths a mic/others.wav (cualquiera puede ser None)."""
-    json_path = sessions_dir / f"{session_id}.json"
-    if not json_path.exists():
-        raise FileNotFoundError(
-            f"No existe {json_path}. ¿Sessions_dir correcto y session_id válido?"
-        )
+    sessions_root: Path, session_id: str
+) -> tuple[dict, Path, Path, Path | None, Path | None]:
+    """Carga JSON + paths a mic/others.wav (cualquiera puede ser None).
+
+    `sessions_root` es el directorio padre (típicamente `cfg.paths.sessions_dir`).
+    El directorio real de la sesión se resuelve dinámicamente para soportar
+    layouts nested (default) + legacy plano.
+
+    Returns:
+        `(data, json_path, session_dir, mic_wav, others_wav)`.
+    """
+    from .storage import resolve_session_dir
+
+    session_dir = resolve_session_dir(sessions_root, session_id, must_exist=True)
+    json_path = session_dir / f"{session_id}.json"
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
 
-    mic_wav = sessions_dir / f"{session_id}.mic.wav"
-    others_wav = sessions_dir / f"{session_id}.others.wav"
+    mic_wav = session_dir / f"{session_id}.mic.wav"
+    others_wav = session_dir / f"{session_id}.others.wav"
     return (
         data,
         json_path,
+        session_dir,
         mic_wav if mic_wav.exists() else None,
         others_wav if others_wav.exists() else None,
     )
@@ -345,16 +353,20 @@ class Labeler:
     def __init__(
         self,
         console: Console,
-        sessions_dir: Path,
+        sessions_root: Path,
         session_id: str,
     ) -> None:
         self.console = console
         self.session_id = session_id
-        self.sessions_dir = sessions_dir
-        self.data, self.json_path, self.mic_wav, self.others_wav = load_session(
-            sessions_dir, session_id
-        )
-        self.toml_path = sessions_dir / f"{session_id}.speakers.toml"
+        self.sessions_root = sessions_root
+        (
+            self.data,
+            self.json_path,
+            self.session_dir,
+            self.mic_wav,
+            self.others_wav,
+        ) = load_session(sessions_root, session_id)
+        self.toml_path = self.session_dir / f"{session_id}.speakers.toml"
         self.mapping = read_speakers_toml(self.toml_path)
         self.speakers = aggregate_speakers(self.data, self.mapping)
 
@@ -373,7 +385,7 @@ class Labeler:
         if self.others_wav is None and any(sp.role == "others" for sp in self.speakers):
             self.console.print(
                 f"[yellow]⚠️  No encontré `{self.session_id}.others.wav` en "
-                f"{self.sessions_dir}; no vas a poder reproducir fragmentos. "
+                f"{self.session_dir}; no vas a poder reproducir fragmentos. "
                 f"Podés seguir asignando nombres a ciegas si conocés a los "
                 f"speakers por contexto.[/]\n"
             )
@@ -689,7 +701,7 @@ class Labeler:
             return
         self.console.print(f"\n[cyan]🔁 Regenerando outputs de {self.session_id}...[/]")
         try:
-            outputs = re_finalize_session(self.sessions_dir, self.session_id)
+            outputs = re_finalize_session(self.sessions_root, self.session_id)
         except FileNotFoundError as e:
             self.console.print(f"[red]❌ {e}[/]")
             return

@@ -107,6 +107,23 @@ class PathsConfig:
         for p in (self.log_dir, self.sessions_dir, self.temp_dir):
             p.mkdir(parents=True, exist_ok=True)
 
+    def session_dir(self, session_id: str) -> Path:
+        """Devuelve el directorio dedicado a una sesión: `sessions_dir/<id>/`.
+
+        Cambio 2026-05-19: cada sesión vive en su propia carpeta para
+        agrupar todos sus archivos (.json/.md/.txt/.srt/.metrics.json/.wav/
+        .speakers.toml/.bak) y facilitar share/cleanup/listado. Las sesiones
+        anteriores quedaron en layout plano y se resuelven dinámicamente
+        vía `jarvis.storage.resolve_session_dir`.
+        """
+        return self.sessions_dir / session_id
+
+    def ensure_session(self, session_id: str) -> Path:
+        """Crea (si no existe) y devuelve el directorio de la sesión."""
+        d = self.session_dir(session_id)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
 
 @dataclass
 class PyannoteConfig:

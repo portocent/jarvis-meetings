@@ -2,12 +2,33 @@
 
 El MD está diseñado para ser consumido por un LLM downstream (Claude) y separar
 metadata del cuerpo de la transcripción.
+
+Layout en disco (desde 2026-05-19): cada sesión vive en su propia carpeta
+dentro de `sessions_dir`:
+
+    sessions_dir/
+    └── session_20260519_093222/
+        ├── session_20260519_093222.json        ← source of truth
+        ├── session_20260519_093222.md          ← LLM-friendly
+        ├── session_20260519_093222.txt
+        ├── session_20260519_093222.srt
+        ├── session_20260519_093222.metrics.json
+        ├── session_20260519_093222.mic.wav
+        ├── session_20260519_093222.others.wav
+        ├── session_20260519_093222.speakers.toml
+        └── session_20260519_093222.json.bak.<ts>  ← solo si hubo reprocess
+
+Legacy: sesiones anteriores quedaron en layout plano (todos los archivos
+directo en `sessions_dir`). `resolve_session_dir()` detecta ambos casos
+para mantener compatibilidad. Para migrar legacy a nested, usar
+`./jarvis_dual --migrate-sessions`.
 """
 
 from __future__ import annotations
 
 import datetime
 import json
+import shutil
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -16,6 +37,100 @@ from typing import Any
 
 from .diarize import SPEAKERS_TOML_SUFFIX, SpeakerProfile
 from .transcribe import TranscribedSegment
+
+
+# ---------- Resolución de directorio de sesión (legacy + nested) ----------
+
+
+def resolve_session_dir(
+    sessions_root: Path,
+    session_id: str,
+    *,
+    must_exist: bool = True,
+) -> Path:
+    """Devuelve el directorio donde viven los archivos de una sesión.
+
+    Detecta layout:
+      - **Nested** (default desde 2026-05-19): `sessions_root/<id>/`.
+      - **Legacy** (plano, sesiones pre-2026-05-19): `sessions_root/` (los
+        archivos viven directo en el root).
+
+    Estrategia:
+      - Si `sessions_root/<id>/<id>.json` existe → nested.
+      - Si `sessions_root/<id>.json` existe Y el nested no → legacy plano.
+      - Si ninguno y `must_exist=False` → nested (defualt para nuevas).
+      - Si ninguno y `must_exist=True` → raise FileNotFoundError.
+
+    Esto permite a herramientas como `--re-finalize`, `--reprocess-whisperx`
+    y `--label-speakers` funcionar sobre sesiones de ambas eras sin que el
+    usuario tenga que migrar manualmente.
+    """
+    nested = sessions_root / session_id
+    nested_json = nested / f"{session_id}.json"
+    legacy_json = sessions_root / f"{session_id}.json"
+
+    if nested_json.exists():
+        return nested
+    if legacy_json.exists():
+        return sessions_root  # plano: los archivos viven en el root
+    if not must_exist:
+        return nested
+    raise FileNotFoundError(
+        f"No encontré la sesión {session_id}. Esperaba alguno de:\n"
+        f"  - {nested_json}  (layout nuevo)\n"
+        f"  - {legacy_json}  (layout legacy)\n"
+        f"¿Sessions_dir correcto y session_id válido?"
+    )
+
+
+def migrate_session_to_nested(
+    sessions_root: Path,
+    session_id: str,
+    *,
+    dry_run: bool = False,
+) -> tuple[Path, list[Path]]:
+    """Mueve los archivos de una sesión legacy plana a su carpeta nested.
+
+    Encuentra todos los archivos que matcheen `<session_id>.*` en
+    `sessions_root` y los mueve a `sessions_root/<session_id>/`.
+
+    Returns:
+        `(nested_dir, moved_files)`. `moved_files` lista los paths NUEVOS.
+        Si la sesión ya está nested, devuelve `(nested, [])`.
+
+    Raises:
+        FileNotFoundError: si no encuentra archivos para `session_id`.
+    """
+    nested = sessions_root / session_id
+    nested_json = nested / f"{session_id}.json"
+    if nested_json.exists():
+        return nested, []  # ya migrada
+
+    # Buscar todos los archivos `<session_id>.*` en sessions_root (no recursivo).
+    legacy_files = [
+        p for p in sessions_root.iterdir()
+        if p.is_file() and p.name.startswith(f"{session_id}.")
+    ]
+    if not legacy_files:
+        raise FileNotFoundError(
+            f"No encontré archivos de {session_id} en {sessions_root}."
+        )
+
+    moved: list[Path] = []
+    if not dry_run:
+        nested.mkdir(parents=True, exist_ok=True)
+    for src in legacy_files:
+        dst = nested / src.name
+        if dry_run:
+            moved.append(dst)
+            continue
+        if dst.exists():
+            # Conflicto: ya hay un archivo con ese nombre en nested. Renombrar
+            # el legacy con sufijo `.legacy` para preservarlo sin pisarlo.
+            dst = nested / f"{src.name}.legacy"
+        shutil.move(str(src), str(dst))
+        moved.append(dst)
+    return nested, moved
 
 
 # Bin edges para histogramas de calidad. Pensados como umbrales legibles
@@ -397,7 +512,7 @@ class SessionWriter:
                 )
 
 
-def re_finalize_session(sessions_dir: Path, session_id: str) -> dict[str, Path]:
+def re_finalize_session(sessions_root: Path, session_id: str) -> dict[str, Path]:
     """Regenera MD/TXT/SRT de una sesión aplicando `<id>.speakers.toml`.
 
     Pensado para el flujo: el usuario edita el mapping de speakers a mano,
@@ -405,14 +520,15 @@ def re_finalize_session(sessions_dir: Path, session_id: str) -> dict[str, Path]:
     con los nombres reales. El JSON conserva los IDs crudos como source of
     truth (NO se sobrescribe).
 
+    `sessions_root` es el directorio padre (típicamente `cfg.paths.sessions_dir`).
+    El directorio real de la sesión se resuelve dinámicamente para soportar
+    layouts nested + legacy.
+
     Raises:
         FileNotFoundError: si no encuentra el `.json` de la sesión.
     """
-    json_path = sessions_dir / f"{session_id}.json"
-    if not json_path.exists():
-        raise FileNotFoundError(
-            f"No existe {json_path}. ¿Sessions_dir correcto y session_id válido?"
-        )
+    session_dir = resolve_session_dir(sessions_root, session_id, must_exist=True)
+    json_path = session_dir / f"{session_id}.json"
 
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
@@ -433,7 +549,7 @@ def re_finalize_session(sessions_dir: Path, session_id: str) -> dict[str, Path]:
         for s in raw_segments
     ]
 
-    mapping = _load_speakers_mapping(sessions_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}")
+    mapping = _load_speakers_mapping(session_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}")
     if mapping:
         for seg in segments:
             if seg.speaker_id and seg.speaker_id in mapping:
@@ -455,7 +571,7 @@ def re_finalize_session(sessions_dir: Path, session_id: str) -> dict[str, Path]:
             )
         )
 
-    writer = SessionWriter(sessions_dir, session_id, log_dir=sessions_dir)
+    writer = SessionWriter(session_dir, session_id, log_dir=session_dir)
     writer.segments = segments
     writer.bookmarks = data.get("bookmarks", []) or []
     writer.metadata = data.get("metadata", {}) or {}

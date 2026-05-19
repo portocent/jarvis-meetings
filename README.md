@@ -330,19 +330,48 @@ Si `configerrors` reporta algo, revisá el snippet y reintentá.
 
 ## Salidas
 
-Cada sesión genera en `~/Jarvis_Logs/sessions/`:
+Cada sesión vive en su propia carpeta dentro de `~/Jarvis_Logs/sessions/`:
 
-- `session_*.mic.wav` — master del micrófono (respaldo)
-- `session_*.others.wav` — master del audio del sistema
-- `session_*.txt` — transcripción plana con timestamps
-- `session_*.srt` — subtítulos
-- `session_*.json` — segmentos + metadata + bookmarks (entrada para el LLM)
-- `session_*.md` — markdown estructurado con header, stats por hablante,
-  bookmarks, transcript y quality flags
-- `session_*.metrics.json` — métricas de calidad por sesión para tunear el
-  pipeline con datos reales (ver sección **Métricas de calidad**)
+```
+~/Jarvis_Logs/
+├── jarvis_log_YYYY-MM-DD.txt        ← log diario acumulado
+└── sessions/
+    └── session_YYYYMMDD_HHMMSS/     ← una carpeta por sesión
+        ├── session_*.mic.wav          ← master del micrófono (respaldo)
+        ├── session_*.others.wav       ← master del audio del sistema
+        ├── session_*.txt              ← transcripción plana con timestamps
+        ├── session_*.srt              ← subtítulos
+        ├── session_*.json             ← source of truth (segments + metadata + bookmarks)
+        ├── session_*.md               ← markdown estructurado para LLM
+        ├── session_*.metrics.json     ← métricas de calidad (ver sección abajo)
+        ├── session_*.speakers.toml    ← mapping SPEAKER_XX → nombre real (opcional)
+        └── session_*.json.bak.<ts>    ← backup defensivo si hubo --reprocess-whisperx
+```
 
-Más un log diario acumulado en `~/Jarvis_Logs/jarvis_log_YYYY-MM-DD.txt`.
+Ventajas: agrupás todos los archivos de una reunión (zipear/compartir/borrar
+es una sola operación), `ls sessions/` queda legible aunque tengas cientos
+de sesiones, y los `.bak` de reproceso no contaminan el listado raíz.
+
+### Sesiones legacy (layout plano) y migración
+
+Sesiones creadas antes del 2026-05-19 quedaron en layout plano (todos los
+archivos directo en `sessions/`). Las herramientas (`--re-finalize`,
+`--reprocess-whisperx`, `--label-speakers`) las siguen leyendo sin problema
+porque el resolver detecta ambos layouts.
+
+Para migrarlas físicamente a su carpeta nueva:
+
+```bash
+# Preview (no toca nada):
+./jarvis_dual --migrate-sessions --dry-run
+
+# Migración real:
+./jarvis_dual --migrate-sessions
+```
+
+Es idempotente: las que ya están en su carpeta se ignoran. Si hay un
+conflicto de nombre (archivo del mismo nombre ya existe en nested) se
+preserva el legacy con sufijo `.legacy`.
 
 ## Métricas de calidad (`session_*.metrics.json`)
 
@@ -402,16 +431,17 @@ es a ciegas**; con ellos podés decidir con números, no con sensación.
 
 ```bash
 # Ratio de silencio del mic en la última sesión
-jq '.vad.mic.silence_ratio' ~/Jarvis_Logs/sessions/$(ls -t ~/Jarvis_Logs/sessions/ | grep metrics.json | head -1)
+LAST=$(command ls -td ~/Jarvis_Logs/sessions/session_* | head -1)
+jq '.vad.mic.silence_ratio' "$LAST"/*.metrics.json
 
 # Top 5 patrones de alucinación que más se descartaron en el último mes
 jq -s 'map(.hallucinations.by_pattern) | add | to_entries | sort_by(-.value) | .[:5]' \
-   ~/Jarvis_Logs/sessions/*.metrics.json
+   ~/Jarvis_Logs/sessions/*/session_*.metrics.json
 
 # Tasa promedio de temperature fallback (señal de audio difícil)
 jq -s 'map({n: .whisper.temperature_fallback_count, t: .n_segments})
        | reduce .[] as $i ({n:0,t:0}; .n += $i.n | .t += $i.t)
-       | .n / .t' ~/Jarvis_Logs/sessions/*.metrics.json
+       | .n / .t' ~/Jarvis_Logs/sessions/*/session_*.metrics.json
 ```
 
 ## Diarización de hablantes (`pyannote-audio`)
@@ -508,10 +538,11 @@ backend = "pyannote"
 
 ### Asignar nombres reales (`<session>.speakers.toml`)
 
-Al terminar una sesión con `pyannote` o `whisperx`, Jarvis crea un template:
+Al terminar una sesión con `pyannote` o `whisperx`, Jarvis crea un template
+dentro de la carpeta de la sesión:
 
 ```
-~/Jarvis_Logs/sessions/session_2026-05-17_16-00-00.speakers.toml
+~/Jarvis_Logs/sessions/session_20260517_160000/session_20260517_160000.speakers.toml
 ```
 
 con los hablantes detectados:

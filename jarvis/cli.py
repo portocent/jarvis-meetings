@@ -196,6 +196,20 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--migrate-sessions", action="store_true",
+        help=(
+            "Modo standalone: migra sesiones del layout legacy plano "
+            "(sessions_dir/<id>.*) al layout nested actual "
+            "(sessions_dir/<id>/<id>.*). Idempotente; las sesiones ya "
+            "migradas se ignoran. Default desde 2026-05-19 las nuevas "
+            "sesiones se guardan nested."
+        ),
+    )
+    p.add_argument(
+        "--dry-run", action="store_true",
+        help="Combinado con --migrate-sessions: muestra qué se movería sin tocar el disco.",
+    )
+    p.add_argument(
         "--config",
         help=(
             "Ruta a un TOML de configuración. Default: ~/.config/jarvis/config.toml "
@@ -533,6 +547,58 @@ def main() -> None:
 
     cfg = Config()
 
+    # --migrate-sessions: mueve sesiones legacy planas a sus subcarpetas.
+    # Solo necesita el config para resolver sessions_dir.
+    if args.migrate_sessions:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        from .storage import migrate_session_to_nested
+
+        sessions_root = cfg.paths.sessions_dir
+        if not sessions_root.exists():
+            print(f"❌ No existe {sessions_root}; nada que migrar.")
+            sys.exit(1)
+
+        # Detectar sesiones legacy: archivos `<id>.json` (NO `.metrics.json`
+        # ni otros sub-tipos) directos en root, donde `<id>` matchea
+        # `session_YYYYMMDD_HHMMSS`.
+        import re
+        ID_RE = re.compile(r"^session_\d{8}_\d{6}$")
+        legacy_ids: list[str] = []
+        for p in sorted(sessions_root.glob("session_*.json")):
+            if not p.is_file():
+                continue
+            if ID_RE.match(p.stem):
+                legacy_ids.append(p.stem)
+
+        if not legacy_ids:
+            print(f"✓ Sin sesiones legacy en {sessions_root}.")
+            print("  Las nuevas sesiones ya se guardan en sub-carpetas.")
+            sys.exit(0)
+
+        label = "DRY-RUN: " if args.dry_run else ""
+        print(f"{label}Migrando {len(legacy_ids)} sesión(es) legacy → nested:")
+        total_moved = 0
+        for sid in legacy_ids:
+            try:
+                nested, moved = migrate_session_to_nested(
+                    sessions_root, sid, dry_run=args.dry_run,
+                )
+            except Exception as e:
+                print(f"   ⚠️  {sid}: {e}")
+                continue
+            verb = "movería" if args.dry_run else "movidos"
+            print(f"   • {sid}/  → {len(moved)} archivo(s) {verb}")
+            total_moved += len(moved)
+        suffix = " (dry-run; nada cambió)" if args.dry_run else ""
+        print(f"\n✅ Listo: {total_moved} archivo(s) migrados{suffix}.")
+        sys.exit(0)
+
     # --re-finalize corre antes de cargar audio/modelo: solo necesita el config
     # para resolver sessions_dir.
     if args.re_finalize:
@@ -702,8 +768,12 @@ def main() -> None:
     display = StatusDisplay(get_status=_status_line, interval_s=1.0)
     printer = display.println
 
+    # Cada sesión vive en su propia carpeta: sessions_dir/<id>/. La creamos
+    # antes de instanciar writer/capture para que ambos escriban dentro.
+    session_dir = cfg.paths.ensure_session(session_id)
+
     writer = SessionWriter(
-        cfg.paths.sessions_dir, session_id, cfg.paths.log_dir, printer=printer
+        session_dir, session_id, cfg.paths.log_dir, printer=printer
     )
     transcriber = Transcriber(cfg.whisper, writer.add_segment, printer=printer)
     state_stats["writer"] = writer
@@ -732,7 +802,7 @@ def main() -> None:
     capture = DualCapture(
         sources=sources,
         audio_cfg=cfg.audio,
-        session_dir=cfg.paths.sessions_dir,
+        session_dir=session_dir,
         session_id=session_id,
         temp_dir=cfg.paths.temp_dir,
         on_chunk=transcriber.submit,
@@ -933,7 +1003,7 @@ def main() -> None:
                         # Escribir speakers.toml template (no pisa si existe).
                         from .diarize import write_speakers_template
                         write_speakers_template(
-                            cfg.paths.sessions_dir, session_id, new_profiles,
+                            session_dir, session_id, new_profiles,
                         )
                         named = sum(1 for s in new_profiles if s.name)
                         if named:
@@ -984,7 +1054,7 @@ def main() -> None:
         # ya detenidos, por eso van acá y no en SessionWriter).
         try:
             metrics_path = write_metrics(
-                path=cfg.paths.sessions_dir / f"{session_id}.metrics.json",
+                path=session_dir / f"{session_id}.metrics.json",
                 segments=writer.segments,
                 capture_metrics=capture.metrics(),
                 transcriber_metrics=transcriber.metrics(),

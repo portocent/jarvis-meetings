@@ -219,6 +219,14 @@ Prioridad alta: bloquea que `summary.md` / `decisions.json` /
       Guarda al `.speakers.toml` en cada cambio (durable contra Ctrl+C) y
       ofrece auto re-finalize al salir. Reduce ~10× el tiempo de etiquetado
       vs editar a mano cuando el usuario no reconoce voces solo por texto
+- [x] **Layout por sesión: una carpeta por reunión** (2026-05-19). Cada
+      sesión vive en `sessions_dir/<id>/` agrupando todos sus archivos
+      (`.wav` / `.json` / `.md` / `.txt` / `.srt` / `.metrics.json` /
+      `.speakers.toml` / `.bak`). Mejora ergonomía (zipear/compartir/borrar
+      una reunión = una operación) y mantiene `ls sessions/` legible. Helper
+      `resolve_session_dir()` soporta el layout legacy plano para no romper
+      sesiones anteriores; comando `--migrate-sessions` (con `--dry-run`)
+      las mueve cuando el usuario quiere unificar
 - [x] Comando `jarvis --re-finalize <session_id>` que regenera
       MD/TXT/SRT aplicando el mapping editado; el JSON conserva los
       IDs crudos como source of truth

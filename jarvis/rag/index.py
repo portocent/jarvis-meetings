@@ -337,6 +337,61 @@ def _existing_chunk_ids(paths: IndexPaths) -> set[str]:
     return out
 
 
+def indexed_session_ids(cfg: Config) -> set[str] | None:
+    """Return the set of session IDs that have at least one chunk in the index.
+
+    Used by ``--list-sessions`` to mark indexed sessions without invoking
+    LEANN. We read ``passages.jsonl`` (the same file ``_existing_chunk_ids``
+    parses) and extract ``metadata.session_id`` from each row.
+
+    Returns:
+        - A set of session IDs when the index exists and is readable.
+        - An empty set if the index exists but contains no parseable rows.
+        - ``None`` when RAG is disabled or the index file is missing — the
+          caller is expected to render this as "unknown" (so the user
+          doesn't think their summarized sessions are missing from the
+          index when it's just that the index doesn't exist yet).
+    """
+    if not cfg.rag.enabled:
+        return None
+    paths = index_paths(cfg)
+    passages = paths.base_dir / f"{paths.name}.leann.passages.jsonl"
+    if not passages.exists():
+        return None
+    out: set[str] = set()
+    try:
+        with passages.open("r", encoding="utf-8") as f:
+            import json as _json
+
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = _json.loads(line)
+                except _json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                # Two paths to a session_id, in order of preference:
+                #   1. explicit `session_id` in chunk metadata (chunker.py
+                #      always writes it),
+                #   2. fallback: parse it out of the `id` field
+                #      ("summary:<id>", "decision:<id>:N", "turn:<id>:N").
+                sid = obj.get("session_id")
+                if not sid:
+                    raw_id = obj.get("id", "")
+                    if isinstance(raw_id, str) and ":" in raw_id:
+                        parts = raw_id.split(":", 2)
+                        if len(parts) >= 2:
+                            sid = parts[1]
+                if isinstance(sid, str) and sid:
+                    out.add(sid)
+    except OSError:
+        return None
+    return out
+
+
 def _discover_sessions(sessions_root: Path) -> list[tuple[str, Path]]:
     """Find every session under ``sessions_root``, both layouts.
 

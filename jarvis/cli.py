@@ -224,6 +224,72 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--list-sessions", action="store_true",
+        help=(
+            "Standalone mode: list every session under sessions_dir with "
+            "title, duration, speaker count, and a status grid showing "
+            "whether each one is labeled (L), summarized (S) and indexed "
+            "into the RAG (I). Pairs naturally with --set-title to find "
+            "untitled sessions, and with --label-speakers / --summarize / "
+            "--reindex for the rest of the workflow. Honors --since/--until "
+            "(YYYY-MM-DD) to scope by date, --limit N to cap the rows, "
+            "and the --unlabeled/--untitled/--unsummarized/--unindexed "
+            "filters to focus on pending work. Add --json to emit a "
+            "machine-readable array for scripting."
+        ),
+    )
+    p.add_argument(
+        "--all", action="store_true",
+        help=(
+            "Modifier for --list-sessions: show every session regardless "
+            "of --limit. Equivalent to `--limit 0`. Other commands ignore it."
+        ),
+    )
+    p.add_argument(
+        "--limit", type=int, default=30,
+        help=(
+            "Cap the number of rows in --list-sessions (most recent first). "
+            "Default: 30. Use 0 or --all for no cap."
+        ),
+    )
+    p.add_argument(
+        "--unlabeled", action="store_true",
+        help=(
+            "Filter for --list-sessions: only show sessions whose speakers "
+            "have not been assigned real names yet (`.speakers.toml` is "
+            "missing or empty). Useful to find what is still pending."
+        ),
+    )
+    p.add_argument(
+        "--untitled", action="store_true",
+        help=(
+            "Filter for --list-sessions: only show sessions whose "
+            "`metadata.meeting_title` is empty. Pairs with --set-title."
+        ),
+    )
+    p.add_argument(
+        "--unsummarized", action="store_true",
+        help=(
+            "Filter for --list-sessions: only show sessions without a "
+            "`<id>.summary.md` (post-session LLM summary not yet run)."
+        ),
+    )
+    p.add_argument(
+        "--unindexed", action="store_true",
+        help=(
+            "Filter for --list-sessions: only show sessions NOT present in "
+            "the RAG index. If the RAG index does not exist yet, every "
+            "session is reported as unindexed."
+        ),
+    )
+    p.add_argument(
+        "--json", action="store_true",
+        help=(
+            "Emit machine-readable JSON instead of the human table. "
+            "Currently applies to --list-sessions."
+        ),
+    )
+    p.add_argument(
         "--dry-run", action="store_true",
         help="Combined with --migrate-sessions: shows what would be moved without touching disk.",
     )
@@ -873,6 +939,92 @@ def main() -> None:
             total_moved += len(moved)
         suffix = " (dry-run; nothing changed)" if args.dry_run else ""
         print(f"\n✅ Done: {total_moved} file(s) migrated{suffix}.")
+        sys.exit(0)
+
+    # --list-sessions: enumerate every session with its derived status
+    # (titled / labeled / summarized / indexed). Companion to --set-title:
+    # use it to find what's still pending and rename / label / summarize
+    # selectively. Honors --since/--until, --limit/--all, the four
+    # un*-prefixed filters, and --json for scripting.
+    if args.list_sessions:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .storage import list_sessions
+
+        # RAG status is best-effort: we lazy-import so users without LEANN
+        # can still list sessions. None = unknown (rag disabled or no index
+        # yet), which is rendered as a dim "?" in the table.
+        indexed_ids: set[str] | None
+        try:
+            from .rag import indexed_session_ids
+
+            indexed_ids = indexed_session_ids(cfg)
+        except ImportError:
+            indexed_ids = None
+        except Exception as e:  # noqa: BLE001 — index reading must not crash listing
+            print(f"⚠️  Could not read RAG index ({e}); skipping I status.")
+            indexed_ids = None
+
+        entries = list_sessions(
+            cfg.paths.sessions_dir,
+            indexed_ids=indexed_ids,
+            since=(args.since or ""),
+            until=(args.until or ""),
+        )
+
+        # Filters: each --un* flag is additive (AND), matching the
+        # "show only what's still pending on dimension X" mental model.
+        if args.unlabeled:
+            entries = [e for e in entries if not e.labeled]
+        if args.untitled:
+            entries = [e for e in entries if not e.meeting_title]
+        if args.unsummarized:
+            entries = [e for e in entries if not e.summarized]
+        if args.unindexed:
+            # `indexed is None` (unknown) is treated as "not indexed" here
+            # so the filter does something useful when the index doesn't
+            # exist yet (otherwise it would print zero rows and confuse).
+            entries = [e for e in entries if not e.indexed]
+
+        total = len(entries)
+
+        limit = 0 if args.all else max(0, int(args.limit or 0))
+        if limit and total > limit:
+            entries = entries[:limit]
+
+        if args.json:
+            import json as _json
+
+            payload = [
+                {
+                    "session_id": e.session_id,
+                    "session_dir": str(e.session_dir),
+                    "started_at": e.started_at,
+                    "date": e.date,
+                    "duration_s": round(e.duration_s, 2),
+                    "meeting_title": e.meeting_title,
+                    "language": e.language,
+                    "diarize_backend": e.diarize_backend,
+                    "source_app": e.source_app,
+                    "n_segments": e.n_segments,
+                    "n_speakers": e.n_speakers,
+                    "labeled": e.labeled,
+                    "summarized": e.summarized,
+                    "indexed": e.indexed,
+                    "has_wavs": e.has_wavs,
+                }
+                for e in entries
+            ]
+            print(_json.dumps(payload, ensure_ascii=False, indent=2))
+            sys.exit(0)
+
+        _print_sessions_table(entries, total=total, limit=limit, indexed_known=indexed_ids is not None)
         sys.exit(0)
 
     # --re-finalize runs before loading audio/model: it only needs the
@@ -1919,6 +2071,96 @@ def main() -> None:
 def _make_master_chunk(path, speaker: str, timestamp: str):
     from .capture import CaptureChunk
     return CaptureChunk(path=path, speaker=speaker, offset_s=0.0, timestamp=timestamp)
+
+
+def _print_sessions_table(
+    entries: list,
+    *,
+    total: int,
+    limit: int,
+    indexed_known: bool,
+) -> None:
+    """Render `list_sessions()` rows as a compact ANSI-friendly table.
+
+    Column layout (no external deps, just `print`):
+      session_id  date+time  duration  speakers  L S I  title
+
+    `L`/`S`/`I` use ✓ / ✗ for known status and a dim `?` for "unknown"
+    (only possible for I when the RAG index does not exist yet).
+    """
+    from .storage import format_hms, SessionListEntry  # type: ignore[no-redef]  # noqa: F401
+
+    if not entries:
+        print("(no sessions match the current filters)")
+        return
+
+    # Pre-compute column widths from the rows we'll actually print so the
+    # table doesn't waste space on padding for sessions we filtered out.
+    id_w = max(len("ID"), max(len(e.session_id) for e in entries))
+    title_w = max(
+        len("Title"),
+        max(len(e.meeting_title) if e.meeting_title else len("(untitled)") for e in entries),
+    )
+    title_w = min(title_w, 50)  # cap to keep the table single-line
+
+    header = (
+        f"{'ID':<{id_w}}  {'Started':<16}  {'Dur':>8}  "
+        f"{'Spk':>3}  L S I  {'Title':<{title_w}}"
+    )
+    print(header)
+    print("-" * len(header))
+
+    def _check(b: bool | None) -> str:
+        if b is True:
+            return "✓"
+        if b is False:
+            return "✗"
+        return "?"  # unknown
+
+    for e in entries:
+        started = e.started_at[:16].replace("T", " ") if e.started_at else (e.date or "")
+        dur = format_hms(e.duration_s) if e.duration_s else "—"
+        title = e.meeting_title or "(untitled)"
+        if len(title) > title_w:
+            title = title[: title_w - 1] + "…"
+        line = (
+            f"{e.session_id:<{id_w}}  {started:<16}  {dur:>8}  "
+            f"{e.n_speakers:>3}  {_check(e.labeled)} {_check(e.summarized)} "
+            f"{_check(e.indexed)}  {title:<{title_w}}"
+        )
+        print(line)
+
+    # Summary line + legend.
+    shown = len(entries)
+    untitled = sum(1 for e in entries if not e.meeting_title)
+    unlabeled = sum(1 for e in entries if not e.labeled)
+    unsummarized = sum(1 for e in entries if not e.summarized)
+    unindexed = sum(1 for e in entries if not e.indexed)
+
+    print()
+    truncated = f" of {total} total (use --all to see all)" if limit and total > shown else ""
+    print(f"{shown} session(s){truncated}.")
+    pending_bits: list[str] = []
+    if untitled:
+        pending_bits.append(f"{untitled} untitled")
+    if unlabeled:
+        pending_bits.append(f"{unlabeled} unlabeled")
+    if unsummarized:
+        pending_bits.append(f"{unsummarized} unsummarized")
+    if unindexed:
+        pending_bits.append(f"{unindexed} unindexed")
+    if pending_bits:
+        print(f"Pending: {', '.join(pending_bits)}.")
+    print(
+        "Legend: L=labeled  S=summarized  I=indexed in RAG  "
+        + ("(? = no RAG index yet)" if not indexed_known else "")
+    )
+    print()
+    print("Tips:")
+    print("  • Rename an untitled session:  ./jarvis-cli --set-title <id> --title \"...\"")
+    print("  • Label speakers:              ./jarvis-cli --label-speakers <id>")
+    print("  • Summarize (after labeling):  ./jarvis-cli --summarize <id>")
+    print("  • Add unindexed to RAG:        ./jarvis-cli --reindex")
 
 
 def _maybe_notify(md_path) -> None:

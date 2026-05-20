@@ -27,6 +27,7 @@ from .index import (
     add_session,
     index_paths,
     index_stats,
+    indexed_session_ids,
     rebuild_index,
 )
 from .search import format_chunks_for_prompt, search
@@ -49,6 +50,7 @@ __all__ = [
     "format_transcripts_for_prompt",
     "index_paths",
     "index_stats",
+    "indexed_session_ids",
     "load_full_transcripts",
     "rebuild_index",
     "search",

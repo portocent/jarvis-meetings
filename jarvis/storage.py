@@ -28,9 +28,10 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 import shutil
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -584,6 +585,191 @@ def re_finalize_session(sessions_root: Path, session_id: str) -> dict[str, Path]
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     return outputs
+
+
+@dataclass
+class SessionListEntry:
+    """One row in the `--list-sessions` output.
+
+    Encapsulates everything a user typically wants to see at a glance to
+    decide which sessions still need labeling / summarizing / renaming /
+    reindexing. Designed to be cheap to build (it only opens
+    `<id>.json` once per session and stats a handful of sibling files).
+
+    Notes on the booleans:
+      - `labeled` is true when the user has assigned at least one real
+        name in `<id>.speakers.toml`. Sessions recorded without
+        diarization (no SPEAKER_XX) have nothing to label and report
+        False — they are not "broken", just don't need this step.
+      - `summarized` reflects the presence of `<id>.summary.md`; a stale
+        summary (transcript edited since) is still True. Use
+        `--re-summarize` to refresh.
+      - `indexed` is `True` / `False` when the caller supplied a set of
+        indexed session IDs (typically read from the LEANN passages
+        file); `None` when RAG status was not queried (rag disabled or
+        the index does not exist).
+    """
+
+    session_id: str
+    session_dir: Path
+    started_at: str           # ISO 8601 from metadata; "" if missing
+    date: str                 # YYYY-MM-DD derived from session_id prefix
+    duration_s: float
+    meeting_title: str
+    language: str
+    diarize_backend: str      # "noop" / "pyannote" / "whisperx" / ""
+    source_app: str
+    n_segments: int
+    n_speakers: int           # count of `speakers[]` (after diarization)
+    labeled: bool
+    summarized: bool
+    indexed: bool | None
+    has_wavs: bool
+
+
+_SESSION_ID_RE = re.compile(r"^session_\d{8}_\d{6}$")
+_SESSION_DATE_RE = re.compile(r"^session_(\d{4})(\d{2})(\d{2})_")
+
+
+def _date_from_session_id(session_id: str) -> str:
+    """Extract `YYYY-MM-DD` from `session_YYYYMMDD_HHMMSS`. Empty on mismatch."""
+    m = _SESSION_DATE_RE.match(session_id)
+    if not m:
+        return ""
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+
+
+def _session_is_labeled(speakers_toml_path: Path) -> bool:
+    """True if `<id>.speakers.toml` has at least one non-empty mapping."""
+    mapping = _load_speakers_mapping(speakers_toml_path)
+    return any(v for v in mapping.values())
+
+
+def list_sessions(
+    sessions_root: Path,
+    *,
+    indexed_ids: set[str] | None = None,
+    since: str = "",
+    until: str = "",
+) -> list[SessionListEntry]:
+    """Enumerate every session under `sessions_root` with derived status.
+
+    Walks both layouts:
+      - **Nested** (default): `sessions_root/<id>/<id>.json`.
+      - **Legacy flat** (pre-2026-05-19): `sessions_root/<id>.json`.
+
+    For each session, opens its JSON once to read metadata + counts, then
+    stats a few sibling files to derive the labeled / summarized / has_wavs
+    booleans. Skips any subdirectory that does not contain a matching
+    `<id>.json`. Never raises on per-session errors — corrupt sessions are
+    surfaced as best-effort rows (with the fields that could be read).
+
+    Args:
+        sessions_root: parent directory (typically `cfg.paths.sessions_dir`).
+        indexed_ids: set of session IDs known to be in the RAG index, or
+            None if RAG status should be reported as "unknown" (`indexed
+            == None`). Build it with `indexed_session_ids()` from
+            `jarvis.rag.index` (lazy import: this function does NOT
+            depend on RAG).
+        since: optional lower bound on `date` field (`YYYY-MM-DD`).
+            Inclusive. Empty string disables the filter.
+        until: optional upper bound on `date` field (`YYYY-MM-DD`).
+            Inclusive. Empty string disables the filter.
+
+    Returns:
+        List of `SessionListEntry`, sorted by `started_at` descending
+        (most recent first). If `started_at` is missing in metadata,
+        falls back to the date encoded in `session_id`.
+    """
+    if not sessions_root.exists():
+        return []
+
+    seen_ids: set[str] = set()
+    candidates: list[tuple[str, Path]] = []
+
+    for child in sessions_root.iterdir():
+        if not child.is_dir():
+            continue
+        json_path = child / f"{child.name}.json"
+        if json_path.exists() and _SESSION_ID_RE.match(child.name):
+            candidates.append((child.name, child))
+            seen_ids.add(child.name)
+
+    for json_path in sessions_root.glob("session_*.json"):
+        if not json_path.is_file():
+            continue
+        sess_id = json_path.stem
+        if not _SESSION_ID_RE.match(sess_id) or sess_id in seen_ids:
+            continue
+        candidates.append((sess_id, sessions_root))
+        seen_ids.add(sess_id)
+
+    entries: list[SessionListEntry] = []
+    for session_id, session_dir in candidates:
+        date = _date_from_session_id(session_id)
+        if since and date and date < since:
+            continue
+        if until and date and date > until:
+            continue
+        entries.append(
+            _build_session_entry(session_id, session_dir, indexed_ids)
+        )
+
+    entries.sort(
+        key=lambda e: (e.started_at or e.date or e.session_id),
+        reverse=True,
+    )
+    return entries
+
+
+def _build_session_entry(
+    session_id: str,
+    session_dir: Path,
+    indexed_ids: set[str] | None,
+) -> SessionListEntry:
+    """Cheap per-session info gather (one JSON read + a few stats)."""
+    json_path = session_dir / f"{session_id}.json"
+    data: dict[str, Any] = {}
+    try:
+        with open(json_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        # Best-effort: keep the row visible so the user notices the
+        # broken session, but with everything blank/zero.
+        data = {}
+
+    md = data.get("metadata", {}) if isinstance(data, dict) else {}
+    if not isinstance(md, dict):
+        md = {}
+    segments = data.get("segments", []) if isinstance(data, dict) else []
+    if not isinstance(segments, list):
+        segments = []
+    speakers = data.get("speakers", []) if isinstance(data, dict) else []
+    if not isinstance(speakers, list):
+        speakers = []
+
+    speakers_toml = session_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}"
+    summary_md = session_dir / f"{session_id}.summary.md"
+    mic_wav = session_dir / f"{session_id}.mic.wav"
+    others_wav = session_dir / f"{session_id}.others.wav"
+
+    return SessionListEntry(
+        session_id=session_id,
+        session_dir=session_dir,
+        started_at=str(md.get("started_at", "") or ""),
+        date=_date_from_session_id(session_id),
+        duration_s=float(md.get("duration_s", 0.0) or 0.0),
+        meeting_title=str(md.get("meeting_title", "") or "").strip(),
+        language=str(md.get("language", "") or ""),
+        diarize_backend=str(md.get("diarize_backend", "") or ""),
+        source_app=str(md.get("source_app", "") or ""),
+        n_segments=len(segments),
+        n_speakers=len(speakers),
+        labeled=_session_is_labeled(speakers_toml),
+        summarized=summary_md.exists(),
+        indexed=(session_id in indexed_ids) if indexed_ids is not None else None,
+        has_wavs=mic_wav.exists() or others_wav.exists(),
+    )
 
 
 def _load_speakers_mapping(path: Path) -> dict[str, str]:

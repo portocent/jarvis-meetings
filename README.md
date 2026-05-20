@@ -129,6 +129,8 @@ are missing**, but the full list is:
 | Label speakers while listening to audio (TUI) | `./jarvis-cli --label-speakers <id>` |
 | Regenerate MD/TXT/SRT after editing the `.speakers.toml` | `./jarvis-cli --re-finalize <id>` |
 | Rename a session after the fact (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
+| List sessions with status (titled / labeled / summarized / indexed) | `./jarvis-cli --list-sessions` |
+| Find untitled / unlabeled sessions to triage | `./jarvis-cli --list-sessions --untitled` |
 | Migrate old sessions to the per-folder layout | `./jarvis-cli --migrate-sessions` |
 | Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
 | Smoke test the configured LLM provider | `./jarvis-cli --llm-smoke` |
@@ -851,6 +853,69 @@ are three ways to set it:
    `finalize()`, so the title appears in the very first MD/JSON written —
    no follow-up `--re-finalize` needed, and the auto-summarize pipeline
    (if enabled) already sees the right title.
+
+### Triage your backlog (`--list-sessions`)
+
+Companion to `--set-title`: lists every session under `sessions_dir`
+with the four status flags that drive the post-recording workflow.
+
+```bash
+./jarvis-cli --list-sessions
+```
+
+Sample output:
+
+```
+ID                       Started               Dur  Spk  L S I  Title
+----------------------------------------------------------------------------
+session_20260520_100531  2026-05-20 10:05  00:47:23    4  ✗ ✗ ✗  (untitled)
+session_20260519_093222  2026-05-19 09:32  01:12:08    3  ✓ ✓ ✓  Sprint planning Q3
+session_20260518_141201  2026-05-18 14:12  00:32:15    2  ✗ ✗ ✓  1:1 with PM
+
+3 session(s).
+Pending: 1 untitled, 2 unlabeled, 1 unsummarized, 1 unindexed.
+Legend: L=labeled  S=summarized  I=indexed in RAG
+```
+
+Status columns:
+
+- **L** — at least one speaker in `<id>.speakers.toml` has a real name.
+  Sessions recorded with `--diarize noop` (no SPEAKER_XX) report `✗`
+  because there is nothing to label.
+- **S** — `<id>.summary.md` exists. A stale summary (transcript edited
+  since) still reports `✓`; use `--re-summarize` to refresh.
+- **I** — the session has at least one chunk in the RAG index. Shows
+  `?` when the RAG index does not exist yet (run `--reindex` to bootstrap).
+
+Filters (each one is additive — combine to scope further):
+
+| Goal | Flag |
+|---|---|
+| Only show untitled sessions | `--untitled` |
+| Only show sessions with unlabeled speakers | `--unlabeled` |
+| Only show sessions without a summary | `--unsummarized` |
+| Only show sessions not in the RAG index | `--unindexed` |
+| Date range | `--since YYYY-MM-DD` / `--until YYYY-MM-DD` |
+| Cap rows (default 30) | `--limit N` or `--all` |
+| Machine-readable output | `--json` |
+
+Examples:
+
+```bash
+# Find this week's untitled sessions to rename them.
+./jarvis-cli --list-sessions --untitled --since 2026-05-15
+
+# Show every session ever recorded, no cap.
+./jarvis-cli --list-sessions --all
+
+# Pipe into a shell loop to rename a batch (--json gives stable keys).
+./jarvis-cli --list-sessions --untitled --json --all \
+  | jq -r '.[].session_id' \
+  | while read id; do
+      read -p "Title for $id: " title
+      ./jarvis-cli --set-title "$id" --title "$title"
+    done
+```
 
 ### Full reprocess with WhisperX (`--reprocess-whisperx`)
 
@@ -1938,6 +2003,8 @@ These do **not** re-record — they work on the WAVs already in
 | Open the TUI to assign real names | `./jarvis-cli --label-speakers <id>` | same (no model load) |
 | Regenerate MD/TXT/SRT after editing `.speakers.toml` | `./jarvis-cli --re-finalize <id>` | same (no model load) |
 | Rename a session (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` | same (no model load) |
+| List sessions with status flags | `./jarvis-cli --list-sessions` | same (no model load) |
+| Triage what's still pending | `./jarvis-cli --list-sessions --untitled --unlabeled` | same (no model load) |
 | Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
 
 ### LLM summaries and Q&A

@@ -1825,6 +1825,100 @@ set JARVIS_MONITOR=audio=Stereo Mix (Realtek)
 .venv\Scripts\python.exe -m jarvis
 ```
 
+## Command summary (GPU & CPU)
+
+Condensed cheat sheet of the commands you'll reach for 95% of the time,
+shown side-by-side for a CUDA-capable box and a CPU-only / Mac setup.
+Everything here is documented in detail in the sections above; this is
+the panel to keep in a tmux split.
+
+Two shorthands repeated everywhere below:
+
+- **GPU column** (Linux + NVIDIA): no special flags needed; auto-detects
+  `cuda` + `float16` + `large-v3`.
+- **CPU column** (Mac, GPU-less PC, fallback): `--cpu` expands to
+  `--device cpu --compute-type int8 --cpu-threads <auto>`. Pair it with
+  `--model medium` on 4-8 core boxes; `large-v3` is viable on 12+ cores
+  or M3/M4.
+
+### Recording a meeting
+
+| Goal | GPU | CPU / Mac |
+|---|---|---|
+| Standard live recording (no diarization at close) | `./jarvis-cli` | `./jarvis-cli --cpu --model medium` |
+| Recording + word-level diarization at close (**recommended**) | `./jarvis-cli --diarize whisperx` | `./jarvis-cli --cpu --model medium --diarize whisperx` |
+| 1:1 you already know the count | `./jarvis-cli --diarize whisperx --num-speakers 1` | `./jarvis-cli --cpu --model medium --diarize whisperx --num-speakers 1` |
+| Team meeting with bounded headcount | `./jarvis-cli --diarize whisperx --max-speakers 6` | `./jarvis-cli --cpu --model medium --diarize whisperx --max-speakers 6` |
+| Only your mic (no system audio) | `./jarvis-cli --no-system --diarize whisperx` | `./jarvis-cli --cpu --model medium --no-system --diarize whisperx` |
+| Only system audio (no mic) | `./jarvis-cli --no-mic --diarize whisperx` | `./jarvis-cli --cpu --model medium --no-mic --diarize whisperx` |
+| Standalone pyannote backend (no re-transcribe) | `./jarvis-cli --diarize pyannote` | `./jarvis-cli --cpu --model medium --diarize pyannote` |
+| Whisper on CPU, pyannote on GPU (Mac + eGPU trick) | — | `./jarvis-cli --cpu --diarize pyannote --diarize-device cuda` |
+
+Notes:
+
+- Without `--diarize`, every "others" segment ends up with
+  `speaker_id = None` and the labeler will only see a single
+  `SPEAKER_UNKNOWN`. If you forgot the flag, use `--reprocess-whisperx`
+  below instead of re-recording.
+- WhisperX re-pass costs ~1.5-2× audio duration on CPU and is
+  near-instant on a modern NVIDIA GPU.
+
+### Post-processing an existing session
+
+These do **not** re-record — they work on the WAVs already in
+`~/Jarvis_Logs/sessions/<id>/`.
+
+| Goal | GPU | CPU |
+|---|---|---|
+| Re-diarize a session originally recorded with `noop` | `./jarvis-cli --reprocess-whisperx <id>` | `./jarvis-cli --reprocess-whisperx <id> --cpu --model medium` |
+| Re-diarize with a known speaker count | `./jarvis-cli --reprocess-whisperx <id> --num-speakers 2` | `./jarvis-cli --reprocess-whisperx <id> --cpu --model medium --num-speakers 2` |
+| Re-diarize with an upper bound | `./jarvis-cli --reprocess-whisperx <id> --max-speakers 8` | `./jarvis-cli --reprocess-whisperx <id> --cpu --model medium --max-speakers 8` |
+| Open the TUI to assign real names | `./jarvis-cli --label-speakers <id>` | same (no model load) |
+| Regenerate MD/TXT/SRT after editing `.speakers.toml` | `./jarvis-cli --re-finalize <id>` | same (no model load) |
+| Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
+
+### LLM summaries and Q&A
+
+Everything in this block runs in the LLM provider, so GPU/CPU on your
+machine doesn't matter. Make sure your API key is exported (see
+"AI layer" section above) and pick a preset:
+
+```bash
+./jarvis-cli --list-llm-presets                        # what's available
+./jarvis-cli --llm-preset gemini-flash --llm-smoke     # sanity check key + provider
+./jarvis-cli --summarize <id>                          # respects cache, skips if unchanged
+./jarvis-cli --re-summarize <id>                       # force re-run
+
+./jarvis-cli --ask "qué decidimos hoy?"                # cross-session Q&A (RAG)
+./jarvis-cli --ask "qué dijo Bob?" --speaker Bob       # filtered by person
+./jarvis-cli --ask "resumime todo lo de hoy" --wide    # full-transcript synthesis
+./jarvis-cli --search "rollout" --k 10                 # semantic search, no LLM call
+
+./jarvis-cli --reindex                                 # incremental: pick up new sessions
+./jarvis-cli --reindex --rebuild                       # nuclear: rebuild from scratch
+```
+
+### Sanity and maintenance
+
+```bash
+.venv/bin/python tools/doctor.py        # Python / CUDA / deps health check
+./jarvis-cli --list-sources             # mic + monitor indices for capture
+./jarvis-cli --init-config              # bootstrap ~/.config/jarvis/config.toml
+```
+
+### "I just want it to work" presets
+
+```bash
+# Linux box with NVIDIA (8+ GB VRAM): best quality, automatic everything.
+./jarvis-cli --diarize whisperx
+
+# Mac M-series or any GPU-less PC with 8+ cores: sane CPU defaults.
+./jarvis-cli --cpu --model medium --diarize whisperx
+
+# Old laptop (4 cores): stay alive, accept the quality drop.
+./jarvis-cli --cpu --model small --cpu-threads 3 --diarize whisperx
+```
+
 ## Roadmap
 
 See [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) for the full plan,

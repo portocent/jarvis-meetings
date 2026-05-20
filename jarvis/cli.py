@@ -739,6 +739,23 @@ def _interactive_pick_devices(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    # Some of jarvis' heavy imports (sounddevice/portaudio's audio backend
+    # init, torch/cudnn loading CUDA symbols, the global hotkey listener)
+    # tend to flip stdin's iflag/lflag and leave the TTY without ICRNL —
+    # symptom on exit: `Enter` shows up as `^M` and the prompt looks broken
+    # until the user runs `stty sane`/`reset`. We snapshot the TTY state
+    # here and restore it via atexit so the user's terminal is always
+    # returned to whatever they had before invoking the CLI. Works for
+    # normal exits, sys.exit(), and uncaught exceptions; the no-TTY case
+    # (pipes, CI, redirects) is a safe no-op inside the helpers.
+    import atexit
+
+    from .label_speakers import _ensure_cooked_tty, _restore_tty
+
+    _tty_state = _ensure_cooked_tty()
+    if _tty_state is not None:
+        atexit.register(_restore_tty, _tty_state)
+
     args = parse_args()
 
     if args.no_mic and args.no_system:

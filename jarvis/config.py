@@ -453,6 +453,26 @@ class RagConfig:
 
 
 @dataclass
+class UIConfig:
+    """User-interface knobs (interactive prompts, status bar).
+
+    Kept separate from the heavy `[whisper]`/`[audio]`/`[diarize]` blocks
+    so that purely UX-driven toggles don't pollute the inference config.
+    """
+
+    # If true, after a recording session finishes Jarvis prompts on stdin
+    # for a meeting title — only when `--title` was NOT already passed and
+    # only when stdin is a TTY (so cron / piped runs are unaffected). The
+    # value, if any, is stored as `metadata.meeting_title` BEFORE
+    # `writer.finalize()`, so the MD/JSON/RAG all pick it up from the
+    # start without needing a follow-up `--re-finalize`.
+    #
+    # Default OFF to preserve the current behavior. Recommended for users
+    # who don't want to type `--title "..."` at session start.
+    prompt_title_at_close: bool = False
+
+
+@dataclass
 class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
@@ -461,6 +481,7 @@ class Config:
     llm: LLMConfig = field(default_factory=LLMConfig)
     summarize: SummarizeConfig = field(default_factory=SummarizeConfig)
     rag: RagConfig = field(default_factory=RagConfig)
+    ui: UIConfig = field(default_factory=UIConfig)
     system: str = SYSTEM
     # Tracking of fields set EXPLICITLY by the user (config.toml or CLI),
     # using dotted paths: "whisper.model_size", "audio.min_silence_ms".

@@ -549,3 +549,28 @@ proper_nouns = [
 # with the resolved output language at request time.
 # Default: "" (built-in)
 # system_prompt = ""
+
+
+# ----------------------------------------------------------------------------
+# [ui] — interactive UX knobs (prompts, status bar)
+# ----------------------------------------------------------------------------
+[ui]
+
+# End-of-session title prompt. When true, after a recording session ends
+# Jarvis asks on stdin for a meeting title and stores it under
+# `metadata.meeting_title` BEFORE writing the MD/JSON. Useful when your
+# meetings start fast and you don't have time to pass `--title "..."` at
+# the start — you set it AT THE END, when you naturally know what the
+# meeting was about.
+#
+# Skipped silently when:
+#   - `--title "..."` was already passed on the recording command (CLI wins).
+#   - stdin is not a TTY (cron / piped runs / launched from keybindings
+#     without a terminal).
+#   - you hit Enter without typing anything (treated as "skip").
+#
+# To rename an already-recorded session, use:
+#   ./jarvis-cli --set-title <session_id> --title "Sprint Retro Q3"
+# That edits `metadata.meeting_title` and re-finalizes MD/TXT/SRT.
+# Default: false (preserves current behavior)
+# prompt_title_at_close = true

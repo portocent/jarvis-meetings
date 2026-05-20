@@ -128,6 +128,7 @@ are missing**, but the full list is:
 | Re-process an old session with WhisperX | `./jarvis-cli --reprocess-whisperx <id>` |
 | Label speakers while listening to audio (TUI) | `./jarvis-cli --label-speakers <id>` |
 | Regenerate MD/TXT/SRT after editing the `.speakers.toml` | `./jarvis-cli --re-finalize <id>` |
+| Rename a session after the fact (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
 | Migrate old sessions to the per-folder layout | `./jarvis-cli --migrate-sessions` |
 | Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
 | Smoke test the configured LLM provider | `./jarvis-cli --llm-smoke` |
@@ -789,6 +790,67 @@ many times as you want: every `--re-finalize` applies it.
 > **Automatic voice fingerprinting** (cross-session mapping without
 > re-labeling every session) is planned for a later phase. For now, with
 > each new face you edit the toml once (or use the TUI) and you're done.
+
+### Meeting titles (`--set-title`, optional end-of-session prompt)
+
+Sessions are stored under their technical ID (`session_YYYYMMDD_HHMMSS`),
+but Jarvis also tracks a human-readable `meeting_title` field that
+flows into the MD header (`# <title>`), the RAG chunk metadata
+(so `--ask` can cite "session X about Y"), and any future export. There
+are three ways to set it:
+
+1. **At session start** with `--title`:
+
+   ```bash
+   ./jarvis-cli --diarize whisperx --title "Sprint Retro Q3"
+   ```
+
+2. **After the recording finishes**, with `--set-title` (the most
+   convenient flow for meetings that start fast and you only know the
+   real topic afterwards):
+
+   ```bash
+   # Set or update
+   ./jarvis-cli --set-title session_20260520_100531 --title "Sprint Retro Q3"
+
+   # Clear (back to "Meeting" in the MD)
+   ./jarvis-cli --set-title session_20260520_100531 --title ""
+
+   # Interactive: prompts on stdin if --title is omitted (only on a TTY)
+   ./jarvis-cli --set-title session_20260520_100531
+   ```
+
+   This edits `metadata.meeting_title` in the JSON and re-runs
+   `--re-finalize` internally so MD/TXT/SRT get rewritten with the new
+   title. Hint: run `--reindex` afterwards if you want the RAG index to
+   reflect the new title in `--ask` citations.
+
+3. **An end-of-session prompt** that asks for the title right before
+   Jarvis writes the outputs. It's **opt-in**:
+
+   ```toml
+   # ~/.config/jarvis/config.toml
+   [ui]
+   prompt_title_at_close = true
+   ```
+
+   When enabled, after the session ends and diarization finishes you'll
+   see:
+
+   ```
+   📝 What was this meeting about? (Enter to skip)
+      Title: _
+   ```
+
+   The prompt is **skipped silently** when:
+   - you already passed `--title "..."` on the recording command (CLI wins);
+   - stdin is not a TTY (cron / hotkey launchers / piped runs);
+   - you hit Enter without typing anything (treated as "skip").
+
+   Whatever you type is stored as `metadata.meeting_title` **before**
+   `finalize()`, so the title appears in the very first MD/JSON written —
+   no follow-up `--re-finalize` needed, and the auto-summarize pipeline
+   (if enabled) already sees the right title.
 
 ### Full reprocess with WhisperX (`--reprocess-whisperx`)
 
@@ -1875,6 +1937,7 @@ These do **not** re-record — they work on the WAVs already in
 | Re-diarize with an upper bound | `./jarvis-cli --reprocess-whisperx <id> --max-speakers 8` | `./jarvis-cli --reprocess-whisperx <id> --cpu --model medium --max-speakers 8` |
 | Open the TUI to assign real names | `./jarvis-cli --label-speakers <id>` | same (no model load) |
 | Regenerate MD/TXT/SRT after editing `.speakers.toml` | `./jarvis-cli --re-finalize <id>` | same (no model load) |
+| Rename a session (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` | same (no model load) |
 | Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
 
 ### LLM summaries and Q&A

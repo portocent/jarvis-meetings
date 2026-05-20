@@ -29,6 +29,7 @@ from .config import (
     PyannoteConfig,
     RagConfig,
     SummarizeConfig,
+    UIConfig,
     WhisperConfig,
     WhisperXConfig,
 )
@@ -129,6 +130,10 @@ _SUMMARIZE_KEYS: dict[str, Any] = {
     "max_output_tokens": int,
     "language": str,
     "system_prompt": str,
+}
+
+_UI_KEYS: dict[str, Any] = {
+    "prompt_title_at_close": bool,
 }
 
 _RAG_KEYS: dict[str, Any] = {
@@ -356,7 +361,20 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
             overrides=ov,
         )
 
-    known_sections = {"whisper", "audio", "paths", "diarize", "llm", "summarize", "rag"}
+    ui_section = data.get("ui")
+    if ui_section is not None:
+        _apply_section(
+            cfg.ui,
+            ui_section,
+            _UI_KEYS,
+            "ui",
+            warnings,
+            overrides=ov,
+        )
+
+    known_sections = {
+        "whisper", "audio", "paths", "diarize", "llm", "summarize", "rag", "ui",
+    }
     for key in data.keys():
         if key not in known_sections:
             warnings.append(f"unknown section '[{key}]' ignored")
@@ -365,7 +383,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
 
 
 def _apply_section(
-    target: AudioConfig | WhisperConfig | PathsConfig | DiarizeConfig | PyannoteConfig | WhisperXConfig,
+    target: AudioConfig | WhisperConfig | PathsConfig | DiarizeConfig | PyannoteConfig | WhisperXConfig | UIConfig,
     section: Any,
     schema: dict[str, Any],
     label: str,
@@ -730,6 +748,29 @@ proper_nouns = [
 # Per-session ceiling. Prevents one 6-hour standup from
 # monopolizing the budget. 80_000 ≈ 20k tokens.
 # wide_max_chars_per_session = 80000
+
+
+[ui]
+# Interactive UX knobs that don't affect inference / quality.
+
+# If true, when a recording session finishes Jarvis prompts on stdin for
+# a meeting title. Useful if your meetings start fast and you don't want
+# to type `--title "..."` at the beginning: you set the title at the END,
+# when you naturally know what it was about. The value is written to
+# `metadata.meeting_title` BEFORE the MD/JSON are finalized, so the title
+# flows through the whole pipeline (transcript header, summarize, RAG
+# planner) without needing a follow-up --re-finalize.
+#
+# Skipped silently when:
+#   - `--title "..."` was already passed on the command line (CLI wins).
+#   - stdin is not a TTY (cron / piped runs / launched from keybindings
+#     without a terminal).
+#   - the user hits Enter without typing anything (treated as "skip").
+#
+# To rename an already-recorded session, use:
+#   ./jarvis-cli --set-title <session_id> --title "Sprint Retro Q3"
+# Default: false (current behavior).
+# prompt_title_at_close = true
 """
 
 

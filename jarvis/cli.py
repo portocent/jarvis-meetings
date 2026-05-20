@@ -175,6 +175,20 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--set-title", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: set / update `metadata.meeting_title` for an "
+            "existing SESSION_ID and regenerate MD/TXT/SRT so the title "
+            "appears in the H1 of the transcript and in the RAG planner. "
+            "The value comes from `--title \"...\"`; if `--title` is omitted, "
+            "Jarvis prompts on stdin (only when it's a TTY). Use "
+            "`--title \"\"` to clear an existing title. Useful for sessions "
+            "you recorded without a title at the start and want to label "
+            "later. Hint: run `--reindex` afterwards if you want the new "
+            "title to flow into the RAG index too."
+        ),
+    )
+    p.add_argument(
         "--reprocess-whisperx", metavar="SESSION_ID",
         help=(
             "Standalone mode: re-transcribe `<session>.mic.wav` + "
@@ -881,6 +895,93 @@ def main() -> None:
         print(f"📦 Session {args.re_finalize} regenerated:")
         for kind, path in outputs.items():
             print(f"   • {kind}: {path}")
+        sys.exit(0)
+
+    # --set-title <id> [--title "..."]: rename an existing session by editing
+    # `metadata.meeting_title` in the JSON and regenerating the derived
+    # outputs (MD/TXT/SRT) via re_finalize_session(). Designed for the
+    # workflow "I never label meetings at the start; I rename them at the
+    # end (or days later) when I know what they were about".
+    if args.set_title:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        import json as _json
+
+        from .storage import re_finalize_session, resolve_session_dir
+
+        session_id = args.set_title
+        try:
+            session_dir = resolve_session_dir(
+                cfg.paths.sessions_dir, session_id, must_exist=True
+            )
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+
+        # Source of the new title: --title wins; otherwise prompt on stdin.
+        # `--title ""` is treated as "clear the title" (intentional).
+        if args.title is not None:
+            new_title = args.title.strip()
+        else:
+            if not sys.stdin.isatty():
+                print(
+                    "❌ --set-title needs a title. Pass `--title \"...\"` "
+                    "(or `--title \"\"` to clear), or run from a terminal so "
+                    "Jarvis can prompt you."
+                )
+                sys.exit(2)
+            print(f"📝 Setting title for {session_id}")
+            print("   (Enter to clear an existing title, Ctrl+C to cancel)")
+            try:
+                new_title = input("   Title: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\n(cancelled)")
+                sys.exit(0)
+
+        json_path = session_dir / f"{session_id}.json"
+        try:
+            with open(json_path, encoding="utf-8") as f:
+                data = _json.load(f)
+        except (OSError, _json.JSONDecodeError) as e:
+            print(f"❌ Could not read {json_path}: {e}")
+            sys.exit(1)
+
+        md = data.setdefault("metadata", {})
+        if not isinstance(md, dict):
+            md = {}
+            data["metadata"] = md
+        old_title = str(md.get("meeting_title", ""))
+        md["meeting_title"] = new_title
+
+        try:
+            with open(json_path, "w", encoding="utf-8") as f:
+                _json.dump(data, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            print(f"❌ Could not write {json_path}: {e}")
+            sys.exit(1)
+
+        try:
+            outputs = re_finalize_session(cfg.paths.sessions_dir, session_id)
+        except FileNotFoundError as e:
+            print(f"❌ Re-finalize: {e}")
+            sys.exit(1)
+
+        action = "cleared" if not new_title else f'set to "{new_title}"'
+        print(f"✓ {session_id}: title {action}.")
+        if old_title and old_title != new_title:
+            print(f'  (was: "{old_title}")')
+        print("  Regenerated:")
+        for kind, path in outputs.items():
+            print(f"   • {kind}: {path}")
+        print(
+            "  Hint: run `./jarvis-cli --reindex` to propagate the new "
+            "title into the RAG index."
+        )
         sys.exit(0)
 
     # --summarize / --re-summarize: standalone post-session pipeline (§5.18).
@@ -1693,6 +1794,31 @@ def main() -> None:
                         )
         except Exception as e:
             printer(f"⚠️  Diarization failed (continuing without it): {e}")
+
+        # Optional end-of-session title prompt (opt-in via `[ui]
+        # prompt_title_at_close = true` in the TOML). The recording / display
+        # threads are already stopped by this point, so stdin is free and the
+        # status bar won't fight with `input()`. We only ask when:
+        #   - the user enabled the feature in config,
+        #   - they didn't already pass `--title "..."` (CLI wins),
+        #   - stdin is a real TTY (skip on cron / piped / hotkey-launched runs),
+        # and we wrap input() in try/except so KeyboardInterrupt or EOF at the
+        # prompt doesn't abort the session — outputs would still be written.
+        if (
+            cfg.ui.prompt_title_at_close
+            and not (writer.metadata.get("meeting_title") or "").strip()
+            and sys.stdin.isatty()
+        ):
+            printer("")
+            printer("📝 What was this meeting about? (Enter to skip)")
+            try:
+                title_input = input("   Title: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                title_input = ""
+                printer("")  # newline after a possible ^C
+            if title_input:
+                writer.set_metadata(meeting_title=title_input)
+                printer(f'   → saved as "{title_input}"')
 
         outputs = writer.finalize()
 

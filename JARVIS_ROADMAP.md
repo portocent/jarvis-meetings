@@ -703,32 +703,96 @@ call. The map-reduce variant for very long transcripts stays in §7.2.
       file + rename, so a crash mid-write never leaves a half-flushed
       file behind
 
-### 5.19 RAG indexing with LEANN
+### 5.19 RAG indexing with LEANN — **✅ COMPLETED 2026-05-19**
 
-Semantic search over the full history (raw + summaries + decisions +
-action_items).
+Cross-session semantic search over the full history (raw + summaries +
+decisions + action_items). Lives in `jarvis/rag/` and is invoked from
+the CLI via `--ask`, `--search` and `--reindex`.
 
-- [ ] `uv tool install leann-core --with leann` (global install)
-- [ ] Validate multilingual embedding: `intfloat/multilingual-e5-large`
-      (proposed default) vs `BAAI/bge-m3` (alternative with better recall
-      on short queries)
-- [ ] Initial build:
-      ```
-      leann build meetings \
-        --docs ~/Jarvis_Logs/sessions \
-        --embedding-model intfloat/multilingual-e5-large \
-        --embedding-mode sentence-transformers \
-        --backend hnsw
-      ```
-- [ ] **Single-index with metadata** structure (not multiple indexes):
-      `{type: raw|summary|decision|action_item, session_id, ts, speaker,
-      source_app, lang}` — leverages LEANN's native metadata filtering
-- [ ] systemd daemon `leann-watch-meetings.service` running `leann watch meetings`
-      (detects incremental changes via Merkle tree, re-indexes only what is new)
-- [ ] Retrieval strategy: prioritize `type=summary` with a boost, drop
-      to `type=raw` only if the match is < threshold
-- [ ] CLI validation: `leann search meetings "what did we decide about rollout"`
-- [ ] Document typical re-index latency (seconds per new session)
+**Design history (decisions taken with the user on 2026-05-19):**
+
+- **No daemon by default.** The user's hard requirement was "nothing
+  running in the background after the command exits". Implementation:
+  HNSW with `is_recompute=False` (stored embeddings) + `use_daemon=False`
+  on the searcher. Trade-off: ~200 MB more disk per 1000 sessions, but
+  every `--ask` / `--search` opens, runs, closes cleanly.
+- **Append-only incremental.** HNSW with `is_compact=False` supports
+  `LeannBuilder.update_index()`. A new session adds ~10 chunks in
+  ~2-5 s instead of rebuilding from scratch. Wired as an inline hook at
+  the end of `summarize_session()` (best-effort: failures warn but
+  never break the summarize itself).
+- **MCP server deferred to §5.21.** LEANN ships `leann_mcp` built-in
+  so we could expose the index to Cursor / Claude Desktop today. The
+  user chose to wait until Goose lands to avoid having a background
+  MCP process when nothing is querying. The Python API in
+  `jarvis/rag/search.py` is reusable from a future MCP wrapper with
+  zero changes.
+
+**Implemented:**
+
+- [x] `leann>=0.3,<0.4` added to `requirements/base.in` (pulled
+      `leann-core`, `leann-backend-hnsw`, `sentence-transformers`,
+      `llama-index-*` as transitive deps; the `.venv` grew ~1 GB)
+- [x] `RagConfig` in `jarvis/config.py` with sensible defaults
+      (`intfloat/multilingual-e5-large`, top_k=8,
+      `context_format="metadata"`) and `[rag]` section parser in
+      `jarvis/configfile.py`
+- [x] `jarvis/rag/chunker.py`: structure-aware chunker that walks the
+      session directory and produces typed chunks per source:
+      - `summary:{id}` — the narrative summary, 1 chunk
+      - `decision:{id}:{idx}` — 1 chunk per decision, rendered as prose
+      - `action:{id}:{idx}` — 1 chunk per action item, with `assignee`
+        in metadata for future filtering
+      - `turn:{id}:{idx}` — transcript turns grouped by speaker, capped
+        at `max_chunk_chars` with a small overlap to preserve seam context
+- [x] `jarvis/rag/index.py`: `add_session()` (bootstrap on first call,
+      append-only otherwise), `rebuild_index()` for `--reindex --rebuild`,
+      `index_stats()` for introspection, and `index_paths()` for path
+      resolution. Pre-filters duplicate IDs against
+      `<name>.leann.passages.jsonl` so re-summarizing a session does NOT
+      raise — it logs as "skipped"
+- [x] `jarvis/rag/search.py`: wraps `LeannSearcher` and exposes
+      typed `RetrievedChunk` results + `format_chunks_for_prompt()`
+      with provenance headers (so the LLM can cite back as
+      `[#2 | session_20260519_xxx | 2026-05-19]`)
+- [x] `jarvis/pipelines/ask.py`: full RAG pipeline that composes
+      retrieval + `make_client()` + `complete()`. Uses our existing
+      provider-agnostic `LLMClient` (NOT `LeannChat`) so audit log,
+      presets, and error handling are unified across all Jarvis
+      callers. Honors `--llm-preset` per call
+- [x] CLI handlers in `jarvis/cli.py`:
+      - `--ask "<question>"` — one-shot RAG Q&A, prints answer +
+        deduplicated source session IDs + per-call metrics
+      - `--search "<query>"` — retrieval only, no LLM, useful to
+        validate before paying for an answer
+      - `--k N` — override `top_k` per call
+      - `--reindex` — incremental scan: every session under
+        `paths.sessions_dir`, skipping chunks already present
+      - `--reindex --rebuild` — wipe the index and re-embed from scratch
+        (required after changing the embedding model since dims change)
+- [x] Hook in `pipelines/summarize.py` at the tail of
+      `summarize_session()`: adds the session to the index inline
+      (~2-5 s). Wrapped in defensive try/except so any RAG failure
+      degrades to a warning rather than blocking the summary
+- [x] Friendly empty-state handling: `--ask` against an empty index
+      returns a helpful message ("run `--reindex --rebuild`") rather
+      than crashing or hallucinating
+- [x] Smoke test (synthetic 2-session corpus, e5-base for speed) on
+      2026-05-19: bootstrap → search (single language) → incremental
+      append → cross-language search (Spanish query retrieves Spanish
+      turn at 0.87 score, English chunk at 0.77) → process cleanup
+      verified with `ps aux`
+
+**Consciously deferred:**
+
+- [ ] **`leann_mcp` server wrapper** — postponed to §5.21 (Goose)
+- [ ] Hybrid search (`gemma` parameter for BM25 + vector blend) — LEANN
+      supports it natively; we use pure vector by default. Re-evaluate
+      after dogfooding when the index has 50+ sessions
+- [ ] `intfloat/multilingual-e5-large` vs `BAAI/bge-m3` head-to-head
+      benchmark — both are exposed via config, switch is one line
+- [ ] Reranker (`bge-reranker-v2-m3`) — see §5.22, after dogfooding
+      shows retrieval ceiling is hit
 
 ### 5.20 MCP servers (agent extensions)
 
@@ -1179,10 +1243,11 @@ step depends on the previous one):
    Claude and returns `summary.md` + `decisions.json` +
    `action_items.json` with `owner`/`assignee` populated from the
    start. **This is where you start getting real value.**
-5. **LEANN + indexing (§5.19)** — single-index with metadata
-   (including `speaker`) + watch daemon. Since `transcript.md` already
-   has correct speakers, the index is built clean without re-indexing
-   later.
+5. **LEANN + indexing (§5.19)** — ✅ done 2026-05-19. Single-index with
+   metadata (including `speaker`), inline hook at the end of
+   `--summarize`, no daemon at rest. CLI: `--ask`, `--search`,
+   `--reindex [--rebuild]`. MCP server intentionally deferred to §5.21
+   so we don't run any background process before Goose lands.
 6. **MCP `jarvis-control` (§5.20)** — ~150 LOC in Python, the only
    MCP you write. The rest are third-party.
 7. **Goose + ACP (§5.21)** — online agent with the `meetings` profile.

@@ -27,6 +27,7 @@ from .config import (
     OpenAICompatibleConfig,
     PathsConfig,
     PyannoteConfig,
+    RagConfig,
     SummarizeConfig,
     WhisperConfig,
     WhisperXConfig,
@@ -128,6 +129,26 @@ _SUMMARIZE_KEYS: dict[str, Any] = {
     "max_output_tokens": int,
     "language": str,
     "system_prompt": str,
+}
+
+_RAG_KEYS: dict[str, Any] = {
+    "enabled": bool,
+    "index_name": str,
+    "embedding_model": str,
+    "graph_degree": int,
+    "complexity": int,
+    "max_chunk_chars": int,
+    "chunk_overlap_chars": int,
+    "top_k": int,
+    "context_format": str,
+    "ask_system_prompt": str,
+    "auto_plan": bool,
+    "planner_system_prompt": str,
+    "plan_fallback_unfiltered": bool,
+    "wide_fallback": bool,
+    "wide_max_sessions": int,
+    "wide_max_chars": int,
+    "wide_max_chars_per_session": int,
 }
 
 # Required fields for `[llm.presets.<name>]`; `description` and
@@ -324,7 +345,18 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
             overrides=ov,
         )
 
-    known_sections = {"whisper", "audio", "paths", "diarize", "llm", "summarize"}
+    rag_section = data.get("rag")
+    if rag_section is not None:
+        _apply_section(
+            cfg.rag,
+            rag_section,
+            _RAG_KEYS,
+            "rag",
+            warnings,
+            overrides=ov,
+        )
+
+    known_sections = {"whisper", "audio", "paths", "diarize", "llm", "summarize", "rag"}
     for key in data.keys():
         if key not in known_sections:
             warnings.append(f"unknown section '[{key}]' ignored")
@@ -607,6 +639,97 @@ proper_nouns = [
 # Max times the pipeline retries when the model returns a malformed
 # JSON payload (next attempt includes the error message for correction).
 # max_retries = 2
+
+
+[rag]
+# Cross-session semantic search (§5.19). Uses LEANN — a graph-based
+# vector index that stays small on disk and runs entirely locally
+# (embeddings via sentence-transformers, no API calls). Enables:
+#   ./jarvis-cli --ask "what did we decide about the rollout"
+#   ./jarvis-cli --search "rollout" --k 10
+#   ./jarvis-cli --reindex          # rebuild from scratch
+#
+# At the end of every `--summarize` call, the new session is added to
+# the index incrementally (~2-5 s overhead). No daemon stays running.
+#
+# Default index location: <paths.log_dir>/rag/<index_name>.leann*
+# (typically ~/Jarvis_Logs/rag/meetings.leann*)
+
+# Master kill switch. Set false to keep summarize untouched and have
+# --ask / --search / --reindex print a clear "RAG disabled" error.
+# enabled = true
+
+# Logical name of the index. Multiple indexes (one per topic) are
+# supported via separate config files + --config, but the MVP uses one.
+# index_name = "meetings"
+
+# Embedding model. Local sentence-transformers download on first run.
+# Alternatives, smaller → larger / faster → better recall:
+#   "intfloat/multilingual-e5-base"    → 768 dims, ~1 GB, English+Spanish OK
+#   "intfloat/multilingual-e5-large"   → 1024 dims, ~2 GB, recommended (default)
+#   "BAAI/bge-m3"                      → 1024 dims, multilingual + sparse
+# embedding_model = "intfloat/multilingual-e5-large"
+
+# Default top-K for --ask and --search. Higher = more context to the
+# LLM but more tokens (and cost). The summarize pipeline doesn't use
+# this — only retrieval-time consumers do.
+# top_k = 8
+
+# How to format retrieved chunks in the --ask prompt:
+#   "metadata" → include session_id + date + speakers (LLM can cite)
+#   "plain"    → just the text (cheaper, no citations)
+# context_format = "metadata"
+
+# LLM query planner: before retrieval, do one cheap LLM call to
+# rewrite the question and propose filters (type / since / until /
+# session_id) inferred from natural language. Makes `--ask "qué
+# decidimos hoy?"` work without forcing the user to remember
+# `--type decision --since $(date +%%F)`.
+#
+# Explicit CLI filters always win over the planner. Pass --no-plan
+# on a single call to skip the planner (deterministic, ~150 ms
+# faster, no extra LLM call). Use --show-plan to see what was
+# decided and why.
+# auto_plan = true
+
+# Override the planner's system prompt. Empty = built-in default
+# from jarvis/pipelines/query_planner.py. Customize when you want
+# domain-specific heuristics (e.g. Atlassian project codenames).
+# planner_system_prompt = ""
+
+# When the planner's filters narrow retrieval to 0 chunks, retry
+# once WITHOUT filters so you get *some* answer instead of an
+# empty "no matches". Set false to surface the empty result
+# directly (useful when debugging the planner).
+# plan_fallback_unfiltered = true
+
+# "Wide" mode — feeds the LLM the FULL transcript(s) of the most
+# relevant session(s) instead of chunk-grade snippets. Two paths:
+#   - Auto-fallback: when both filtered AND unfiltered chunked
+#     retrieval returned 0 chunks, load full transcripts so the LLM
+#     can read everything and reason from there. Useful when the
+#     embedding model missed the relevant turn or when the query
+#     uses unusual phrasing.
+#   - Forced via `--wide` on the CLI: skip chunked retrieval
+#     entirely. Best for generic questions ("resumime todo lo de
+#     hoy", "qué se habló esta semana") where snippet-grade context
+#     is too narrow.
+# Cost: ~5-20k tokens per loaded session transcript. Capped below.
+# wide_fallback = true
+
+# Max number of session transcripts to load in one wide call.
+# 5 covers a working week. Recent sessions are preferred.
+# wide_max_sessions = 5
+
+# Hard ceiling on total characters across all loaded transcripts.
+# ~4 chars per token, so 200_000 ≈ 50k tokens. Adjust to match
+# your model's context window (Gemini 1.5+ / Claude / GPT-4o all
+# accept this comfortably).
+# wide_max_chars = 200000
+
+# Per-session ceiling. Prevents one 6-hour standup from
+# monopolizing the budget. 80_000 ≈ 20k tokens.
+# wide_max_chars_per_session = 80000
 """
 
 

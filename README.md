@@ -60,7 +60,13 @@ assistant/
 │   │   ├── mock.py           #   MockLLMClient (deterministic, for iteration)
 │   │   └── audit.py          #   append-only JSONL log of every call
 │   ├── pipelines/            # post-session pipelines (§5.18+)
-│   │   └── summarize.py      #   summary.md + decisions.json + action_items.json
+│   │   ├── summarize.py      #   summary.md + decisions.json + action_items.json
+│   │   └── ask.py            #   §5.19: RAG retrieval → LLM → answer + sources
+│   ├── rag/                  # cross-session RAG (§5.19): LEANN wrapper
+│   │   └── transcripts.py    #   wide-mode loader: full transcripts + filters
+│   │   ├── chunker.py        #   structure-aware chunks per session
+│   │   ├── index.py          #   bootstrap / append / rebuild
+│   │   └── search.py         #   typed results + prompt-ready formatter
 │   └── cli.py                # argparse + orchestration
 ├── tools/
 │   ├── doctor.py             # environment diagnostics (Python/CUDA/deps)
@@ -131,6 +137,15 @@ are missing**, but the full list is:
 | Force re-summarize even if unchanged | `./jarvis-cli --re-summarize <id>` |
 | Opt IN to auto-summarize for ONE run | `./jarvis-cli --auto-summarize ...` |
 | Opt OUT of auto-summarize for ONE run | `./jarvis-cli --no-summarize ...` |
+| Cross-meeting Q&A (RAG, §5.19) | `./jarvis-cli --ask "qué decidimos hoy?"` |
+| Per-person query (planner auto-detects too) | `./jarvis-cli --ask "qué dijo Bob ayer?"` |
+| Force a person filter explicitly | `./jarvis-cli --ask "talking points" --speaker Bob` |
+| Full-transcript synthesis (generic questions) | `./jarvis-cli --ask "resumime todo lo de hoy" --wide` |
+| Inspect the planner | `./jarvis-cli --ask "..." --show-plan` |
+| Bypass the planner (deterministic) | `./jarvis-cli --ask "..." --no-plan --type decision` |
+| Semantic search only (no LLM call) | `./jarvis-cli --search "rollout" --speaker Alice --k 10` |
+| Incremental reindex (skip what's already in) | `./jarvis-cli --reindex` |
+| Full rebuild from every session (slow) | `./jarvis-cli --reindex --rebuild` |
 
 ## Compatibility
 
@@ -1446,6 +1461,284 @@ if result:
         print(f"  • DECISION: {d['text']} ({d['owner']})")
     for a in result.action_items:
         print(f"  • ACTION:   {a['task']} → {a['assignee']} (due {a['due']})")
+```
+
+## Cross-session Q&A — RAG with LEANN (`§5.19`)
+
+Once you have a handful of summarized sessions, you can ask
+**questions across all of them** instead of grepping through markdown
+files. Jarvis ships with a [LEANN](https://github.com/yichuan-w/LEANN)-backed
+semantic index that lives at `~/Jarvis_Logs/rag/<index_name>.leann*`.
+
+### The 30-second mental model
+
+```
+                 ┌── summary.md ───────────┐
+                 │     1 chunk             │
+session #1  ─────┼── decisions.json ───────┤
+                 │     1 chunk per item    │
+                 │── action_items.json ────┤
+                 │     1 chunk per item    │
+                 └── transcript.md ────────┘
+                       N speaker-grouped chunks
+                                │
+                                ▼  (embedded with multilingual-e5-large)
+                       ┌────────────────────┐
+                       │  HNSW index        │
+                       │  ~/Jarvis_Logs/rag │
+                       └────────────────────┘
+                                ▲
+session #2 / #3 / …  ───────────┤  appended incrementally at the
+                                │  end of every `--summarize` call
+```
+
+At query time:
+
+```
+your question ─┐
+               ▼
+       LEANN top-K chunks ──► LLM (any preset) ──► answer + citations
+```
+
+### Day-to-day commands
+
+```bash
+# Cross-meeting Q&A (the flag you'll use 99% of the time):
+./jarvis-cli --ask "what did we decide about the rollout?"
+
+# Choose a model on the fly (uses the LLM preset system, §5.17):
+./jarvis-cli --ask "summarize what Bob said about CI this month" \
+             --llm-preset gemini-flash
+
+# Retrieval only, no LLM (cheap, useful to validate before paying):
+./jarvis-cli --search "rollout decision" --k 10
+
+# Force a clean rebuild of the index from every session on disk:
+./jarvis-cli --reindex --rebuild
+
+# Cheap incremental scan (skips chunks already indexed):
+./jarvis-cli --reindex
+```
+
+### Natural language → automatic filters (the LLM query planner)
+
+The whole point of `--ask` is that you should be able to talk to it
+the way you'd talk to a colleague. So before hitting LEANN, Jarvis
+makes one cheap LLM call that reads your question and decides which
+filters to apply.
+
+```bash
+# These two are equivalent — the planner infers
+# `type=decision` and `since=today` from the verb + temporal hint:
+./jarvis-cli --ask "qué decidimos hoy?"
+./jarvis-cli --ask "qué decidimos" --type decision --since $(date +%F)
+
+# Per-person, per-date queries:
+./jarvis-cli --ask "qué dijo Benny ayer?"            # planner sets person + since
+./jarvis-cli --ask "resumen de lo que dijo Alice el lunes"
+./jarvis-cli --ask "what did Bob commit to this week"
+
+# Other shapes:
+./jarvis-cli --ask "list this week's action items"
+./jarvis-cli --ask "what was the rollout decision yesterday?"
+./jarvis-cli --ask "summarize the meeting with Bob"
+```
+
+The planner extracts:
+
+- **type**: "decisions" / "action items" / "summary" / "recap" → maps
+  to the matching `type` filter.
+- **dates**: "today" / "yesterday" / "this week" / "el lunes" / etc.
+  → resolves to ISO `since` / `until` against the current date.
+- **person**: "qué dijo Bob" / "what Alice decided" → resolved to the
+  canonical name (matched against the people known to the index from
+  past sessions). Internally this becomes a virtual `_person` filter
+  that matches `speaker` (transcripts), `assignee` (action items),
+  `owner` (decisions), or as a substring in the chunk body — so it
+  works for every chunk type.
+- **session**: when you name a meeting by time, topic, or attendee
+  and one indexed session matches, it gets pinned.
+- **rewritten query**: temporal/type/person words are stripped from
+  the query that goes to the embedding model, so semantics stay
+  clean.
+
+If the planner over-narrows (e.g. it thought you meant "yesterday"
+but there are no sessions yesterday), retrieval falls back to an
+unfiltered search so you still get *some* answer.
+
+Inspect or disable it any time:
+
+```bash
+# Show the planner's reasoning + applied filters above the answer:
+./jarvis-cli --ask "qué decidimos hoy?" --show-plan
+
+# Skip the planner entirely (deterministic, ~150 ms faster):
+./jarvis-cli --ask "qué decidimos" --no-plan --type decision
+```
+
+Explicit CLI filters (`--type`, `--since`, `--until`, `--session`)
+ALWAYS win over what the planner suggested — they're a deterministic
+escape hatch. Tune the defaults in `[rag] auto_plan` /
+`[rag] plan_fallback_unfiltered`.
+
+### Wide mode — full transcripts when chunks aren't enough
+
+Chunked retrieval is great when the question has a clear semantic
+anchor ("the rollout decision", "what Bob committed to"). It struggles
+on **generic / synthetic questions** ("resumime todo lo de hoy", "qué
+pasó esta semana") because cosine similarity surfaces shallow snippets.
+For those cases, Jarvis can feed the LLM the FULL transcript(s) of the
+session(s) you're asking about:
+
+```bash
+# Force wide mode for one call:
+./jarvis-cli --ask "resumime todo lo de hoy con detalle" --wide
+./jarvis-cli --ask "qué se habló esta semana" --wide --since 2026-05-13
+./jarvis-cli --ask "lo que dijo Bob" --wide --speaker Bob
+```
+
+The same loader **also fires automatically** when normal chunked
+retrieval — even after dropping all filters — returned zero chunks.
+Rather than reply *"no encontré nada"*, Jarvis loads the most
+plausible session(s) so the LLM can read them and give a real answer.
+The CLI prints a `📜 Wide mode auto-fallback ...` banner when this
+happens so you know why your token bill grew. Disable with
+`[rag] wide_fallback = false`.
+
+How wide mode selects sessions:
+
+| If you passed... | Sessions loaded |
+|---|---|
+| `--session <id>` | Just that one session (always exactly one). |
+| `--since X --until Y` | Sessions whose ISO date is in `[X, Y]`. |
+| `--speaker NAME` | Sessions whose transcript contains NAME (substring, case-insensitive). |
+| Nothing | The N most-recent sessions on disk. |
+
+These are ANDed when combined. Defaults: max 5 sessions, max 200k
+characters total (~50k tokens), max 80k characters per session
+(~20k tokens). Tune via `[rag] wide_max_sessions`, `wide_max_chars`,
+`wide_max_chars_per_session`.
+
+When a transcript gets truncated to honor the budget, the prompt
+includes a `[NOTE: transcript truncated ...]` marker so the LLM can
+honestly say "I don't have the last 20 minutes" instead of
+hallucinating.
+
+### Automatic indexing
+
+You don't need to run `--reindex` after every session — the
+`--summarize` pipeline calls `rag.add_session()` inline at the end
+(typically adds 5-15 chunks in 2-5 s). If the indexing step fails for
+any reason (missing dep, corrupt index), Jarvis prints a warning and
+keeps the summary; you can recover with `--reindex --rebuild`.
+
+To turn this off entirely (e.g. for one-off recordings you won't query
+later), set:
+
+```toml
+[rag]
+enabled = false
+```
+
+### Where things live
+
+| File | Content |
+|------|---------|
+| `<log_dir>/rag/<index_name>.leann` | The graph index (binary) |
+| `<log_dir>/rag/<index_name>.leann.meta.json` | Config snapshot (model, backend, dims) |
+| `<log_dir>/rag/<index_name>.leann.passages.jsonl` | Source text + metadata for every chunk |
+| `<log_dir>/rag/<index_name>.leann.passages.idx` | Fast offset map (pickle) |
+
+Default `<log_dir>` is `~/Jarvis_Logs` (override via
+`[paths] log_dir = "..."` or `cfg.paths.log_dir`).
+
+### Design choices and trade-offs
+
+Three deliberate decisions are worth knowing about, because they
+explain odd-looking knobs:
+
+1. **No background process.** The searcher runs with `use_daemon=False`
+   and the index stores embeddings directly (`is_recompute=False`).
+   Result: zero residual ZMQ daemons after each query. Trade-off:
+   the index uses ~200 MB more disk per 1000 sessions and the very
+   first call after a fresh start pays a ~3-5 s cold start to load the
+   embedding model. We accepted both because the project's hard
+   requirement is "nothing running in the background".
+2. **HNSW non-compact backend.** This is what enables append-only
+   `update_index()` calls so a single new session does NOT trigger a
+   full re-embed. The CSR-compact mode would save another ~30% disk
+   but forbids in-place updates.
+3. **Single multilingual index.** One index for everything, with a
+   `type` metadata field (`summary` / `decision` / `action_item` /
+   `transcript`). The embedding model is
+   `intfloat/multilingual-e5-large` (1024 dims, ~2 GB on first
+   download); it handles Spanish + English + 100 other languages in
+   the same vector space, so a Spanish query can retrieve relevant
+   chunks from an English meeting.
+
+### Citing sources
+
+When `--ask` runs, every retrieved chunk gets a one-line header that
+the LLM is instructed to cite inline:
+
+```
+[#2 | type=decision | session_20260519_093222 | 2026-05-19 | speaker=Alice]
+```
+
+So an answer ends up looking like:
+
+> The team chose a three-phase rollout
+> [#2 | session_20260519_093222 | 2026-05-19], with Bob owning the
+> feature flags by Friday [#3 | session_20260519_093222 | 2026-05-19].
+
+Set `[rag] context_format = "plain"` to suppress the headers (saves
+~30 tokens per chunk, in exchange for ungrounded answers).
+
+### MCP / Cursor / Goose integration
+
+LEANN ships with a [`leann_mcp`](https://github.com/yichuan-w/LEANN/tree/main/packages/leann-mcp)
+server that exposes the same index to any MCP-compatible client
+(Cursor, Claude Desktop, Cline). Jarvis does **not** wire this up by
+default — it would mean a background process the user explicitly
+asked to avoid. If you want it, you can opt in manually:
+
+```jsonc
+// ~/.cursor/mcp.json
+{
+  "mcpServers": {
+    "jarvis-meetings": {
+      "command": "leann",
+      "args": ["mcp", "serve", "meetings"]
+    }
+  }
+}
+```
+
+The roadmap (§5.21) plans to integrate this through Goose so the agent
+runs on demand instead of permanently.
+
+### Programmatic use
+
+```python
+from jarvis.config import Config
+from jarvis.configfile import apply_config_data, load_config_file
+from jarvis.pipelines.ask import ask
+from jarvis.rag import search
+
+cfg = Config()
+config_data, _ = load_config_file()
+apply_config_data(cfg, config_data)
+
+# Retrieval only:
+chunks = search(cfg, "what did we decide about the rollout", top_k=5)
+for ch in chunks:
+    print(f"{ch.score:.3f}  {ch.metadata.get('session_id')}: {ch.text[:80]}…")
+
+# Full RAG → LLM → answer:
+result = ask(cfg, "summarize what Bob said about CI this month")
+print(result.answer)
+print("Sources:", result.sources)
+print("Metrics:", result.metrics)
 ```
 
 ## Configuration

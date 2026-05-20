@@ -274,6 +274,130 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--ask", metavar="QUESTION",
+        help=(
+            "RAG mode (§5.19): answer QUESTION using semantic search across "
+            "ALL of your past meetings. Pipeline: LEANN retrieves top-K "
+            "chunks → configured LLM composes an answer with inline source "
+            "citations → prints to stdout. Honors --llm-preset to switch "
+            "model on a per-call basis. Exits 1 on RAG/LLM failures."
+        ),
+    )
+    p.add_argument(
+        "--search", metavar="QUERY",
+        help=(
+            "RAG debug mode (§5.19): run a semantic search across indexed "
+            "sessions and print the top-K matches verbatim, WITHOUT calling "
+            "any LLM. Useful to validate retrieval before paying for an "
+            "answer, or to script downstream tooling."
+        ),
+    )
+    p.add_argument(
+        "--k", type=int, default=None,
+        help=(
+            "Override the number of chunks retrieved by --ask / --search. "
+            "Defaults to `[rag] top_k` from config (typically 12)."
+        ),
+    )
+    p.add_argument(
+        "--since", metavar="YYYY-MM-DD", default=None,
+        help=(
+            "Restrict --ask / --search to chunks from sessions on or after "
+            "this ISO date. Useful for `--ask 'what did we decide today?' "
+            "--since $(date +%%Y-%%m-%%d)`. Combine with --until for a range."
+        ),
+    )
+    p.add_argument(
+        "--until", metavar="YYYY-MM-DD", default=None,
+        help=(
+            "Restrict --ask / --search to chunks from sessions on or before "
+            "this ISO date."
+        ),
+    )
+    p.add_argument(
+        "--session", metavar="SESSION_ID", default=None,
+        dest="ask_session",
+        help=(
+            "Restrict --ask / --search to a single session. The most "
+            "aggressive filter — use to drill into one meeting."
+        ),
+    )
+    p.add_argument(
+        "--type", choices=["summary", "decision", "action_item", "transcript"],
+        default=None, dest="chunk_type",
+        help=(
+            "Restrict --ask / --search to one chunk type. Massively boosts "
+            "precision for queries like `--ask 'list action items' "
+            "--type action_item` (skips noisy transcript turns)."
+        ),
+    )
+    p.add_argument(
+        "--speaker", "--person", metavar="NAME", default=None, dest="person",
+        help=(
+            "Restrict --ask / --search to chunks where NAME appears as a "
+            "speaker (in transcripts), assignee (in action items), or "
+            "owner (in decisions). Matched case-insensitively, with a "
+            "substring fallback against the chunk body. Use the canonical "
+            "name (e.g. `--speaker 'Alice Smith'`); when --ask runs with "
+            "the LLM planner enabled it can normalize short names "
+            "automatically. Combine with --since for time-bounded queries "
+            "like `--ask 'what did Bob commit to' --speaker Bob --since "
+            "$(date -d '7 days ago' +%%F)`."
+        ),
+    )
+    p.add_argument(
+        "--wide", action="store_true", dest="wide",
+        help=(
+            "Wide mode (§5.19): skip chunked retrieval entirely and "
+            "feed the LLM the FULL transcript(s) of the session(s) "
+            "matching the active filters (most recent first). Use for "
+            "generic questions like `--ask 'resumime todo lo de hoy' "
+            "--wide --since $(date +%%F)` where the planner can't pick "
+            "good chunks. Cost: more input tokens (~5k-20k per session "
+            "transcript). Honors `[rag] wide_max_sessions` / "
+            "`wide_max_chars` to cap the budget. Independently of this, "
+            "Jarvis auto-falls-back to wide when chunked retrieval "
+            "returns nothing — see `[rag] wide_fallback`."
+        ),
+    )
+    p.add_argument(
+        "--no-plan", action="store_true", dest="no_plan",
+        help=(
+            "Disable the LLM query planner (§5.19) for this --ask call. "
+            "By default the planner reads your question and auto-applies "
+            "filters like `type=decision` or `since=today`, so you can ask "
+            "`--ask 'qué decidimos hoy?'` without --type or --since. "
+            "Pass --no-plan to force the literal question + only the "
+            "filters you specified on the CLI (deterministic, ~150 ms "
+            "faster, no extra LLM call)."
+        ),
+    )
+    p.add_argument(
+        "--show-plan", action="store_true", dest="show_plan",
+        help=(
+            "Print the planner's resolved plan (rewritten query, applied "
+            "filters, reasoning) above the answer. Useful for debugging "
+            "'why did the planner ignore my question's date?' situations."
+        ),
+    )
+    p.add_argument(
+        "--reindex", action="store_true",
+        help=(
+            "Rebuild the RAG index (§5.19) from every session under "
+            "`paths.sessions_dir`. By default does an incremental rebuild: "
+            "skips chunks already present. Combine with `--rebuild` to nuke "
+            "the index and re-embed from scratch (slow, useful after "
+            "changing the embedding model)."
+        ),
+    )
+    p.add_argument(
+        "--rebuild", action="store_true",
+        help=(
+            "When used with `--reindex`, deletes the existing index files "
+            "before rebuilding. No effect without `--reindex`."
+        ),
+    )
+    p.add_argument(
         "--config",
         help=(
             "Path to a config TOML file. Default: ~/.config/jarvis/config.toml "
@@ -795,6 +919,243 @@ def main() -> None:
         except LLMError as e:
             print(f"❌ LLM error: {e}")
             sys.exit(3)
+        sys.exit(0)
+
+    # --reindex / --reindex --rebuild: cross-session RAG index (§5.19).
+    # Standalone: scans every session under cfg.paths.sessions_dir and
+    # builds or refreshes ~/Jarvis_Logs/rag/<name>.leann. With --rebuild
+    # it wipes the index files first (needed after changing the embedding
+    # model, since stored vectors are dimension-specific).
+    if args.reindex:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        from .rag import RagDisabledError, RagIndexError, index_stats, rebuild_index
+
+        if not args.rebuild:
+            # Incremental "scan everything but reuse what's already indexed":
+            # bootstrap the index if missing, otherwise loop add_session()
+            # over every session — duplicates are skipped silently.
+            from .rag import add_session
+            from .storage import resolve_session_dir
+
+            sessions_root = cfg.paths.sessions_dir
+            if not sessions_root.exists():
+                print(f"❌ No sessions directory at {sessions_root}")
+                sys.exit(1)
+            try:
+                from .rag.index import _discover_sessions
+
+                discovered = _discover_sessions(sessions_root)
+            except Exception as e:
+                print(f"❌ Could not enumerate sessions: {e}")
+                sys.exit(3)
+            if not discovered:
+                print(f"⚠️  No sessions found under {sessions_root}")
+                sys.exit(0)
+            total_added = 0
+            total_skipped = 0
+            bootstrapped = False
+            for sess_id, sess_dir in discovered:
+                try:
+                    stats = add_session(cfg, sess_dir, sess_id)
+                except RagDisabledError as e:
+                    print(f"❌ {e}")
+                    sys.exit(2)
+                except RagIndexError as e:
+                    print(f"❌ RAG: {e}")
+                    sys.exit(3)
+                total_added += stats.get("added", 0)
+                total_skipped += stats.get("skipped", 0)
+                bootstrapped = bootstrapped or stats.get("bootstrapped", False)
+            stats_info = index_stats(cfg)
+            print(
+                f"✓ Incremental reindex: {len(discovered)} session(s) scanned, "
+                f"{total_added} chunk(s) added, {total_skipped} skipped "
+                f"(already present)."
+            )
+            print(
+                f"   • index: {stats_info.get('index_path')} "
+                f"({stats_info.get('size_mb', '?')} MB)"
+            )
+            sys.exit(0)
+
+        # --reindex --rebuild: wipe + full re-embed.
+        sessions_root = cfg.paths.sessions_dir
+        if not sessions_root.exists():
+            print(f"❌ No sessions directory at {sessions_root}")
+            sys.exit(1)
+        print(
+            f"🔨 Rebuilding RAG index from scratch (this will re-embed every session)..."
+        )
+        try:
+            result = rebuild_index(cfg, sessions_root)
+        except RagDisabledError as e:
+            print(f"❌ {e}")
+            sys.exit(2)
+        except RagIndexError as e:
+            print(f"❌ RAG: {e}")
+            sys.exit(3)
+        print(
+            f"✓ Rebuild complete: {result['sessions']} session(s) indexed, "
+            f"{result['chunks']} chunk(s) embedded."
+        )
+        print(f"   • index: {result['index_path']}")
+        if result["deleted"]:
+            print(f"   • removed {len(result['deleted'])} stale file(s).")
+        sys.exit(0)
+
+    # --search: semantic retrieval debug, no LLM in the loop.
+    if args.search is not None:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        from .pipelines.ask import _build_metadata_filters
+        from .rag import RagDisabledError, RagIndexError, search
+        from .rag._quiet import init_quiet_loggers
+
+        init_quiet_loggers()
+        filters = _build_metadata_filters(
+            since=args.since,
+            until=args.until,
+            session_id=args.ask_session,
+            chunk_type=args.chunk_type,
+            person=args.person,
+            extra=None,
+        )
+        try:
+            results = search(cfg, args.search, top_k=args.k, metadata_filters=filters)
+        except RagDisabledError as e:
+            print(f"❌ {e}")
+            sys.exit(2)
+        except RagIndexError as e:
+            print(f"❌ RAG: {e}")
+            sys.exit(3)
+        if not results:
+            print(
+                f"(no results for {args.search!r}. "
+                f"Run `./jarvis-cli --reindex` first if the index is empty.)"
+            )
+            sys.exit(0)
+        print(f"🔎 Top {len(results)} match(es) for: {args.search!r}\n")
+        for i, r in enumerate(results, start=1):
+            md = r.metadata
+            header_bits = [f"#{i}", f"score={r.score:.3f}"]
+            if md.get("type"):
+                header_bits.append(f"type={md['type']}")
+            if md.get("session_id"):
+                header_bits.append(md["session_id"])
+            if md.get("date"):
+                header_bits.append(md["date"])
+            if md.get("speaker"):
+                header_bits.append(f"speaker={md['speaker']}")
+            print("  [" + " | ".join(header_bits) + "]")
+            # Indent body 4 spaces so the eye separates results.
+            for line in r.text.splitlines():
+                print(f"    {line}")
+            print()
+        sys.exit(0)
+
+    # --ask: full RAG pipeline (retrieval + LLM) — the day-to-day flag.
+    if args.ask is not None:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        if args.llm_preset:
+            try:
+                _apply_llm_preset(cfg, args.llm_preset)
+            except KeyError as e:
+                print(f"❌ {e.args[0] if e.args else e}")
+                sys.exit(2)
+        from .pipelines.ask import AskError, ask
+        from .rag._quiet import init_quiet_loggers
+
+        init_quiet_loggers()
+        # --no-plan wins over config; otherwise None lets ask() use cfg.rag.auto_plan.
+        plan_override: bool | None = False if args.no_plan else None
+        try:
+            result = ask(
+                cfg,
+                args.ask,
+                top_k=args.k,
+                since=args.since,
+                until=args.until,
+                session_id=args.ask_session,
+                chunk_type=args.chunk_type,
+                person=args.person,
+                auto_plan=plan_override,
+                wide=args.wide or None,
+            )
+        except AskError as e:
+            print(f"❌ {e}")
+            sys.exit(3)
+        # When --show-plan is on, print the planner's decision BEFORE
+        # the answer so the user can see what filters were applied and
+        # why. Helpful while the planner heuristics are still maturing.
+        if args.show_plan and result.metrics.used_planner:
+            print("🧭 Planner:")
+            if result.metrics.planner_reasoning:
+                print(f"   reasoning: {result.metrics.planner_reasoning}")
+            # The applied filters live in the retrieved chunks' metadata,
+            # but it's easier to surface them through the metric we
+            # already track: just say whether a fallback kicked in.
+            if result.metrics.fallback_triggered:
+                print(
+                    "   note: filtered search returned 0 chunks, "
+                    "retried unfiltered"
+                )
+            print()
+        # Wide-mode banner. We always show this when wide kicked in so
+        # the user understands why they're seeing more tokens billed —
+        # especially in the auto-fallback case, where they didn't ask
+        # for wide explicitly.
+        if result.metrics.wide_mode:
+            verb = (
+                "forced via --wide"
+                if result.metrics.wide_mode == "forced"
+                else "auto-fallback (no chunks matched)"
+            )
+            trunc = " (truncated)" if result.metrics.wide_truncated else ""
+            print(
+                f"📜 Wide mode {verb}: loaded "
+                f"{result.metrics.wide_sessions_loaded}/"
+                f"{result.metrics.wide_sessions_considered} session(s), "
+                f"{result.metrics.wide_total_chars:,} chars{trunc}."
+            )
+            print()
+        print(result.answer)
+        if result.sources:
+            print()
+            print(f"📚 Sources ({len(result.sources)}):")
+            for sid in result.sources:
+                print(f"   • {sid}")
+        m = result.metrics
+        print()
+        plan_bit = (
+            f"  planner={m.planner_ms:.0f} ms"
+            if m.used_planner
+            else ""
+        )
+        fallback_bit = "  (fallback)" if m.fallback_triggered else ""
+        print(
+            f"⏱️ {plan_bit}  retrieval={m.retrieval_ms:.0f} ms  "
+            f"llm={m.llm_ms:.0f} ms  total={m.total_ms:.0f} ms  "
+            f"chunks={m.retrieved_chunks}{fallback_bit}  "
+            f"tokens=({m.llm_input_tokens} in / {m.llm_output_tokens} out)"
+            + (f"  cost=${m.llm_cost_usd:.4f}" if m.llm_cost_usd else "")
+        )
         sys.exit(0)
 
     # --label-speakers: interactive TUI for assigning names to SPEAKER_XX
@@ -1364,6 +1725,11 @@ def main() -> None:
             printer(f"        ./jarvis-cli --re-finalize {session_id}")
             printer(f"   3) Run AI summary (decisions + action items):")
             printer(f"        ./jarvis-cli --summarize {session_id}")
+            printer(f"   4) Ask cross-meeting questions (after step 3):")
+            printer(f"        ./jarvis-cli --ask 'qué decidimos hoy?'")
+            printer(f"        # The LLM planner auto-filters by date/type;")
+            printer(f"        # add --show-plan to see what it decided, or")
+            printer(f"        # --no-plan to disable and pass --type/--since manually.")
             printer(f"   (To auto-run the summary at session close, set "
                     f"`[summarize] auto = true` in ~/.config/jarvis/config.toml)")
         if will_auto_summarize:

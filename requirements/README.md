@@ -27,6 +27,10 @@ That reads the `.lock` files and creates the venv deterministically. If the
 venv already exists, it runs `uv pip sync` (idempotent: installs what's
 missing, removes what's extra).
 
+**macOS:** `base.lock` pins Linux CUDA wheels (`nvidia-cublas-cu12`, …) that
+have no macOS builds. `setup.sh` therefore installs from `base.in` on Darwin
+(platform-specific resolution) instead of syncing `base.lock`.
+
 ## Updating dependencies (maintenance)
 
 When you want to bump a dep or add a new one:

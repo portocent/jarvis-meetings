@@ -128,11 +128,20 @@ else
     ok "Venv already exists: $VENV_MAIN"
 fi
 
-uv pip sync --python "$VENV_MAIN/bin/python" "${REQ_DIR}/base.lock"
-ok "Synced against base.lock"
+# base.lock is resolved for Linux (+ CUDA wheels). macOS has no nvidia-*-cu12
+# wheels, so `uv pip sync base.lock` fails there. Install from base.in instead
+# (same version bands; resolution is platform-specific).
+if [[ "$OS" == "macos" ]]; then
+    warn "macOS: installing from base.in (base.lock pins Linux CUDA wheels)."
+    uv pip install --python "$VENV_MAIN/bin/python" -r "${REQ_DIR}/base.in"
+    ok "Installed from base.in"
+else
+    uv pip sync --python "$VENV_MAIN/bin/python" "${REQ_DIR}/base.lock"
+    ok "Synced against base.lock"
+fi
 
-# NOTE: torch >=2.7,<2.9 already ships nvidia-cublas-cu12 and nvidia-cudnn-cu12
-# bundled as transitive deps. faster-whisper / ctranslate2 find them
+# NOTE (Linux + NVIDIA): torch >=2.7,<2.9 ships nvidia-cublas-cu12 and
+# nvidia-cudnn-cu12 as transitive deps. faster-whisper / ctranslate2 find them
 # automatically. cuda.lock is NOT applied by default because:
 #   1. Overwriting to newer versions (12.9.x) broke convergence with the old
 #      whisperx.lock (12.8.x) → blocked uv hardlinks → more disk.

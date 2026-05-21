@@ -36,7 +36,8 @@ faster-whisper>=1.2,<2
 # --- Diarización ---
 # Pinneo a una banda 3.3-4.x porque la API cambió de Annotation a
 # DiarizeOutput entre versiones y el código en jarvis/diarize_pyannote.py
-# soporta ambos.
+# soporta ambos. 4.x trae torchcodec (FFmpeg 7 ABI); en macOS: `brew install ffmpeg@7`
+# (keg-only) además de `brew install ffmpeg` para los binarios — ver jarvis/runtime_env.py.
 pyannote.audio>=3.3,<5
 
 # --- PyTorch (ver IMPORTANTE arriba sobre el pin <2.9) ---

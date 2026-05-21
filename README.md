@@ -2072,6 +2072,24 @@ The full reference for every field is in `config.example.toml`.
 You need a virtual loopback device (BlackHole 2ch, Loopback, etc.) and to
 route the system audio to it (multi-output in Audio MIDI Setup).
 
+**pyannote / torchcodec:** `pyannote.audio` 4.x pulls in **torchcodec**, which
+`dlopen`s **FFmpeg 7** shared libraries (WhisperX pins ``torchcodec<0.8`` on
+macOS). Install the **keg-only** FFmpeg 7 libs (default ``brew install ffmpeg``
+is often FFmpeg 8 and **will not** work)::
+
+    brew install ffmpeg@7
+
+Keep ``brew install ffmpeg`` for the **``ffmpeg``** / **``ffplay``** binaries
+used by capture; that stays on PATH separately from the keg-only libs.
+
+Use **`./jarvis-cli`**: it exports ``DYLD_LIBRARY_PATH`` and
+``DYLD_FALLBACK_LIBRARY_PATH`` with ``…/opt/ffmpeg@7/lib`` (and generic Homebrew
+``lib``) **before** ``exec`` Python — required because many macOS interpreters
+strip ``DYLD_*`` that is only set from Python code. If you insist on
+``python -m jarvis``, export the same variables in your shell first. WhisperX
+subprocesses also receive these paths via ``merge_darwin_dyld_for_subprocess``.
+Disable with ``JARVIS_NO_DARWIN_DYLD_PATCH=1``.
+
 ```bash
 ffmpeg -f avfoundation -list_devices true -i ""   # list indices
 export JARVIS_MIC=":0"        # default mic

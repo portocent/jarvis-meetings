@@ -27,8 +27,10 @@ from pathlib import Path
 #      later, the pools are already created and have no effect).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from jarvis.config import setup_cuda_libs  # noqa: E402
+from jarvis.runtime_env import apply_darwin_dyld_for_torchcodec  # noqa: E402
 
 setup_cuda_libs()
+apply_darwin_dyld_for_torchcodec()
 
 
 def _pre_import_threading_env(n_threads: int | None) -> None:

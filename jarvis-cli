@@ -47,4 +47,26 @@ pick_python() {
 
 PY="$(pick_python)"
 cd "$REPO_ROOT"
+
+# torchcodec (pyannote 4.x) needs FFmpeg *.dylib on the macOS dynamic linker path.
+# Homebrew FFmpeg lives under …/opt/ffmpeg/lib; symlinks also exist in …/lib.
+if [[ "$(uname -s)" == "Darwin" ]] && [[ -z "${JARVIS_NO_DARWIN_DYLD_PATCH:-}" ]]; then
+	_dyld_extra=""
+	# torchcodec 0.7 (WhisperX/pyannote) needs FFmpeg *7* SONAMEs — keg-only formula.
+	for _ff7 in /opt/homebrew/opt/ffmpeg@7/lib /usr/local/opt/ffmpeg@7/lib; do
+		if [[ -d "$_ff7" ]]; then
+			_dyld_extra="${_dyld_extra:+${_dyld_extra}:}$_ff7"
+		fi
+	done
+	for _lib in /opt/homebrew/lib /usr/local/lib; do
+		if [[ -d "$_lib" ]]; then
+			_dyld_extra="${_dyld_extra:+${_dyld_extra}:}$_lib"
+		fi
+	done
+	if [[ -n "$_dyld_extra" ]]; then
+		export DYLD_LIBRARY_PATH="${_dyld_extra}${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+		export DYLD_FALLBACK_LIBRARY_PATH="${_dyld_extra}${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+	fi
+fi
+
 exec "$PY" -m jarvis "$@"

@@ -31,6 +31,10 @@ missing, removes what's extra).
 have no macOS builds. `setup.sh` therefore installs from `base.in` on Darwin
 (platform-specific resolution) instead of syncing `base.lock`.
 
+**macOS + pyannote / WhisperX:** install **FFmpeg 7** shared libs for ``torchcodec``
+(``brew install ffmpeg@7``, keg-only) in addition to **``ffmpeg``** for capture
+(``brew install ffmpeg``). See ``jarvis/runtime_env.py`` and ``./jarvis-cli``.
+
 ## Updating dependencies (maintenance)
 
 When you want to bump a dep or add a new one:

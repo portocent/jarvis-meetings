@@ -303,6 +303,18 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--recompute-people", action="store_true",
+        help=(
+            "Standalone mode: zero out `sample_count`/`first_seen`/"
+            "`last_seen` for every entry in people.toml, then recompute "
+            "them by scanning every `<id>.speakers.toml` under "
+            "sessions_dir. Idempotent — safe to run any time you suspect "
+            "drift (after bulk imports, mass relabeling, or hand-edits). "
+            "Does NOT add new people; only refreshes counters of entries "
+            "already in the catalog."
+        ),
+    )
+    p.add_argument(
         "--json", action="store_true",
         help=(
             "Emit machine-readable JSON instead of the human table. "
@@ -1146,6 +1158,57 @@ def main() -> None:
             )
         print()
         print(f"{len(ordered)} person(s) registered.")
+        sys.exit(0)
+
+    # --recompute-people: refresh sample_count + first_seen + last_seen on
+    # every catalog entry from the per-session TOMLs. Idempotent; the
+    # canonical source of truth for "how many sessions has Bob been in?"
+    # is the union of all `<id>.speakers.toml` files, so we re-derive
+    # rather than trust whatever counters drifted in memory.
+    if args.recompute_people:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .people import load_people, save_people, recompute_counts_from_sessions
+
+        people_path = cfg.paths.resolve_people_file()
+        people = load_people(people_path)
+        if not people:
+            print(f"(no entries in {people_path}; nothing to recompute)")
+            print(
+                "Tip: run `./jarvis-cli --label-speakers <id>` first to seed "
+                "the catalog with at least one person."
+            )
+            sys.exit(0)
+
+        before = {p.slug: (p.sample_count, p.first_seen, p.last_seen) for p in people.values()}
+        recompute_counts_from_sessions(people, cfg.paths.sessions_dir)
+        save_people(people, people_path)
+
+        changed = 0
+        for p in sorted(people.values(), key=lambda x: -int(x.sample_count or 0)):
+            old_sc, old_fs, old_ls = before.get(p.slug, (0, "", ""))
+            new_sc = int(p.sample_count or 0)
+            if (new_sc, p.first_seen, p.last_seen) != (old_sc, old_fs, old_ls):
+                changed += 1
+                delta = new_sc - old_sc
+                delta_str = f"{delta:+d}" if delta != 0 else " · "
+                print(
+                    f"  {p.slug:<20} {p.canonical:<25} samples={new_sc:>4} "
+                    f"({delta_str})  last_seen={p.last_seen or '—'}"
+                )
+        print()
+        print(
+            f"Recomputed {len(people)} entries from "
+            f"{cfg.paths.sessions_dir} — {changed} changed, "
+            f"{len(people) - changed} unchanged."
+        )
+        print(f"Saved to {people_path}.")
         sys.exit(0)
 
     # --re-finalize runs before loading audio/model: it only needs the

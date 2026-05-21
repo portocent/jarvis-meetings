@@ -389,6 +389,13 @@ class Labeler:
         md = self.data.get("metadata", {}) or {}
         self.duration_s = float(md.get("duration_s", 0.0))
         self.language = md.get("language", "?")
+        # ISO date `YYYY-MM-DD` extracted from `started_at` (preferred) or
+        # the session_id encoding. Used to update Person.last_seen / .first_seen
+        # whenever a name is assigned. Empty string if neither is available.
+        self.session_date: str = self._derive_session_date(
+            str(md.get("started_at", "") or ""),
+            session_id,
+        )
 
         # Cross-session people catalog (`~/.config/jarvis/people.toml`). Loaded
         # eagerly so the TUI can render suggestions on the first prompt; saved
@@ -761,11 +768,19 @@ class Labeler:
         )
 
         if person is not None:
-            # Existing person: just refresh stats, no prompt.
-            if self.session_id not in person.sessions:
-                person.sessions.append(self.session_id)
-                person.sample_count = int(person.sample_count or 0) + 1
-                self._people_dirty = True
+            # Existing person: bump sample_count, refresh last_seen.
+            # We bump unconditionally — the alternative (peeking at the
+            # session TOML to see if this canonical was already there)
+            # adds complexity for marginal benefit, and any drift can
+            # be fixed by `./jarvis-cli --recompute-people`.
+            person.sample_count = int(person.sample_count or 0) + 1
+            if self.session_date and self.session_date > (person.last_seen or ""):
+                person.last_seen = self.session_date
+            if self.session_date and (
+                not person.first_seen or self.session_date < person.first_seen
+            ):
+                person.first_seen = self.session_date
+            self._people_dirty = True
             self._flush_people()
             return
 
@@ -792,12 +807,35 @@ class Labeler:
             self.people,
             canonical=canonical,
             session_id=self.session_id,
+            session_date=self.session_date,
         )
         self._people_dirty = True
         self._flush_people()
         self.console.print(
             f"[green]✓ added '[bold]{canonical}[/]' to {self.people_path.name}[/]"
         )
+
+    @staticmethod
+    def _derive_session_date(started_at: str, session_id: str = "") -> str:
+        """Best-effort ``YYYY-MM-DD`` extraction with session_id fallback.
+
+        Priority:
+          1. ``started_at`` metadata (canonical ISO timestamp written by
+             the SessionWriter, e.g. ``2026-05-20T18:00:00``).
+          2. ``session_id`` encoded date (``session_YYYYMMDD_HHMMSS``).
+          3. Empty string (caller defaults to "today" downstream).
+
+        Old sessions sometimes lack ``started_at`` in metadata; the
+        session_id is always present and a reliable second source.
+        """
+        if started_at and len(started_at) >= 10:
+            return started_at[:10]
+        if session_id:
+            import re as _re
+            m = _re.match(r"^session_(\d{4})(\d{2})(\d{2})_", session_id)
+            if m:
+                return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+        return ""
 
     def _flush_people(self) -> None:
         """Persist the catalog if it has changed. Best-effort (never raises)."""

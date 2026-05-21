@@ -133,6 +133,7 @@ are missing**, but the full list is:
 | Find untitled / unlabeled sessions to triage | `./jarvis-cli --list-sessions --untitled` |
 | List sessions where a person participated | `./jarvis-cli --list-sessions --with ana` |
 | Show the cross-session people catalog | `./jarvis-cli --list-people` |
+| Refresh catalog counters from session data | `./jarvis-cli --recompute-people` |
 | Migrate old sessions to the per-folder layout | `./jarvis-cli --migrate-sessions` |
 | Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
 | Smoke test the configured LLM provider | `./jarvis-cli --llm-smoke` |
@@ -958,11 +959,64 @@ Shape:
 canonical    = "Bob"
 aliases      = ["Robert", "bob.j"]
 voice_id     = ""                  # reserved for voice-print matching (future PR)
-sample_count = 8
-first_seen   = "2026-04-15"
-sessions     = ["session_20260415_103022", "session_20260420_091500", ...]
+sample_count = 8                   # cached counter (drift-tolerant)
+first_seen   = "2024-03-15"
+last_seen    = "2026-05-20"
 role         = ""                  # free-form tag (optional)
 ```
+
+`sample_count` and `last_seen` are **cached denormalizations** —
+populated on every TUI assignment and rebuildable from scratch by
+scanning the per-session TOMLs. The file size stays **constant per
+person**, no matter how many sessions you record (no `sessions = [...]`
+array that grows linearly with use). If you ever suspect drift (after
+bulk relabeling or hand-editing the TOML), run:
+
+```bash
+./jarvis-cli --recompute-people
+```
+
+It zeroes the counters and recomputes them by walking every
+`<id>.speakers.toml` under `sessions_dir`. Idempotent — safe to run any
+time.
+
+#### Bootstrapping the catalog from existing sessions
+
+If you already have a backlog of labeled sessions when you adopt the
+catalog, seed it by running a small one-shot script (read existing
+mappings, create catalog entries, then recompute counters):
+
+```python
+from jarvis.config import Config
+from jarvis.configfile import apply_config_data, load_config_file
+from jarvis.people import (
+    load_people, save_people, slugify, unique_slug, Person,
+    recompute_counts_from_sessions, resolve_canonical,
+)
+from jarvis.storage import list_sessions
+
+cfg = Config()
+data, _ = load_config_file(None)
+apply_config_data(cfg, data)
+
+people_path = cfg.paths.resolve_people_file()
+people = load_people(people_path)
+
+for entry in list_sessions(cfg.paths.sessions_dir):
+    for name in entry.participants:
+        _, person = resolve_canonical(name, people)
+        if person is None:
+            slug = unique_slug(slugify(name), set(people.keys()))
+            people[slug] = Person(slug=slug, canonical=name)
+
+recompute_counts_from_sessions(people, cfg.paths.sessions_dir)
+save_people(people, people_path)
+```
+
+After running, edit `~/.config/jarvis/people.toml` to merge duplicates
+(`canonical = "Bob"` + `aliases = ["Robert"]`) and re-run
+`./jarvis-cli --recompute-people` to reflect the alias collapse in
+the counters.
 
 Workflow integrations:
 
@@ -973,6 +1027,7 @@ Workflow integrations:
 | `--set-title <id>` | Calls re-finalize, so canonical names propagate to the MD H1 / transcript at the same time as the new title. |
 | `--list-sessions` | Shows the **People** column with canonical names. `--with NAME` filters using alias resolution. |
 | `--list-people` | Read-only dump of the catalog (text or `--json`). |
+| `--recompute-people` | Zero out `sample_count` / `first_seen` / `last_seen` and re-derive them from every session's `.speakers.toml`. Idempotent. |
 
 ```bash
 # See who's registered.
@@ -2088,6 +2143,7 @@ These do **not** re-record — they work on the WAVs already in
 | Triage what's still pending | `./jarvis-cli --list-sessions --untitled --unlabeled` | same (no model load) |
 | Filter sessions by participant (aliases resolved) | `./jarvis-cli --list-sessions --with ana` | same (no model load) |
 | Inspect the cross-session people catalog | `./jarvis-cli --list-people` | same (no model load) |
+| Recompute people-catalog counters from session data | `./jarvis-cli --recompute-people` | same (no model load) |
 | Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
 
 ### LLM summaries and Q&A

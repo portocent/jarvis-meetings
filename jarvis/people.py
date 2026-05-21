@@ -22,9 +22,9 @@ The catalog is intentionally simple:
     canonical    = "Bob"
     aliases      = ["Robert", "bob.j"]
     voice_id     = ""          # reserved for the future voice-print store
-    sample_count = 8           # how many sessions contributed
+    sample_count = 8           # cached counter of distinct sessions
     first_seen   = "2026-04-15"
-    sessions     = ["session_20260415_103022", ...]
+    last_seen    = "2026-05-20"
     role         = ""          # free-form, optional
 
 The ``slug`` (the table key) is the **stable identity**; ``canonical``
@@ -33,6 +33,17 @@ references the person. ``voice_id`` is the bridge to the voice-print
 side of the catalog (``~/.config/jarvis/voices/voice_<id>.npy``) that
 will land in PR 2b/2c — it is reserved here so that adding voice
 matching later is a backward-compatible change.
+
+Note on the schema: earlier prototypes also stored a ``sessions = [...]``
+array with the full list of session IDs for each person. This made the
+file grow linearly with usage (a daily standup over 3 years = 750 IDs
+per recurring attendee, for no benefit downstream — nothing consumes
+that list). The array is dropped from new writes; ``load_people`` still
+accepts it for backward compatibility and uses it once to derive
+``last_seen`` if missing. Run ``--recompute-people`` to re-derive
+``sample_count`` and ``last_seen`` from the per-session TOMLs whenever
+you suspect drift (e.g. after a bulk import or after relabeling a lot
+of speakers manually).
 
 This module exposes a small, side-effect-free API used from
 ``cli.py``, ``label_speakers.py``, ``storage.py`` and (eventually)
@@ -78,6 +89,12 @@ class Person:
     missing keys as defaults. ``slug`` is **not** stored inside the
     table — it is the TOML section key — but we materialize it on this
     dataclass so callers can pass a single object around.
+
+    ``sample_count`` and ``last_seen`` are CACHED denormalizations of
+    per-session data (the source of truth lives in
+    ``<id>.speakers.toml``). They can drift if you relabel speakers a
+    lot; run ``recompute_counts_from_sessions`` (or the
+    ``--recompute-people`` CLI) to refresh them.
     """
 
     slug: str                            # stable identity, the `[people.<slug>]` key
@@ -86,7 +103,7 @@ class Person:
     voice_id: str = ""                   # reserved for voice-print store
     sample_count: int = 0
     first_seen: str = ""                 # ISO date "YYYY-MM-DD"
-    sessions: list[str] = field(default_factory=list)
+    last_seen: str = ""                  # ISO date; used for ranking by recency
     role: str = ""
 
     # ---- Helpers used by the TUI and the resolver ----
@@ -212,10 +229,21 @@ def load_people(path: Path | None = None) -> dict[str, Person]:
             aliases_raw = []
         aliases = [str(a).strip() for a in aliases_raw if str(a).strip()]
 
-        sessions_raw = entry.get("sessions", []) or []
-        if not isinstance(sessions_raw, list):
-            sessions_raw = []
-        sessions = [str(s).strip() for s in sessions_raw if str(s).strip()]
+        last_seen = str(entry.get("last_seen", "") or "").strip()
+
+        # Backward compat: catalogs written before 2026-05-20 carried a
+        # `sessions = ["session_YYYYMMDD_HHMMSS", ...]` array that the new
+        # schema doesn't need. We read it once to migrate: if `last_seen`
+        # is missing, derive it from the most recent session ID in the
+        # list, then drop the array on the next save.
+        if not last_seen:
+            legacy_sessions = entry.get("sessions", [])
+            if isinstance(legacy_sessions, list) and legacy_sessions:
+                last_session = _max_session_date(
+                    str(s) for s in legacy_sessions if isinstance(s, str)
+                )
+                if last_session:
+                    last_seen = last_session
 
         out[slug] = Person(
             slug=slug,
@@ -224,10 +252,32 @@ def load_people(path: Path | None = None) -> dict[str, Person]:
             voice_id=str(entry.get("voice_id", "") or "").strip(),
             sample_count=int(entry.get("sample_count", 0) or 0),
             first_seen=str(entry.get("first_seen", "") or "").strip(),
-            sessions=sessions,
+            last_seen=last_seen,
             role=str(entry.get("role", "") or "").strip(),
         )
     return out
+
+
+_LEGACY_SESSION_RE = re.compile(r"^session_(\d{4})(\d{2})(\d{2})_\d{6}$")
+
+
+def _max_session_date(session_ids) -> str:
+    """Return the YYYY-MM-DD of the latest session ID, or "" if none parse.
+
+    Used only by `load_people` to migrate a pre-2026-05-20 ``sessions[]``
+    array into the new ``last_seen`` field. Robust to garbage (skips
+    entries that don't match the canonical ``session_YYYYMMDD_HHMMSS``
+    shape).
+    """
+    best: str = ""
+    for sid in session_ids:
+        m = _LEGACY_SESSION_RE.match(sid)
+        if not m:
+            continue
+        iso = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+        if iso > best:
+            best = iso
+    return best
 
 
 # ----- Catalog writing -----
@@ -252,10 +302,14 @@ def save_people(people: dict[str, Person], path: Path | None = None) -> Path:
         "# - canonical:    display name (used everywhere downstream).",
         "# - aliases:      alternate names you might type that resolve to canonical.",
         "# - voice_id:     reserved for future voice-print matching (PR 2b/2c).",
-        "# - sample_count: how many sessions have contributed to this entry.",
+        "# - sample_count: cached count of distinct sessions this person was in.",
         "# - first_seen:   ISO date this person first appeared.",
-        "# - sessions:     IDs of sessions in which this person was identified.",
+        "# - last_seen:    ISO date of the most recent session with this person.",
         "# - role:         free-form tag (engineering / product / family / ...).",
+        "#",
+        "# `sample_count` and `last_seen` are CACHED denormalizations of the",
+        "# per-session TOMLs and can drift; run `./jarvis-cli --recompute-people`",
+        "# to refresh them from scratch.",
         "#",
         "# Edited interactively from `./jarvis-cli --label-speakers <id>`,",
         "# or by hand. The slug (the [people.<slug>] key) is the stable",
@@ -276,15 +330,12 @@ def save_people(people: dict[str, Person], path: Path | None = None) -> Path:
             lines.append(f"aliases      = [{inner}]")
         else:
             lines.append("aliases      = []")
-        lines.append(f'voice_id     = {_toml_str(p.voice_id)}')
+        lines.append(f"voice_id     = {_toml_str(p.voice_id)}")
         lines.append(f"sample_count = {int(p.sample_count or 0)}")
         if p.first_seen:
             lines.append(f"first_seen   = {_toml_str(p.first_seen)}")
-        if p.sessions:
-            inner = ", ".join(_toml_str(s) for s in p.sessions)
-            lines.append(f"sessions     = [{inner}]")
-        else:
-            lines.append("sessions     = []")
+        if p.last_seen:
+            lines.append(f"last_seen    = {_toml_str(p.last_seen)}")
         if p.role:
             lines.append(f"role         = {_toml_str(p.role)}")
         lines.append("")  # blank line between entries
@@ -481,8 +532,10 @@ def add_or_update_person(
     canonical: str,
     alias_used: str = "",
     session_id: str = "",
+    session_date: str = "",
     role: str = "",
     voice_id: str = "",
+    bump_sample: bool = True,
 ) -> Person:
     """Insert a new person or refresh metadata on an existing one.
 
@@ -491,16 +544,37 @@ def add_or_update_person(
          alias, case-insensitive), reuse that entry.
       2. Otherwise, create a new entry with a fresh slug.
 
-    On reuse: ``sample_count`` is incremented if ``session_id`` is new,
-    ``session_id`` is added to ``sessions``, and ``alias_used`` is
-    added to ``aliases`` if not already known. The ``canonical`` is
-    NOT overwritten (rename-safe).
+    On reuse: ``alias_used`` is added to ``aliases`` if not already
+    known. The ``canonical`` is NOT overwritten (rename-safe). When
+    ``bump_sample`` is true, ``sample_count`` is incremented by 1 —
+    callers that don't know whether the assignment is genuinely new
+    (e.g. interactive re-labeling) can pass ``bump_sample=False`` to
+    avoid double-counting. The ``last_seen`` field is bumped to
+    ``session_date`` whenever the latter is later than the cached
+    value (so it always reflects the most recent appearance).
 
     On creation: the slug is derived from `canonical`, deduplicated
-    against existing slugs, and ``first_seen`` defaults to today.
+    against existing slugs, ``first_seen`` defaults to today (or
+    ``session_date`` if provided), and ``sample_count`` starts at 1
+    if ``bump_sample`` is true.
 
-    Mutates `people` in place and returns the affected Person. The
-    caller is responsible for calling `save_people()` to persist.
+    Args:
+        people: catalog dict (mutated in place).
+        canonical: display name to insert or look up.
+        alias_used: optional alternate string the caller actually
+            typed. Added to ``aliases`` if not already known.
+        session_id: kept as a hint for downstream tooling (logging,
+            future audit). Not persisted on ``Person`` anymore.
+        session_date: ISO date ``YYYY-MM-DD`` of the originating
+            session. Used to update ``last_seen`` / ``first_seen``.
+        role: optional role tag.
+        voice_id: optional voice-print reference (reserved for 2b/2c).
+        bump_sample: whether to increment ``sample_count`` on reuse.
+            New entries always start at 1 when true.
+
+    Returns:
+        The affected `Person`. Caller is responsible for calling
+        ``save_people()`` to persist.
     """
     canonical = canonical.strip()
     if not canonical:
@@ -509,13 +583,18 @@ def add_or_update_person(
     existing = resolve_canonical(canonical, people)[1] or (
         resolve_canonical(alias_used, people)[1] if alias_used else None
     )
+    today = datetime.date.today().isoformat()
+    effective_date = (session_date or "").strip() or today
 
     if existing is not None:
         if alias_used and not existing.matches(alias_used):
             existing.aliases.append(alias_used.strip())
-        if session_id and session_id not in existing.sessions:
-            existing.sessions.append(session_id)
+        if bump_sample:
             existing.sample_count = int(existing.sample_count or 0) + 1
+        if not existing.first_seen or effective_date < existing.first_seen:
+            existing.first_seen = effective_date
+        if effective_date > (existing.last_seen or ""):
+            existing.last_seen = effective_date
         if voice_id and not existing.voice_id:
             existing.voice_id = voice_id
         if role and not existing.role:
@@ -526,15 +605,14 @@ def add_or_update_person(
     aliases: list[str] = []
     if alias_used and alias_used.strip().lower() != canonical.lower():
         aliases.append(alias_used.strip())
-    today = datetime.date.today().isoformat()
     person = Person(
         slug=slug,
         canonical=canonical,
         aliases=aliases,
         voice_id=voice_id,
-        sample_count=1 if session_id else 0,
-        first_seen=today,
-        sessions=[session_id] if session_id else [],
+        sample_count=1 if bump_sample else 0,
+        first_seen=effective_date,
+        last_seen=effective_date,
         role=role,
     )
     people[slug] = person
@@ -544,3 +622,90 @@ def add_or_update_person(
 def remove_person(people: dict[str, Person], slug: str) -> bool:
     """Drop the entry by slug. Returns True if something was removed."""
     return people.pop(slug, None) is not None
+
+
+# ----- Recompute counters from session TOMLs (idempotent) -----
+
+
+def recompute_counts_from_sessions(
+    people: dict[str, Person],
+    sessions_root: "Path",
+) -> dict[str, Person]:
+    """Reset and recompute ``sample_count``/``first_seen``/``last_seen``
+    for every entry by scanning the per-session ``.speakers.toml`` files.
+
+    This is the **idempotent** alternative to bumping counters from the
+    TUI: running it twice produces identical results, because it derives
+    everything from the source of truth (each session's mapping) rather
+    than from cumulative state.
+
+    Semantics:
+      - Zeros out ``sample_count`` / ``first_seen`` / ``last_seen`` on
+        every existing entry first.
+      - For each session under ``sessions_root``, reads its
+        ``<id>.speakers.toml``, resolves each non-empty mapped name
+        through the catalog (aliases honored), and bumps the
+        corresponding Person's counters.
+      - Names that don't match any existing entry are NOT silently
+        added — this function only refreshes counters, never creates
+        people. (Use a separate import pass to seed missing entries
+        first, then call this to count.)
+
+    Args:
+        people: catalog dict (mutated in place).
+        sessions_root: directory to walk (typically
+            ``cfg.paths.sessions_dir``).
+
+    Returns:
+        The same `people` dict, for chaining.
+    """
+    from .storage import _load_speakers_mapping, _SESSION_ID_RE, _date_from_session_id
+
+    for p in people.values():
+        p.sample_count = 0
+        p.first_seen = ""
+        p.last_seen = ""
+
+    if not sessions_root.exists():
+        return people
+
+    seen_ids: set[str] = set()
+    candidates: list[tuple[str, Path]] = []
+    for child in sessions_root.iterdir():
+        if child.is_dir() and _SESSION_ID_RE.match(child.name):
+            candidates.append((child.name, child))
+            seen_ids.add(child.name)
+    for json_path in sessions_root.glob("session_*.json"):
+        sid = json_path.stem
+        if _SESSION_ID_RE.match(sid) and sid not in seen_ids:
+            candidates.append((sid, sessions_root))
+            seen_ids.add(sid)
+
+    for session_id, session_dir in candidates:
+        toml_path = session_dir / f"{session_id}.speakers.toml"
+        mapping = _load_speakers_mapping(toml_path)
+        if not mapping:
+            continue
+        date = _date_from_session_id(session_id)
+        # Dedup so two SPEAKER_XX mapped to the same person in one
+        # session still count as a single sample.
+        canonicals_in_session: set[str] = set()
+        for raw_name in mapping.values():
+            name = (raw_name or "").strip()
+            if not name:
+                continue
+            canon, person = resolve_canonical(name, people)
+            if person is None:
+                continue
+            canonicals_in_session.add(person.slug)
+
+        for slug in canonicals_in_session:
+            person = people[slug]
+            person.sample_count += 1
+            if date:
+                if not person.first_seen or date < person.first_seen:
+                    person.first_seen = date
+                if date > (person.last_seen or ""):
+                    person.last_seen = date
+
+    return people

@@ -31,7 +31,7 @@ import json
 import re
 import shutil
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -514,7 +514,11 @@ class SessionWriter:
                 )
 
 
-def re_finalize_session(sessions_root: Path, session_id: str) -> dict[str, Path]:
+def re_finalize_session(
+    sessions_root: Path,
+    session_id: str,
+    people_path: Path | None = None,
+) -> dict[str, Path]:
     """Regenerate a session's MD/TXT/SRT by applying `<id>.speakers.toml`.
 
     Designed for the flow where the user edits the speaker mapping by hand,
@@ -525,6 +529,16 @@ def re_finalize_session(sessions_root: Path, session_id: str) -> dict[str, Path]
     `sessions_root` is the parent directory (typically `cfg.paths.sessions_dir`).
     The actual session directory is resolved dynamically to support both
     nested and legacy layouts.
+
+    Args:
+        sessions_root: parent directory of session folders.
+        session_id: target session identifier.
+        people_path: optional override for the cross-session people catalog
+            (``~/.config/jarvis/people.toml``). When unset, the default XDG
+            path is used. The catalog is applied AFTER the per-session
+            mapping so aliases collapse to a single canonical name across
+            sessions: if "Robert" is an alias for "Bob" in the catalog, MD
+            shows "Bob" even if the session TOML says "Robert".
 
     Raises:
         FileNotFoundError: if the session's `.json` cannot be located.
@@ -557,11 +571,35 @@ def re_finalize_session(sessions_root: Path, session_id: str) -> dict[str, Path]
             if seg.speaker_id and seg.speaker_id in mapping:
                 seg.speaker_id = mapping[seg.speaker_id]
 
+    # Apply the cross-session people catalog AFTER the per-session mapping.
+    # This canonicalizes aliases (e.g. "Robert" → "Bob" if your catalog
+    # marks Robert as an alias of Bob). Safe to call when the catalog is
+    # missing — `load_people` returns an empty dict and we no-op.
+    from .people import load_people, resolve_canonical
+    people = load_people(people_path)
+    if people:
+        canonical_cache: dict[str, str] = {}
+        for seg in segments:
+            if not seg.speaker_id:
+                continue
+            cached = canonical_cache.get(seg.speaker_id)
+            if cached is None:
+                cached, _ = resolve_canonical(seg.speaker_id, people)
+                canonical_cache[seg.speaker_id] = cached
+            if cached != seg.speaker_id:
+                seg.speaker_id = cached
+
     speakers_raw = data.get("speakers", []) or []
     speakers: list[SpeakerProfile] = []
     for sp in speakers_raw:
         raw_id = sp.get("id", "")
         display_id = mapping.get(raw_id, raw_id)
+        # If the per-session mapping resolved to a real name (display_id !=
+        # raw_id), and the catalog has it as an alias of someone, prefer
+        # the catalog canonical so MD/TXT see a single spelling everywhere.
+        if people and display_id and display_id != raw_id:
+            canon, _ = resolve_canonical(display_id, people)
+            display_id = canon
         speakers.append(
             SpeakerProfile(
                 id=display_id,
@@ -625,6 +663,10 @@ class SessionListEntry:
     summarized: bool
     indexed: bool | None
     has_wavs: bool
+    # Canonical names found in this session's `.speakers.toml`, AFTER applying
+    # the cross-session people catalog (aliases collapse to canonical). Empty
+    # list when the session was not labeled or no SPEAKER_XX were detected.
+    participants: list[str] = field(default_factory=list)
 
 
 _SESSION_ID_RE = re.compile(r"^session_\d{8}_\d{6}$")
@@ -651,6 +693,7 @@ def list_sessions(
     indexed_ids: set[str] | None = None,
     since: str = "",
     until: str = "",
+    people_path: Path | None = None,
 ) -> list[SessionListEntry]:
     """Enumerate every session under `sessions_root` with derived status.
 
@@ -675,6 +718,11 @@ def list_sessions(
             Inclusive. Empty string disables the filter.
         until: optional upper bound on `date` field (`YYYY-MM-DD`).
             Inclusive. Empty string disables the filter.
+        people_path: optional override for the cross-session people catalog
+            (`~/.config/jarvis/people.toml`). When provided, participant
+            names found in each session's mapping are canonicalized
+            through this catalog so aliases collapse to one display name.
+            When None / catalog missing, raw session names are kept.
 
     Returns:
         List of `SessionListEntry`, sorted by `started_at` descending
@@ -683,6 +731,14 @@ def list_sessions(
     """
     if not sessions_root.exists():
         return []
+
+    # Load the people catalog ONCE (cheap, but reading a 200-line TOML 200
+    # times when scanning a year of sessions would be silly).
+    from .people import load_people, Person
+    people: dict[str, Person] = (
+        load_people(people_path) if people_path is not None
+        else load_people()
+    )
 
     seen_ids: set[str] = set()
     candidates: list[tuple[str, Path]] = []
@@ -712,7 +768,7 @@ def list_sessions(
         if until and date and date > until:
             continue
         entries.append(
-            _build_session_entry(session_id, session_dir, indexed_ids)
+            _build_session_entry(session_id, session_dir, indexed_ids, people)
         )
 
     entries.sort(
@@ -726,8 +782,15 @@ def _build_session_entry(
     session_id: str,
     session_dir: Path,
     indexed_ids: set[str] | None,
+    people: dict[str, Any] | None = None,
 ) -> SessionListEntry:
-    """Cheap per-session info gather (one JSON read + a few stats)."""
+    """Cheap per-session info gather (one JSON read + a few stats).
+
+    `people` is the catalog dict produced by `jarvis.people.load_people()`;
+    passed as `Any` to avoid an import cycle at the top of this module.
+    When provided, participant names are canonicalized through it before
+    being added to the entry's `participants` list.
+    """
     json_path = session_dir / f"{session_id}.json"
     data: dict[str, Any] = {}
     try:
@@ -753,6 +816,32 @@ def _build_session_entry(
     mic_wav = session_dir / f"{session_id}.mic.wav"
     others_wav = session_dir / f"{session_id}.others.wav"
 
+    # Participants: read the per-session mapping, drop empties, and (if a
+    # people catalog was supplied) collapse aliases to canonical. We keep
+    # insertion order de-duplicated so the most-spoken speakers (the toml
+    # is already sorted by talk time) come first in the display.
+    raw_mapping = _load_speakers_mapping(speakers_toml)
+    participants: list[str] = []
+    seen: set[str] = set()
+    if raw_mapping:
+        # Late import: people.resolve_canonical only needed when a catalog
+        # is in play. Avoids a hard dep on `jarvis.people` at module import
+        # time, which keeps the storage module importable in isolation
+        # (handy for tests).
+        if people:
+            from .people import resolve_canonical
+        for name in raw_mapping.values():
+            name = (name or "").strip()
+            if not name:
+                continue
+            if people:
+                name, _ = resolve_canonical(name, people)
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            participants.append(name)
+
     return SessionListEntry(
         session_id=session_id,
         session_dir=session_dir,
@@ -769,6 +858,7 @@ def _build_session_entry(
         summarized=summary_md.exists(),
         indexed=(session_id in indexed_ids) if indexed_ids is not None else None,
         has_wavs=mic_wav.exists() or others_wav.exists(),
+        participants=participants,
     )
 
 

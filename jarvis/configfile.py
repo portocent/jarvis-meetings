@@ -79,6 +79,9 @@ _PATHS_KEYS: dict[str, Any] = {
     "log_dir": "path",
     "sessions_dir": "path",
     "temp_dir": "path",
+    # Optional explicit override for the cross-session people catalog.
+    # Leave unset to use the XDG-default (`~/.config/jarvis/people.toml`).
+    "people_file": "path",
 }
 
 _DIARIZE_KEYS: dict[str, Any] = {
@@ -535,6 +538,11 @@ proper_nouns = [
 # log_dir = "~/Jarvis_Logs"
 # sessions_dir = "~/Jarvis_Logs/sessions"
 # temp_dir = "~/Jarvis_Logs/temp_chunks"
+
+# Cross-session people catalog (PR 2a: voice identity).
+# Default: <XDG_CONFIG_HOME or ~/.config>/jarvis/people.toml
+# Used by --label-speakers, --list-sessions and --list-people.
+# people_file = "~/.config/jarvis/people.toml"
 
 [diarize]
 # Diarization backend to run on session close. "noop" (default) does nothing.

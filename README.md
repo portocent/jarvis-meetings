@@ -131,6 +131,8 @@ are missing**, but the full list is:
 | Rename a session after the fact (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
 | List sessions with status (titled / labeled / summarized / indexed) | `./jarvis-cli --list-sessions` |
 | Find untitled / unlabeled sessions to triage | `./jarvis-cli --list-sessions --untitled` |
+| List sessions where a person participated | `./jarvis-cli --list-sessions --with ana` |
+| Show the cross-session people catalog | `./jarvis-cli --list-people` |
 | Migrate old sessions to the per-folder layout | `./jarvis-cli --migrate-sessions` |
 | Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
 | Smoke test the configured LLM provider | `./jarvis-cli --llm-smoke` |
@@ -740,6 +742,16 @@ no temp files); **Enter during playback cuts it** so you don't have to
 listen to the whole fragment if you already identified the voice. When
 you're sure, type `name Juan` to save it in the toml.
 
+Below the fragments table the TUI also renders a **Catalog suggestions**
+block with the top entries from `~/.config/jarvis/people.toml` (ranked
+by `sample_count`). If the person you want is in the top-5 you can just
+`pick <N>` instead of typing the name. When the catalog grows past
+five — typing `search lu` filters it to entries matching "lu" on
+canonical, aliases, or slug (accent-insensitive, prefix matches first).
+The number column then indexes into the filtered list, so `pick 1`
+assigns the top match. Bare `search` (no args) resets to the default
+top-5 view.
+
 ```
 📂 session_20260519_093222  (29:22, lang=en, 3/8 named)
 ┏━━━┳━━━━━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━┳━━━━━━━┳────────────┳──────────────┓
@@ -866,16 +878,21 @@ with the four status flags that drive the post-recording workflow.
 Sample output:
 
 ```
-ID                       Started               Dur  Spk  L S I  Title
-----------------------------------------------------------------------------
-session_20260520_100531  2026-05-20 10:05  00:47:23    4  ✗ ✗ ✗  (untitled)
-session_20260519_093222  2026-05-19 09:32  01:12:08    3  ✓ ✓ ✓  Sprint planning Q3
-session_20260518_141201  2026-05-18 14:12  00:32:15    2  ✗ ✗ ✓  1:1 with PM
+ID                       Started               Dur  Spk  L S I  Title                People
+-------------------------------------------------------------------------------------------
+session_20260520_100531  2026-05-20 10:05  00:47:23    4  ✗ ✗ ✗  (untitled)           —
+session_20260519_093222  2026-05-19 09:32  01:12:08    3  ✓ ✓ ✓  Sprint planning Q3   Bob, Ana +1
+session_20260518_141201  2026-05-18 14:12  00:32:15    2  ✓ ✗ ✓  1:1 with PM          Carlos
 
 3 session(s).
-Pending: 1 untitled, 2 unlabeled, 1 unsummarized, 1 unindexed.
+Pending: 1 untitled, 1 unlabeled, 1 unsummarized, 1 unindexed.
 Legend: L=labeled  S=summarized  I=indexed in RAG
 ```
+
+`People` shows canonical names from `~/.config/jarvis/people.toml`
+(aliases like "Robert" are collapsed to canonical "Bob"). The list is
+truncated to two names with `+N` when more participated; pass `--json`
+to see the full array.
 
 Status columns:
 
@@ -895,6 +912,7 @@ Filters (each one is additive — combine to scope further):
 | Only show sessions with unlabeled speakers | `--unlabeled` |
 | Only show sessions without a summary | `--unsummarized` |
 | Only show sessions not in the RAG index | `--unindexed` |
+| Only show sessions where NAME participated | `--with NAME` (resolves aliases) |
 | Date range | `--since YYYY-MM-DD` / `--until YYYY-MM-DD` |
 | Cap rows (default 30) | `--limit N` or `--all` |
 | Machine-readable output | `--json` |
@@ -908,6 +926,9 @@ Examples:
 # Show every session ever recorded, no cap.
 ./jarvis-cli --list-sessions --all
 
+# Show only sessions where Bob participated (resolves "Robert" alias too).
+./jarvis-cli --list-sessions --with bob
+
 # Pipe into a shell loop to rename a batch (--json gives stable keys).
 ./jarvis-cli --list-sessions --untitled --json --all \
   | jq -r '.[].session_id' \
@@ -916,6 +937,66 @@ Examples:
       ./jarvis-cli --set-title "$id" --title "$title"
     done
 ```
+
+### People catalog (`~/.config/jarvis/people.toml`)
+
+Jarvis keeps a cross-session catalog of every person you label, so you
+never have to retype the same name twice and you never end up with "Bob"
+and "Robert" being silently treated as two different people downstream
+(RAG queries, summaries, the future Obsidian export).
+
+**The file is created automatically** the first time you accept the
+"Add 'Bob' to your people catalog?" prompt in `--label-speakers`. It
+lives by default at `~/.config/jarvis/people.toml`; override with
+`[paths] people_file = "..."` in `config.toml` if you want it
+elsewhere (e.g. synced via dotfiles).
+
+Shape:
+
+```toml
+[people.bob]
+canonical    = "Bob"
+aliases      = ["Robert", "bob.j"]
+voice_id     = ""                  # reserved for voice-print matching (future PR)
+sample_count = 8
+first_seen   = "2026-04-15"
+sessions     = ["session_20260415_103022", "session_20260420_091500", ...]
+role         = ""                  # free-form tag (optional)
+```
+
+Workflow integrations:
+
+| Where | What it does |
+|---|---|
+| `--label-speakers <id>` | Shows a **Catalog suggestions** table ranked by `sample_count` (top 5). Use `pick <N>` to one-keystroke-assign a known person. When the catalog grows past the top-5 view, use `search <query>` to filter the catalog by substring (accent-insensitive, alias-aware) — `pick <N>` then indexes into the filtered list. Bare `search` resets to the default top-5. Typing `name Robert` while Bob has Robert as alias auto-resolves to canonical "Bob". Brand-new names trigger a "Add to catalog?" prompt (defaults to yes). |
+| `--re-finalize <id>` / end-of-labeling auto-finalize | Applies catalog aliases when regenerating MD/TXT/SRT, so the transcript shows one canonical spelling even if the session TOML uses an alias. The session's `.json` keeps the raw mapping as source of truth. |
+| `--set-title <id>` | Calls re-finalize, so canonical names propagate to the MD H1 / transcript at the same time as the new title. |
+| `--list-sessions` | Shows the **People** column with canonical names. `--with NAME` filters using alias resolution. |
+| `--list-people` | Read-only dump of the catalog (text or `--json`). |
+
+```bash
+# See who's registered.
+./jarvis-cli --list-people
+
+# JSON for scripting.
+./jarvis-cli --list-people --json | jq '.[].canonical'
+
+# Pair with --with for "every session with Ana":
+./jarvis-cli --list-sessions --with ana
+```
+
+Hand-editing is fully supported: change `canonical = "Bob J."` and the
+next `--re-finalize` will surface that everywhere. Adding aliases later
+also works: if a future session said "Robbie" and you forgot to mark
+it as an alias, just add `"Robbie"` to `aliases` and re-finalize that
+session.
+
+`voice_id` is reserved — when voice-print matching lands (PR 2b/2c),
+this field will reference a `.npy` file under
+`~/.config/jarvis/voices/` and Jarvis will start suggesting candidates
+by **how the voice sounds**, not just how often you've seen the name.
+Leaving it empty today is the right thing to do; new entries created
+by the TUI initialize it to `""`.
 
 ### Full reprocess with WhisperX (`--reprocess-whisperx`)
 
@@ -2005,6 +2086,8 @@ These do **not** re-record — they work on the WAVs already in
 | Rename a session (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` | same (no model load) |
 | List sessions with status flags | `./jarvis-cli --list-sessions` | same (no model load) |
 | Triage what's still pending | `./jarvis-cli --list-sessions --untitled --unlabeled` | same (no model load) |
+| Filter sessions by participant (aliases resolved) | `./jarvis-cli --list-sessions --with ana` | same (no model load) |
+| Inspect the cross-session people catalog | `./jarvis-cli --list-people` | same (no model load) |
 | Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
 
 ### LLM summaries and Q&A

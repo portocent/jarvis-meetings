@@ -283,6 +283,26 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--with", dest="with_name", default="", metavar="NAME",
+        help=(
+            "Filter for --list-sessions: only show sessions where NAME is "
+            "a participant. Aliases from `~/.config/jarvis/people.toml` are "
+            "resolved, so `--with bob` matches a session labeled with "
+            "either 'Bob' or 'Robert' if Robert is registered as an "
+            "alias. Case-insensitive."
+        ),
+    )
+    p.add_argument(
+        "--list-people", action="store_true",
+        help=(
+            "Standalone mode: print the cross-session people catalog "
+            "(`~/.config/jarvis/people.toml` by default) as a table — "
+            "slug, canonical name, aliases, sample_count and first_seen. "
+            "Pairs with --json to emit a machine-readable array. Useful "
+            "to audit who is registered before running `--with NAME`."
+        ),
+    )
+    p.add_argument(
         "--json", action="store_true",
         help=(
             "Emit machine-readable JSON instead of the human table. "
@@ -971,11 +991,13 @@ def main() -> None:
             print(f"⚠️  Could not read RAG index ({e}); skipping I status.")
             indexed_ids = None
 
+        people_path = cfg.paths.resolve_people_file()
         entries = list_sessions(
             cfg.paths.sessions_dir,
             indexed_ids=indexed_ids,
             since=(args.since or ""),
             until=(args.until or ""),
+            people_path=people_path,
         )
 
         # Filters: each --un* flag is additive (AND), matching the
@@ -991,6 +1013,19 @@ def main() -> None:
             # so the filter does something useful when the index doesn't
             # exist yet (otherwise it would print zero rows and confuse).
             entries = [e for e in entries if not e.indexed]
+
+        # --with NAME: filter to sessions that include a given person.
+        # Resolve the input through the catalog so `--with bob` works even
+        # when the actual catalog canonical is "Robert" (or vice-versa).
+        if args.with_name:
+            from .people import load_people, resolve_canonical
+            people_cat = load_people(people_path)
+            target_canonical, _ = resolve_canonical(args.with_name.strip(), people_cat)
+            target_lower = target_canonical.lower()
+            entries = [
+                e for e in entries
+                if any(p.lower() == target_lower for p in e.participants)
+            ]
 
         total = len(entries)
 
@@ -1018,6 +1053,7 @@ def main() -> None:
                     "summarized": e.summarized,
                     "indexed": e.indexed,
                     "has_wavs": e.has_wavs,
+                    "participants": e.participants,
                 }
                 for e in entries
             ]
@@ -1025,6 +1061,91 @@ def main() -> None:
             sys.exit(0)
 
         _print_sessions_table(entries, total=total, limit=limit, indexed_known=indexed_ids is not None)
+        sys.exit(0)
+
+    # --list-people: read-only dump of the cross-session people catalog.
+    # No mutations, no prompts — meant to be greppable / pipeable so users
+    # can quickly check who they have registered before running things
+    # like `--with NAME` or before manually editing people.toml.
+    if args.list_people:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .people import load_people
+
+        people_path = cfg.paths.resolve_people_file()
+        people = load_people(people_path)
+
+        if args.json:
+            import json as _json
+
+            payload = [
+                {
+                    "slug": p.slug,
+                    "canonical": p.canonical,
+                    "aliases": p.aliases,
+                    "voice_id": p.voice_id,
+                    "sample_count": p.sample_count,
+                    "first_seen": p.first_seen,
+                    "sessions": p.sessions,
+                    "role": p.role,
+                }
+                for p in sorted(
+                    people.values(),
+                    key=lambda x: (-int(x.sample_count or 0), x.canonical.lower()),
+                )
+            ]
+            print(_json.dumps(payload, ensure_ascii=False, indent=2))
+            sys.exit(0)
+
+        if not people:
+            print(f"(no entries in {people_path})")
+            print(
+                "Tip: run `./jarvis-cli --label-speakers <id>` and accept the "
+                "prompt to add people to the catalog."
+            )
+            sys.exit(0)
+
+        ordered = sorted(
+            people.values(),
+            key=lambda p: (-int(p.sample_count or 0), p.canonical.lower()),
+        )
+        slug_w = max(len("Slug"), max(len(p.slug) for p in ordered))
+        canon_w = max(len("Canonical"), max(len(p.canonical) for p in ordered))
+        canon_w = min(canon_w, 30)
+        alias_w = max(
+            len("Aliases"),
+            max(len(", ".join(p.aliases)) for p in ordered),
+        )
+        alias_w = min(alias_w, 40)
+
+        header = (
+            f"{'Slug':<{slug_w}}  {'Canonical':<{canon_w}}  "
+            f"{'Sessions':>8}  {'First seen':<10}  {'Voice':<5}  "
+            f"{'Aliases':<{alias_w}}"
+        )
+        print(f"Catalog: {people_path}")
+        print(header)
+        print("-" * len(header))
+        for p in ordered:
+            canon = p.canonical if len(p.canonical) <= canon_w else p.canonical[: canon_w - 1] + "…"
+            aliases = ", ".join(p.aliases) if p.aliases else "—"
+            if len(aliases) > alias_w:
+                aliases = aliases[: alias_w - 1] + "…"
+            voice = "yes" if p.voice_id else "—"
+            print(
+                f"{p.slug:<{slug_w}}  {canon:<{canon_w}}  "
+                f"{int(p.sample_count or 0):>8}  "
+                f"{p.first_seen or '—':<10}  {voice:<5}  "
+                f"{aliases:<{alias_w}}"
+            )
+        print()
+        print(f"{len(ordered)} person(s) registered.")
         sys.exit(0)
 
     # --re-finalize runs before loading audio/model: it only needs the
@@ -1040,7 +1161,11 @@ def main() -> None:
         from .storage import re_finalize_session
 
         try:
-            outputs = re_finalize_session(cfg.paths.sessions_dir, args.re_finalize)
+            outputs = re_finalize_session(
+                cfg.paths.sessions_dir,
+                args.re_finalize,
+                people_path=cfg.paths.resolve_people_file(),
+            )
         except FileNotFoundError as e:
             print(f"❌ {e}")
             sys.exit(1)
@@ -1118,7 +1243,11 @@ def main() -> None:
             sys.exit(1)
 
         try:
-            outputs = re_finalize_session(cfg.paths.sessions_dir, session_id)
+            outputs = re_finalize_session(
+                cfg.paths.sessions_dir,
+                session_id,
+                people_path=cfg.paths.resolve_people_file(),
+            )
         except FileNotFoundError as e:
             print(f"❌ Re-finalize: {e}")
             sys.exit(1)
@@ -1440,7 +1569,11 @@ def main() -> None:
         apply_config_data(cfg, config_data)
         from .label_speakers import label_speakers_cli
 
-        label_speakers_cli(cfg.paths.sessions_dir, args.label_speakers)
+        label_speakers_cli(
+            cfg.paths.sessions_dir,
+            args.label_speakers,
+            people_path=cfg.paths.resolve_people_file(),
+        )
         sys.exit(0)
 
     # --llm-smoke: round-trip a short prompt against the configured LLM and
@@ -2094,6 +2227,16 @@ def _print_sessions_table(
         print("(no sessions match the current filters)")
         return
 
+    def _fmt_participants(names: list[str], max_show: int = 2) -> str:
+        """Render the people list as `Bob, Alice +1` (compact, fixed-ish)."""
+        if not names:
+            return "—"
+        head = ", ".join(names[:max_show])
+        extra = len(names) - max_show
+        if extra > 0:
+            return f"{head} +{extra}"
+        return head
+
     # Pre-compute column widths from the rows we'll actually print so the
     # table doesn't waste space on padding for sessions we filtered out.
     id_w = max(len("ID"), max(len(e.session_id) for e in entries))
@@ -2101,11 +2244,15 @@ def _print_sessions_table(
         len("Title"),
         max(len(e.meeting_title) if e.meeting_title else len("(untitled)") for e in entries),
     )
-    title_w = min(title_w, 50)  # cap to keep the table single-line
+    title_w = min(title_w, 40)  # cap so the People column has room
+
+    participants_strs = [_fmt_participants(e.participants) for e in entries]
+    people_w = max(len("People"), max(len(s) for s in participants_strs))
+    people_w = min(people_w, 30)
 
     header = (
         f"{'ID':<{id_w}}  {'Started':<16}  {'Dur':>8}  "
-        f"{'Spk':>3}  L S I  {'Title':<{title_w}}"
+        f"{'Spk':>3}  L S I  {'Title':<{title_w}}  {'People':<{people_w}}"
     )
     print(header)
     print("-" * len(header))
@@ -2117,16 +2264,18 @@ def _print_sessions_table(
             return "✗"
         return "?"  # unknown
 
-    for e in entries:
+    for e, ppl in zip(entries, participants_strs):
         started = e.started_at[:16].replace("T", " ") if e.started_at else (e.date or "")
         dur = format_hms(e.duration_s) if e.duration_s else "—"
         title = e.meeting_title or "(untitled)"
         if len(title) > title_w:
             title = title[: title_w - 1] + "…"
+        if len(ppl) > people_w:
+            ppl = ppl[: people_w - 1] + "…"
         line = (
             f"{e.session_id:<{id_w}}  {started:<16}  {dur:>8}  "
             f"{e.n_speakers:>3}  {_check(e.labeled)} {_check(e.summarized)} "
-            f"{_check(e.indexed)}  {title:<{title_w}}"
+            f"{_check(e.indexed)}  {title:<{title_w}}  {ppl:<{people_w}}"
         )
         print(line)
 

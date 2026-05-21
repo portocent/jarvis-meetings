@@ -103,10 +103,28 @@ class PathsConfig:
     log_dir: Path = field(default_factory=lambda: HOME / "Jarvis_Logs")
     sessions_dir: Path = field(default_factory=lambda: HOME / "Jarvis_Logs" / "sessions")
     temp_dir: Path = field(default_factory=lambda: HOME / "Jarvis_Logs" / "temp_chunks")
+    # Cross-session people catalog. Lives next to `config.toml` by default
+    # (XDG-aware), separate from the per-user data dir so the user can sync
+    # it across machines with their dotfiles if they want to.
+    # `None` means "use jarvis.people.default_people_path()" — the loader
+    # resolves it lazily so changing $XDG_CONFIG_HOME between runs is honored.
+    people_file: Path | None = None
 
     def ensure(self) -> None:
         for p in (self.log_dir, self.sessions_dir, self.temp_dir):
             p.mkdir(parents=True, exist_ok=True)
+
+    def resolve_people_file(self) -> Path:
+        """Return the effective ``people.toml`` location.
+
+        Honors an explicit override from ``config.toml`` / CLI; otherwise
+        delegates to ``jarvis.people.default_people_path()``. Centralizing
+        this here keeps the CLI / TUI from having to know the XDG dance.
+        """
+        if self.people_file is not None:
+            return self.people_file
+        from .people import default_people_path
+        return default_people_path()
 
     def session_dir(self, session_id: str) -> Path:
         """Return the directory dedicated to a session: `sessions_dir/<id>/`.

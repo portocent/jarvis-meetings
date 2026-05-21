@@ -38,6 +38,17 @@ from rich.console import Console
 from rich.prompt import Prompt
 from rich.table import Table
 
+from .people import (
+    Person,
+    add_or_update_person,
+    default_people_path,
+    find_candidates,
+    load_people,
+    resolve_canonical,
+    save_people,
+    search_people,
+)
+
 
 # Invisible characters that some terminals (Ghostty, WSL, copy-paste from
 # Windows) inject when pressing Enter or pasting text. We strip them before
@@ -358,6 +369,7 @@ class Labeler:
         console: Console,
         sessions_root: Path,
         session_id: str,
+        people_path: Path | None = None,
     ) -> None:
         self.console = console
         self.session_id = session_id
@@ -377,6 +389,28 @@ class Labeler:
         md = self.data.get("metadata", {}) or {}
         self.duration_s = float(md.get("duration_s", 0.0))
         self.language = md.get("language", "?")
+
+        # Cross-session people catalog (`~/.config/jarvis/people.toml`). Loaded
+        # eagerly so the TUI can render suggestions on the first prompt; saved
+        # on every mutation so a Ctrl+C never loses progress.
+        # `_people_dirty` tracks whether we need to flush — most quick sessions
+        # don't touch the catalog at all, and we want to avoid rewriting a
+        # 200-line TOML on every `clear`.
+        self.people_path: Path = people_path or default_people_path()
+        self.people: dict[str, Person] = load_people(self.people_path)
+        self._people_dirty: bool = False
+        # `_last_suggestions` is the list `pick <N>` indexes into. It always
+        # holds either the default top-N (find_candidates) or the most recent
+        # `search <query>` results — whichever the user is looking at.
+        # `_last_match_fields` runs in parallel and explains WHY each entry
+        # matched, e.g. "alias 'Robert'" for a search hit on the alias side
+        # of canonical "Bob"; empty string means "default suggestion / no
+        # explanation needed".
+        # `_active_search_query` is the string currently displayed in the
+        # results header. Empty string means "showing default suggestions".
+        self._last_suggestions: list[Person] = []
+        self._last_match_fields: list[str] = []
+        self._active_search_query: str = ""
 
     def run(self) -> None:
         if not self.speakers:
@@ -521,6 +555,18 @@ class Labeler:
     def _handle_speaker(self, sp: SpeakerInfo) -> None:
         wav = self.others_wav if sp.role == "others" else self.mic_wav
         top = select_top_fragments(sp.segments, n=10)
+        # Refresh the suggestion cache for this speaker. `_active_search_query`
+        # is reset to "" so each new speaker starts from the default top-N
+        # suggestions; the previous speaker's search context would be
+        # misleading here.
+        sample_text = " ".join(
+            (s.get("text") or "")[:120] for s in top[:3]
+        )
+        self._last_suggestions = find_candidates(
+            sp.id, sample_text, self.people, top_n=5
+        )
+        self._last_match_fields = [""] * len(self._last_suggestions)
+        self._active_search_query = ""
 
         while True:
             self._show_fragments(sp, top, wav)
@@ -537,16 +583,88 @@ class Labeler:
             if cmd_lower in ("s", "skip"):
                 return
             if cmd_lower in ("h", "help", "?"):
+                pick_line = (
+                    f"  [cyan]pick <N>[/]       assign a person from the visible list (1-{len(self._last_suggestions)})\n"
+                    if self._last_suggestions
+                    else ""
+                )
+                search_line = (
+                    f"  [cyan]search <query>[/] filter the catalog ({len(self.people)} entries) — `search` alone resets\n"
+                    if self.people
+                    else ""
+                )
                 self.console.print(
                     "\n[bold]Available commands:[/]\n"
                     f"  [cyan]1-{len(top)}[/]            play fragment N (WAV slice)\n"
                     '  [cyan]name <name>[/]    assign a real name to the speaker (e.g. `name Juan`)\n'
+                    f"{pick_line}"
+                    f"{search_line}"
                     "  [cyan]clear[/]          remove the current mapping\n"
                     "  [cyan]b[/], [cyan]back[/]        return to the list without changes\n"
                     "  [cyan]s[/], [cyan]skip[/]        same (alias)\n"
                     "  [cyan]?[/]              show this help\n"
                 )
                 continue
+
+            if cmd_lower.startswith("search"):
+                # `search <query>` swaps the visible suggestions for a
+                # substring + accent-fold filtered view; `pick <N>` then
+                # indexes into the new list. Bare `search` (no args)
+                # resets back to the default top-N candidates.
+                _, _, raw = cmd.partition(" ")
+                query = raw.strip()
+                if not query:
+                    self._last_suggestions = find_candidates(
+                        sp.id, sample_text, self.people, top_n=5
+                    )
+                    self._last_match_fields = [""] * len(self._last_suggestions)
+                    self._active_search_query = ""
+                    self.console.print(
+                        "[dim]Search cleared — showing default suggestions.[/]"
+                    )
+                    continue
+                if not self.people:
+                    self.console.print(
+                        "[yellow]The catalog is empty — nothing to search. "
+                        "Use `name <X>` to add the first person.[/]"
+                    )
+                    continue
+                results = search_people(query, self.people, limit=20)
+                if not results:
+                    self.console.print(
+                        f"[yellow]No matches for '{query}' in the catalog "
+                        f"({len(self.people)} entries). The current "
+                        f"suggestions are unchanged.[/]"
+                    )
+                    continue
+                self._last_suggestions = [p for (p, _) in results]
+                self._last_match_fields = [m for (_, m) in results]
+                self._active_search_query = query
+                continue
+
+            if cmd_lower.startswith("pick"):
+                # `pick 1`, `pick 2`, ...  → use a person from the catalog.
+                _, _, raw = cmd.partition(" ")
+                raw = raw.strip()
+                if not raw.isdigit():
+                    self.console.print(
+                        '[red]Usage: pick <N>  (e.g. `pick 1` to assign the first catalog suggestion)[/]'
+                    )
+                    continue
+                idx = int(raw)
+                if not self._last_suggestions:
+                    self.console.print(
+                        "[yellow]The catalog is empty — use `name <X>` to add the first person.[/]"
+                    )
+                    continue
+                if not (1 <= idx <= len(self._last_suggestions)):
+                    self.console.print(
+                        f"[red]No suggestion #{idx} (valid: 1-{len(self._last_suggestions)}).[/]"
+                    )
+                    continue
+                chosen = self._last_suggestions[idx - 1]
+                self._assign_name(sp, chosen.canonical, source="catalog")
+                return
 
             if cmd_lower.startswith("name"):
                 # 'name Juan' or 'name "Juan Perez"'
@@ -557,16 +675,7 @@ class Labeler:
                         '[red]Usage: name <name>  (e.g. `name Juan` or `name "Juan Perez"`)[/]'
                     )
                     continue
-                self.mapping[sp.id] = name
-                sp.current_name = name
-                # Save immediately — you never lose work on Ctrl+C.
-                write_speakers_toml(
-                    self.toml_path, self.mapping, self.speakers, self.session_id
-                )
-                self.console.print(
-                    f'[green]✓ {sp.id} → "{name}" saved to '
-                    f"{self.toml_path.name}[/]"
-                )
+                self._assign_name(sp, name, source="manual")
                 return
 
             if cmd_lower in ("clear", "unname"):
@@ -610,6 +719,98 @@ class Labeler:
                 f"[dim](use [bold]1-{len(top)}[/], [bold]name <X>[/], "
                 f"[bold]clear[/], [bold]back[/] or [bold]?[/] for help)[/]"
             )
+
+    # ---- Name assignment + catalog persistence -----
+
+    def _assign_name(self, sp: SpeakerInfo, raw_name: str, source: str) -> None:
+        """Single entry point for assigning a name to a speaker.
+
+        Args:
+            sp: the speaker being labeled.
+            raw_name: whatever the user typed (`name Robert`) OR the
+                canonical from a `pick` (already authoritative).
+            source: ``"manual"`` for `name <X>`, ``"catalog"`` for
+                `pick <N>`. Catalog picks skip the alias-resolution UI
+                because the canonical was chosen explicitly.
+
+        Side effects:
+            - Updates `self.mapping` and persists `<session>.speakers.toml`.
+            - If the name resolves to an existing catalog entry,
+              increments its `sample_count` and appends `session_id`.
+            - If the name is new and the user accepts, adds an entry to
+              the catalog and writes `people.toml`.
+        """
+        canonical, person = resolve_canonical(raw_name, self.people)
+
+        # Catalog picks always bypass the "did you mean..." prompt — the
+        # user just clicked a row. Manual entries that already match an
+        # alias get a one-line nudge so the user knows we normalized.
+        if source == "manual" and person is not None and canonical != raw_name:
+            self.console.print(
+                f"[cyan]ℹ️  '{raw_name}' is an alias for '[bold]{canonical}[/]' "
+                f"in your catalog — using the canonical name.[/]"
+            )
+
+        self.mapping[sp.id] = canonical
+        sp.current_name = canonical
+        write_speakers_toml(
+            self.toml_path, self.mapping, self.speakers, self.session_id
+        )
+        self.console.print(
+            f'[green]✓ {sp.id} → "{canonical}" saved to {self.toml_path.name}[/]'
+        )
+
+        if person is not None:
+            # Existing person: just refresh stats, no prompt.
+            if self.session_id not in person.sessions:
+                person.sessions.append(self.session_id)
+                person.sample_count = int(person.sample_count or 0) + 1
+                self._people_dirty = True
+            self._flush_people()
+            return
+
+        if source == "catalog":
+            # Should not happen (pick always resolves), but be defensive.
+            return
+
+        # Brand-new name → offer to add to the catalog.
+        try:
+            raw = Prompt.ask(
+                f"Add [bold]'{canonical}'[/] to your people catalog? [y/n]",
+                default="y",
+            )
+            answer = _sanitize(raw).lower()
+        except (KeyboardInterrupt, EOFError):
+            answer = "n"
+        if answer not in ("y", "yes"):
+            self.console.print(
+                f"[dim]Not adding to catalog. (You can do it manually by editing "
+                f"{self.people_path}.)[/]"
+            )
+            return
+        add_or_update_person(
+            self.people,
+            canonical=canonical,
+            session_id=self.session_id,
+        )
+        self._people_dirty = True
+        self._flush_people()
+        self.console.print(
+            f"[green]✓ added '[bold]{canonical}[/]' to {self.people_path.name}[/]"
+        )
+
+    def _flush_people(self) -> None:
+        """Persist the catalog if it has changed. Best-effort (never raises)."""
+        if not self._people_dirty:
+            return
+        try:
+            save_people(self.people, self.people_path)
+        except OSError as e:
+            self.console.print(
+                f"[yellow]⚠️  Could not save catalog to {self.people_path}: {e}[/]"
+            )
+            return
+        self._people_dirty = False
 
     def _show_fragments(
         self,
@@ -655,8 +856,54 @@ class Labeler:
                 txt,
             )
         self.console.print(table)
+
+        # Catalog suggestions / search results block. `_last_suggestions` is
+        # the single source of truth `pick <N>` indexes into — when a search
+        # is active we just swap the title and add a `Match` column showing
+        # which alias / field made each row hit. Without a search we keep
+        # the cleaner default layout.
+        if self._last_suggestions:
+            in_search = bool(self._active_search_query)
+            title = (
+                f"Search results for '{self._active_search_query}' "
+                f"({len(self._last_suggestions)} of {len(self.people)})"
+                if in_search
+                else f"Catalog suggestions (top {len(self._last_suggestions)} of {len(self.people)})"
+            )
+            sug = Table(
+                title=title,
+                show_lines=False,
+                title_style="dim",
+            )
+            sug.add_column("#", justify="right", style="dim")
+            sug.add_column("Canonical", style="green")
+            sug.add_column("Sessions", justify="right", style="cyan")
+            sug.add_column("Aliases", style="dim")
+            sug.add_column("First seen", style="dim")
+            if in_search:
+                sug.add_column("Match", style="yellow")
+            for i, p in enumerate(self._last_suggestions, 1):
+                aliases = ", ".join(p.aliases[:3])
+                if len(p.aliases) > 3:
+                    aliases += f", +{len(p.aliases) - 3}"
+                row = [
+                    str(i),
+                    p.canonical,
+                    str(int(p.sample_count or 0)),
+                    aliases or "—",
+                    p.first_seen or "—",
+                ]
+                if in_search:
+                    match = self._last_match_fields[i - 1] if i - 1 < len(self._last_match_fields) else ""
+                    row.append(match or "—")
+                sug.add_row(*row)
+            self.console.print(sug)
+
+        pick_hint = "[bold]pick <N>[/] · " if self._last_suggestions else ""
+        search_hint = "[bold]search <q>[/] · " if self.people else ""
         self.console.print(
             "\n[dim]Commands:[/] [bold]<N>[/] play · "
+            f"{pick_hint}{search_hint}"
             "[bold]name <X>[/] assign · [bold]clear[/] remove · "
             "[bold]back[/] return · [bold]?[/] help"
         )
@@ -705,7 +952,11 @@ class Labeler:
             return
         self.console.print(f"\n[cyan]🔁 Regenerating outputs for {self.session_id}...[/]")
         try:
-            outputs = re_finalize_session(self.sessions_root, self.session_id)
+            outputs = re_finalize_session(
+                self.sessions_root,
+                self.session_id,
+                people_path=self.people_path,
+            )
         except FileNotFoundError as e:
             self.console.print(f"[red]❌ {e}[/]")
             return
@@ -717,11 +968,22 @@ class Labeler:
 # ---------- Entry points ----------
 
 
-def label_speakers_cli(sessions_dir: Path, session_id: str) -> None:
-    """Entry point used from `jarvis/cli.py` (--label-speakers flag)."""
+def label_speakers_cli(
+    sessions_dir: Path,
+    session_id: str,
+    people_path: Path | None = None,
+) -> None:
+    """Entry point used from `jarvis/cli.py` (--label-speakers flag).
+
+    Args:
+        sessions_dir: root directory containing `<session_id>/`.
+        session_id: target session identifier.
+        people_path: optional override for the people catalog location.
+            Defaults to ``jarvis.people.default_people_path()`` (XDG).
+    """
     console = Console()
     try:
-        labeler = Labeler(console, sessions_dir, session_id)
+        labeler = Labeler(console, sessions_dir, session_id, people_path=people_path)
     except FileNotFoundError as e:
         console.print(f"[red]❌ {e}[/]")
         sys.exit(1)
@@ -745,8 +1007,9 @@ def _standalone_main() -> None:
     args = p.parse_args()
 
     sessions_dir = args.sessions_dir
+    people_path: Path | None = None
     if sessions_dir is None:
-        # Load config to resolve sessions_dir.
+        # Load config to resolve sessions_dir + the people catalog location.
         from .config import Config
         from .configfile import apply_config_data, load_config_file
 
@@ -754,8 +1017,9 @@ def _standalone_main() -> None:
         data, _ = load_config_file(None)
         apply_config_data(cfg, data)
         sessions_dir = cfg.paths.sessions_dir
+        people_path = cfg.paths.resolve_people_file()
 
-    label_speakers_cli(sessions_dir, args.session_id)
+    label_speakers_cli(sessions_dir, args.session_id, people_path=people_path)
 
 
 if __name__ == "__main__":

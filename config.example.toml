@@ -217,6 +217,14 @@ proper_nouns = [
 # Default: "~/Jarvis_Logs/temp_chunks"
 # temp_dir = "~/Jarvis_Logs/temp_chunks"
 
+# Cross-session people catalog. Created automatically the first time
+# you accept the "Add 'Bob' to your people catalog?" prompt in
+# --label-speakers. Stores canonical names + aliases so the rest of
+# Jarvis (re-finalize, --list-sessions, summaries, RAG) sees one
+# canonical spelling per person across every session.
+# Default: <XDG_CONFIG_HOME or ~/.config>/jarvis/people.toml
+# people_file = "~/.config/jarvis/people.toml"
+
 
 # ----------------------------------------------------------------------------
 # [diarize] — speaker attribution on the `others` side

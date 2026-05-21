@@ -263,6 +263,7 @@ class WhisperXDiarizer(Diarizer):
         try:
             result = subprocess.run(
                 cmd, env=env, timeout=self.cfg.timeout_s,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 check=False,
             )

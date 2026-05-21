@@ -318,7 +318,8 @@ class DualCapture:
                 stream_to_stdout=self.chunking,
             )
             self.mic_process = subprocess.Popen(
-                mic_cmd, stdout=stdout_target, stderr=subprocess.PIPE,
+                mic_cmd, stdin=subprocess.DEVNULL,
+                stdout=stdout_target, stderr=subprocess.PIPE,
                 start_new_session=True,
             )
 
@@ -332,7 +333,8 @@ class DualCapture:
                 stream_to_stdout=self.chunking,
             )
             self.monitor_process = subprocess.Popen(
-                monitor_cmd, stdout=stdout_target, stderr=subprocess.PIPE,
+                monitor_cmd, stdin=subprocess.DEVNULL,
+                stdout=stdout_target, stderr=subprocess.PIPE,
                 start_new_session=True,
             )
 

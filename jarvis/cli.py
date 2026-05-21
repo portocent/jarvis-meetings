@@ -2202,16 +2202,39 @@ def main() -> None:
             and not (writer.metadata.get("meeting_title") or "").strip()
             and sys.stdin.isatty()
         ):
-            printer("")
-            printer("📝 What was this meeting about? (Enter to skip)")
+            # Belt-and-suspenders: even though capture/WhisperX subprocesses
+            # now run with `stdin=DEVNULL`, anything else that touches the TTY
+            # during the session (a misbehaving lib, a child spawned via a
+            # hotkey, etc.) can leave it in raw mode. Symptom would be exactly
+            # the bug we're guarding against: at this prompt, typed chars
+            # don't echo and Enter doesn't submit. So we (1) re-enable
+            # ICANON/ECHO/ICRNL, (2) flush any stale bytes that may have been
+            # buffered while the TTY was non-canonical, and (3) swap the
+            # recording's SIGINT handler for the default one so Ctrl+C here
+            # raises KeyboardInterrupt cleanly (caught below) instead of
+            # taking the "Forced exit" path that aborts the session — outputs
+            # still get written after we leave this block.
+            from .label_speakers import _ensure_cooked_tty
+            _ensure_cooked_tty()
             try:
-                title_input = input("   Title: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                title_input = ""
-                printer("")  # newline after a possible ^C
-            if title_input:
-                writer.set_metadata(meeting_title=title_input)
-                printer(f'   → saved as "{title_input}"')
+                import termios
+                termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+            except Exception:
+                pass
+            prev_sigint = signal.signal(signal.SIGINT, signal.default_int_handler)
+            try:
+                printer("")
+                printer("📝 What was this meeting about? (Enter to skip)")
+                try:
+                    title_input = input("   Title: ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    title_input = ""
+                    printer("")  # newline after a possible ^C
+                if title_input:
+                    writer.set_metadata(meeting_title=title_input)
+                    printer(f'   → saved as "{title_input}"')
+            finally:
+                signal.signal(signal.SIGINT, prev_sigint)
 
         outputs = writer.finalize()
 

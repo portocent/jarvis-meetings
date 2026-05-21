@@ -99,7 +99,10 @@ def list_audio_devices() -> str:
         return (
             "macOS: run\n"
             "    ffmpeg -f avfoundation -list_devices true -i \"\"\n"
-            "and export JARVIS_MIC / JARVIS_MONITOR or use --mic-source / --monitor-source."
+            "Use the index from **AVFoundation audio devices** (not the video/camera list).\n"
+            "Set e.g.  export JARVIS_MONITOR=\":2\"   (leading colon = audio only; bare \"2\" "
+            "selects a camera and breaks ffmpeg).\n"
+            "Same for the mic:  export JARVIS_MIC=\":0\"  or --mic-source \":0\"."
         )
     if SYSTEM == "Windows":
         return (
@@ -252,6 +255,22 @@ def _resolve_pactl_name(value: str, candidates: list[str], kind: str) -> str:
     )
 
 
+def _macos_avfoundation_audio_spec(value: str) -> str:
+    """Normalize `-f avfoundation -i …` for **audio-only** capture.
+
+    ffmpeg treats a bare integer (e.g. ``3``) as a **video** device index, which
+    opens the camera and fails with framerate / I/O errors. Jarvis only needs
+    audio; the convention is ``:N`` = no video, audio device *N* (see
+    ``ffmpeg -h demuxer=avfoundation``).
+    """
+    s = value.strip()
+    if ":" in s:
+        return s
+    if s.isdigit():
+        return f":{s}"
+    return s
+
+
 def _macos_sources(
     mic_override: str | None = None,
     monitor_override: str | None = None,
@@ -264,6 +283,8 @@ def _macos_sources(
             "(e.g. BlackHole 2ch). Export JARVIS_MONITOR=:<index> with the avfoundation index "
             "or use --monitor-source. List devices with --list-sources."
         )
+    mic = _macos_avfoundation_audio_spec(mic)
+    monitor = _macos_avfoundation_audio_spec(monitor)
     return AudioSources(
         mic_input=mic, mic_format="avfoundation",
         monitor_input=monitor, monitor_format="avfoundation",

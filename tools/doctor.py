@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Jarvis doctor: validates that your installation is ready to run.
 
-Runs 14 actionable checks: detects uv, main .venv, importable deps
-(faster-whisper, pyannote, whisperx), CUDA libs at the correct version,
+Runs actionable checks: detects uv, main .venv, importable deps
+(faster-whisper, torchcodec on macOS, pyannote, whisperx), CUDA libs at the correct version,
 HF_TOKEN, access to gated HuggingFace models, GPU, ffmpeg, etc. Each
 check produces a clear message with the action needed to fix it if something fails.
 
@@ -54,7 +54,23 @@ class CheckResult:
 
 def _run(cmd: list[str], timeout: int = 5) -> tuple[int, str, str]:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        env = None
+        if sys.platform == "darwin":
+            try:
+                sys.path.insert(0, str(REPO_ROOT))
+                from jarvis.runtime_env import merge_darwin_dyld_for_subprocess
+
+                env = merge_darwin_dyld_for_subprocess(dict(os.environ))
+            except Exception:
+                env = None
+        r = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+            env=env,
+        )
         return r.returncode, r.stdout.strip(), r.stderr.strip()
     except (FileNotFoundError, subprocess.TimeoutExpired) as e:
         return -1, "", str(e)
@@ -186,6 +202,53 @@ def check_faster_whisper() -> CheckResult:
         "fail",
         detail=info,
         hint="./scripts/setup.sh",
+    )
+
+
+def check_torchcodec() -> CheckResult:
+    """torchcodec (pyannote 4.x) dlopens FFmpeg; macOS often needs Homebrew on DYLD path."""
+    if sys.platform != "darwin":
+        return CheckResult(
+            "torchcodec + FFmpeg (macOS)",
+            "skip",
+            detail="only checked on macOS",
+        )
+    py = _venv_python(VENV_MAIN)
+    if not py:
+        return CheckResult(
+            "torchcodec + FFmpeg (macOS)",
+            "skip",
+            detail=".venv does not exist",
+        )
+    code, out, err = _run(
+        [
+            str(py),
+            "-c",
+            "import torchcodec; print(getattr(torchcodec, '__version__', '?'))",
+        ],
+        timeout=60,
+    )
+    if code == 0:
+        ver = out.strip() or "?"
+        return CheckResult(
+            "torchcodec + FFmpeg (macOS)",
+            "ok",
+            detail=f"v{ver}",
+        )
+    blob = (err or out or "").strip()
+    if len(blob) > 500:
+        blob = blob[:500] + "…"
+    last = blob.splitlines()[-1] if blob else "import failed"
+    return CheckResult(
+        "torchcodec + FFmpeg (macOS)",
+        "fail",
+        detail=last,
+        hint=(
+            "brew install ffmpeg@7\n"
+            "(torchcodec 0.7 needs FFmpeg 7 SONAMEs; plain `brew install ffmpeg` is often v8.)\n"
+            "Keep `brew install ffmpeg` for the ffmpeg/ffplay binaries used by capture.\n"
+            "Run via ./jarvis-cli or see jarvis/runtime_env.py. Opt out: JARVIS_NO_DARWIN_DYLD_PATCH=1"
+        ),
     )
 
 
@@ -447,6 +510,16 @@ def main() -> int:
         for name in ("C_RESET", "C_GREEN", "C_RED", "C_YELLOW", "C_BLUE", "C_DIM"):
             globals()[name] = ""
 
+    # torchcodec (pyannote) needs Homebrew FFmpeg dylibs on DYLD path (uv/venv Python).
+    if sys.platform == "darwin":
+        try:
+            sys.path.insert(0, str(REPO_ROOT))
+            from jarvis.runtime_env import apply_darwin_dyld_for_torchcodec
+
+            apply_darwin_dyld_for_torchcodec()
+        except Exception:
+            pass
+
     print(f"{C_BLUE}🔍 Jarvis doctor{C_RESET}\n")
 
     checks: list[Callable[[], CheckResult]] = [
@@ -455,6 +528,7 @@ def main() -> int:
         lambda: check_venv(VENV_MAIN, "Main venv"),
         check_jarvis_importable,
         check_faster_whisper,
+        check_torchcodec,
         check_pyannote,
         check_cuda_libs,
         check_gpu_nvidia,

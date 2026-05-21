@@ -256,6 +256,10 @@ class WhisperXDiarizer(Diarizer):
 
         # Pass HF_TOKEN to the subprocess: it reads it from the parent's environ.
         env = os.environ.copy()
+        if sys.platform == "darwin":
+            from .runtime_env import merge_darwin_dyld_for_subprocess
+
+            env = merge_darwin_dyld_for_subprocess(env)
         try:
             result = subprocess.run(
                 cmd, env=env, timeout=self.cfg.timeout_s,

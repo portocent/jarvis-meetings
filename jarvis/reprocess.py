@@ -1,6 +1,6 @@
-"""Full WhisperX reprocess: helper shared between live and offline flows.
+"""Offline session reprocessing: WhisperX (full ASR re-pass) and pyannote-only.
 
-Conceptually, the "live with `--diarize whisperx`" flow and the offline
+**WhisperX** — the "live with `--diarize whisperx`" flow and the offline
 "`--reprocess-whisperx`" flow produce the SAME final output. The live
 streaming is only visual feedback during recording; on shutdown, WhisperX
 always re-transcribes both WAVs (mic + others) from scratch to obtain:
@@ -21,6 +21,11 @@ The only difference between the two flows:
 This unification guarantees that `--diarize whisperx` and
 `--reprocess-whisperx` produce equivalent outputs on the same audio (modulo
 backups and capture/VAD metrics, which only exist in live).
+
+**Pyannote** — `--reprocess-pyannote` keeps the existing transcript segments
+from the session JSON and only re-runs the pyannote pipeline over
+``<session>.others.wav``, then regenerates MD/TXT/SRT/JSON (same contract as
+live ``--diarize pyannote`` at session close). Does **not** re-transcribe.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ from pathlib import Path
 from typing import Callable
 
 from .config import Config, resolve_device
-from .diarize import SpeakerProfile, write_speakers_template
+from .diarize import SpeakerProfile, make_diarizer, write_speakers_template
 from .diarize_whisperx import WhisperXDiarizer
 from .storage import SessionWriter, resolve_session_dir, write_metrics
 from .transcribe import TranscribedSegment
@@ -327,6 +332,187 @@ def reprocess_session_with_whisperx(
             segments=all_segments,
             capture_metrics={},  # no capture metrics during reprocess
             transcriber_metrics={},
+            session_id=session_id,
+            duration_s=duration_s,
+        )
+        outputs["metrics"] = metrics_path
+        printer(f"   • metrics: {metrics_path}")
+    except Exception as e:
+        printer(f"⚠️  Could not write metrics.json: {e}", file=sys.stderr)
+
+    return outputs
+
+
+def reprocess_session_with_pyannote(
+    cfg: Config,
+    session_id: str,
+    printer: Callable[[str], None] = print,
+) -> dict[str, Path]:
+    """Re-run pyannote on ``others.wav`` and regenerate outputs (no ASR re-pass).
+
+    Keeps segment text and timestamps from the session JSON; only refreshes
+    ``speaker_id`` on ``speaker == "others"`` rows by overlap with the
+    pyannote timeline (same as live ``--diarize pyannote`` at session close).
+
+    Args:
+        cfg: applied Config (``sessions_dir``, ``diarize.pyannote``, …).
+        session_id: e.g. ``session_20260519_093222``.
+        printer: user-visible log sink.
+
+    Returns:
+        Paths written (same keys as ``SessionWriter.finalize()``), or ``{}``
+        on early abort.
+
+    Raises:
+        FileNotFoundError: missing ``others.wav`` or session JSON.
+        RuntimeError: pyannote backend unavailable (import / HF).
+    """
+    sessions_root = cfg.paths.sessions_dir
+    try:
+        session_dir = resolve_session_dir(sessions_root, session_id, must_exist=False)
+    except FileNotFoundError:
+        session_dir = sessions_root / session_id
+
+    others_wav = session_dir / f"{session_id}.others.wav"
+    json_path = session_dir / f"{session_id}.json"
+
+    if not others_wav.exists() or others_wav.stat().st_size <= 44:
+        raise FileNotFoundError(
+            f"No usable `{session_id}.others.wav` in {session_dir}. "
+            "Pyannote needs the system-audio master WAV."
+        )
+    if not json_path.exists():
+        raise FileNotFoundError(f"Missing {json_path.name}; cannot load segments.")
+
+    original_metadata: dict = {}
+    original_bookmarks: list = []
+    data: dict = {}
+    try:
+        with open(json_path, encoding="utf-8") as f:
+            data = json.load(f)
+        original_metadata = data.get("metadata", {}) or {}
+        original_bookmarks = data.get("bookmarks", []) or []
+        backup_ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_path = json_path.with_suffix(f".json.bak.{backup_ts}")
+        try:
+            backup_path.write_bytes(json_path.read_bytes())
+            printer(f"💾 Backup of the original JSON: {backup_path.name}")
+        except OSError as e:
+            printer(f"⚠️  Could not back up {json_path.name}: {e}")
+    except (OSError, json.JSONDecodeError) as e:
+        raise FileNotFoundError(f"Cannot read session JSON: {e}") from e
+
+    raw_segments = data.get("segments", []) or []
+    segments: list[TranscribedSegment] = [
+        TranscribedSegment(
+            speaker=s.get("speaker", "others"),
+            start=float(s.get("start", 0.0)),
+            end=float(s.get("end", 0.0)),
+            text=s.get("text", ""),
+            lang=s.get("lang", ""),
+            timestamp=s.get("timestamp", ""),
+            no_speech_prob=float(s.get("no_speech_prob", 0.0)),
+            avg_logprob=float(s.get("avg_logprob", 0.0)),
+            speaker_id=s.get("speaker_id"),
+        )
+        for s in raw_segments
+    ]
+
+    n_others = sum(1 for s in segments if s.speaker == "others")
+    if n_others == 0:
+        printer(
+            "❌ No segments with speaker='others'; pyannote aligns only the "
+            "system-audio side. Nothing to do."
+        )
+        return {}
+
+    try:
+        diarizer = make_diarizer("pyannote", pyannote_cfg=cfg.diarize.pyannote)
+    except RuntimeError as e:
+        raise RuntimeError(str(e)) from e
+
+    if not getattr(diarizer, "enabled", False):
+        printer("❌ pyannote diarizer is not available (noop?). Check pyannote.audio install.")
+        return {}
+
+    printer(f"🔁 Pyannote reprocess of {session_id}")
+    printer(f"   • session_dir: {session_dir}")
+    printer(f"   • others.wav:  {others_wav.name}")
+    printer(f"   • segments:    {len(segments)} total ({n_others} on `others`)")
+
+    profiles = diarizer.diarize(others_wav, segments, speaker_role="others")
+    printer(f"   ✓ pyannote: {len(profiles)} speaker profile(s).")
+
+    duration_s = max((s.end for s in segments), default=0.0)
+    writer = SessionWriter(
+        session_dir=session_dir,
+        session_id=session_id,
+        log_dir=cfg.paths.log_dir or session_dir,
+    )
+    writer.segments = segments
+    writer.bookmarks = original_bookmarks
+    writer.metadata = {
+        **original_metadata,
+        "duration_s": round(duration_s, 2),
+        "diarize_backend": "pyannote",
+        "reprocessed_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "reprocessed_with": "pyannote",
+    }
+    if not writer.metadata.get("language"):
+        writer.metadata["language"] = (
+            original_metadata.get("language")
+            or cfg.whisper.language
+            or "en"
+        )
+
+    writer.speakers = profiles
+    outputs = writer.finalize()
+    printer(f"📦 Session {session_id} regenerated:")
+    for kind, path in outputs.items():
+        printer(f"   • {kind}: {path}")
+
+    speakers_toml_path = write_speakers_template(
+        session_dir, session_id, profiles, overwrite=False
+    )
+    if speakers_toml_path:
+        outputs["speakers_toml"] = speakers_toml_path
+        printer(f"   • speakers_toml: {speakers_toml_path}")
+        printer(
+            f"     ✏️  Assign real names to the SPEAKER_XX entries. Two options:\n"
+            f"        A) interactive:\n"
+            f"             ./jarvis-cli --label-speakers {session_id}\n"
+            f"        B) edit the .toml by hand, then:\n"
+            f"             ./jarvis-cli --re-finalize {session_id}"
+        )
+    elif profiles:
+        printer(
+            f"   ℹ️  `{session_id}.speakers.toml` already exists; not overwritten. "
+            f"Delete it and re-run `--reprocess-pyannote` if you need a fresh template."
+        )
+
+    try:
+        transcriber_metrics: dict = {}
+        old_metrics = session_dir / f"{session_id}.metrics.json"
+        if old_metrics.exists():
+            try:
+                om = json.loads(old_metrics.read_text(encoding="utf-8"))
+                w = om.get("whisper", {})
+                transcriber_metrics = {
+                    "temperature_fallback_count": int(
+                        w.get("temperature_fallback_count", 0) or 0
+                    ),
+                    "temperature_fallback_by_step": dict(
+                        w.get("temperature_fallback_by_step", {}) or {}
+                    ),
+                }
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                pass
+
+        metrics_path = write_metrics(
+            path=session_dir / f"{session_id}.metrics.json",
+            segments=segments,
+            capture_metrics={},
+            transcriber_metrics=transcriber_metrics,
             session_id=session_id,
             duration_s=duration_s,
         )

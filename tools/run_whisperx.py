@@ -122,6 +122,14 @@ def main() -> None:
     else:
         effective_threads = 0
 
+    # torchcodec (pyannote, transitive) must find Homebrew FFmpeg *.dylib on macOS.
+    _repo = Path(__file__).resolve().parent.parent
+    if str(_repo) not in sys.path:
+        sys.path.insert(0, str(_repo))
+    from jarvis.runtime_env import apply_darwin_dyld_for_torchcodec  # noqa: E402
+
+    apply_darwin_dyld_for_torchcodec()
+
     # Heavy imports after validating argv and setting env.
     import whisperx
     from whisperx.diarize import DiarizationPipeline, assign_word_speakers

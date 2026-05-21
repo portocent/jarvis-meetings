@@ -247,6 +247,11 @@ class WhisperXDiarizer(Diarizer):
             cmd += ["--max-speakers", str(max_sp)]
         if self.cfg.diar_model:
             cmd += ["--diar-model", self.cfg.diar_model]
+        # Privacy / quota knob: how often the runner is allowed to actually
+        # hit Hugging Face to check for new model versions. Within this
+        # window, pyannote loads from `~/.cache/huggingface/` and makes zero
+        # outbound HTTP. Default 30 days (set in WhisperXConfig).
+        cmd += ["--update-check-days", str(self.cfg.update_check_days)]
 
         print(
             f"🔁 WhisperX: running re-pass ({model}, {device}, {compute_type}) "

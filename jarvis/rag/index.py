@@ -309,10 +309,33 @@ def _append_chunks(
 def _existing_chunk_ids(paths: IndexPaths) -> set[str]:
     """Read ``<name>.leann.passages.jsonl`` and return the set of stored IDs.
 
-    LEANN writes one JSON object per line; the ``id`` field is what we
-    used at ``add_text(..., metadata={"id": ...})`` time. If the file is
-    missing or unreadable, return an empty set (safe — at worst we get
-    a duplicate-ID error from LEANN that surfaces clearly).
+    LEANN writes one JSON object per line. Historically the top-level
+    ``id`` field carried the semantic chunk_id we used at
+    ``add_text(..., metadata={"id": ...})`` time
+    (e.g. ``"turn:session_20260519_100318:42"``), and that was enough.
+
+    Newer LEANN releases assign their own numeric passage id at the
+    top level (``"6558"``) and keep our metadata untouched underneath.
+    The semantic id we pass in ``metadata["id"]`` is therefore
+    overwritten in-place too. To dedup correctly across both formats
+    we:
+
+    1. Trust ``obj["id"]`` only when it actually *looks* semantic
+       (contains a ``":"`` — all four chunk-id schemes do:
+       ``summary:<sid>``, ``decision:<sid>:N``, ``action:<sid>:N``,
+       ``turn:<sid>:N``).
+    2. Otherwise reconstruct it from
+       ``obj["metadata"]`` using ``type`` + ``session_id`` (+ the
+       per-type counter that the chunker stores explicitly:
+       ``decision_idx`` / ``action_idx`` / ``chunk_idx``).
+
+    Falling back this way keeps incremental ``--reindex`` from
+    re-embedding the same chunks on every run when the index was
+    written by a newer LEANN version.
+
+    If the file is missing or unreadable, return an empty set (safe —
+    at worst we get a duplicate-ID error from LEANN that surfaces
+    clearly).
     """
     passages = paths.base_dir / f"{paths.name}.leann.passages.jsonl"
     if not passages.exists():
@@ -330,11 +353,56 @@ def _existing_chunk_ids(paths: IndexPaths) -> set[str]:
                     obj = _json.loads(line)
                 except _json.JSONDecodeError:
                     continue
-                if isinstance(obj, dict) and "id" in obj:
-                    out.add(str(obj["id"]))
+                if not isinstance(obj, dict):
+                    continue
+                raw_id = obj.get("id")
+                if isinstance(raw_id, str) and ":" in raw_id:
+                    out.add(raw_id)
+                    continue
+                meta = obj.get("metadata") or {}
+                if not isinstance(meta, dict):
+                    continue
+                reconstructed = _semantic_chunk_id_from_metadata(meta)
+                if reconstructed:
+                    out.add(reconstructed)
     except OSError:
         return set()
     return out
+
+
+def _semantic_chunk_id_from_metadata(meta: dict[str, Any]) -> str | None:
+    """Rebuild the chunk_id the chunker originally assigned.
+
+    Mirrors the four constructors in :mod:`jarvis.rag.chunker`:
+
+    - ``type == "summary"``      → ``summary:<session_id>``
+    - ``type == "decision"``     → ``decision:<session_id>:<decision_idx>``
+    - ``type == "action_item"``  → ``action:<session_id>:<action_idx>``
+    - ``type == "transcript"``   → ``turn:<session_id>:<chunk_idx>``
+
+    Returns ``None`` if the metadata does not have enough information
+    (older chunks, hand-written rows, etc.) — the caller treats that as
+    "not in the index", which only causes a duplicate write at worst.
+    """
+    sid = meta.get("session_id")
+    if not isinstance(sid, str) or not sid:
+        return None
+    t = meta.get("type")
+    if t == "summary":
+        return f"summary:{sid}"
+    if t == "decision":
+        idx = meta.get("decision_idx")
+        if isinstance(idx, int):
+            return f"decision:{sid}:{idx}"
+    if t == "action_item":
+        idx = meta.get("action_idx")
+        if isinstance(idx, int):
+            return f"action:{sid}:{idx}"
+    if t == "transcript":
+        idx = meta.get("chunk_idx")
+        if isinstance(idx, int):
+            return f"turn:{sid}:{idx}"
+    return None
 
 
 def indexed_session_ids(cfg: Config) -> set[str] | None:
@@ -342,7 +410,17 @@ def indexed_session_ids(cfg: Config) -> set[str] | None:
 
     Used by ``--list-sessions`` to mark indexed sessions without invoking
     LEANN. We read ``passages.jsonl`` (the same file ``_existing_chunk_ids``
-    parses) and extract ``metadata.session_id`` from each row.
+    parses) and extract the session_id from each row.
+
+    Three paths to that session_id, in order of preference:
+
+    1. ``obj["metadata"]["session_id"]`` — what the chunker always
+       writes. **This is the only reliable source on newer LEANN
+       versions** that renumber the top-level ``id`` and drop our
+       semantic id from the top level.
+    2. ``obj["session_id"]`` — legacy top-level field (old rows).
+    3. Parse it out of a semantic top-level ``id`` like
+       ``"summary:<sid>"`` / ``"turn:<sid>:N"`` (also legacy).
 
     Returns:
         - A set of session IDs when the index exists and is readable.
@@ -373,12 +451,12 @@ def indexed_session_ids(cfg: Config) -> set[str] | None:
                     continue
                 if not isinstance(obj, dict):
                     continue
-                # Two paths to a session_id, in order of preference:
-                #   1. explicit `session_id` in chunk metadata (chunker.py
-                #      always writes it),
-                #   2. fallback: parse it out of the `id` field
-                #      ("summary:<id>", "decision:<id>:N", "turn:<id>:N").
-                sid = obj.get("session_id")
+                sid: Any = None
+                meta = obj.get("metadata")
+                if isinstance(meta, dict):
+                    sid = meta.get("session_id")
+                if not sid:
+                    sid = obj.get("session_id")
                 if not sid:
                     raw_id = obj.get("id", "")
                     if isinstance(raw_id, str) and ":" in raw_id:

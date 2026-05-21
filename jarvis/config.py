@@ -203,6 +203,14 @@ class WhisperXConfig:
     hf_token_env: str = "HF_TOKEN"
     # Subprocess timeout (seconds). Audios >2h may need more.
     timeout_s: int = 1800
+    # How many days to wait between online "is there a new version?" checks
+    # against Hugging Face for the pyannote pipelines. Within the window the
+    # runner sets HF_HUB_OFFLINE=1 and uses whatever is in
+    # `~/.cache/huggingface/hub/` — zero outbound HTTP. A timestamp per repo
+    # is kept in `~/.cache/jarvis/hf_last_check.json` (created automatically).
+    # Set to 0 to always check (legacy behavior); set to a huge number (e.g.
+    # 36500) to effectively never check after the first successful download.
+    update_check_days: int = 30
 
 
 @dataclass

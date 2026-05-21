@@ -108,6 +108,7 @@ _WHISPERX_KEYS: dict[str, Any] = {
     "diar_model": "optional_str",
     "hf_token_env": str,
     "timeout_s": int,
+    "update_check_days": int,
 }
 
 _LLM_KEYS: dict[str, Any] = {
@@ -586,6 +587,10 @@ proper_nouns = [
 # device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)
 # diar_model = "pyannote/speaker-diarization-3.1"   # optional, overrides the model
 # timeout_s = 1800
+# update_check_days = 30        # how many days between online "is there a new version?" checks
+                                # against Hugging Face for pyannote models. Within the window the
+                                # runner sets HF_HUB_OFFLINE=1 and uses ~/.cache/huggingface/ only
+                                # (zero outbound HTTP). 0 = always check (legacy). Big number = never.
 
 [llm]
 # AI layer (§5.17), PROVIDER-AGNOSTIC. The post-session pipeline (§5.18)

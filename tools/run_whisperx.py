@@ -57,9 +57,156 @@ def log(msg: str) -> None:
     print(f"[whisperx-runner] {msg}", file=sys.stderr, flush=True)
 
 
+def warn(msg: str) -> None:
+    print(f"[whisperx-runner] ⚠️  {msg}", file=sys.stderr, flush=True)
+
+
 def die(msg: str, code: int = 1) -> "NoReturn":  # type: ignore[name-defined]
     print(f"[whisperx-runner] ❌ {msg}", file=sys.stderr, flush=True)
     sys.exit(code)
+
+
+# Persistent record of when each pyannote repo was last successfully verified
+# against Hugging Face. Used to decide if the next run can stay offline (no
+# outbound HTTP) or needs to call HF for an update check. The file is a simple
+# `{"<repo_id>": <unix_ts_float>, ...}`.
+_LAST_CHECK_FILE = Path.home() / ".cache" / "jarvis" / "hf_last_check.json"
+
+
+def _required_pyannote_repos(diar_model: str | None) -> list[str]:
+    """Repos that pyannote/WhisperX will load at runtime.
+
+    The diarization pipeline composes a segmentation model and an embedder
+    inside its config; the safest minimal set to track for cache freshness
+    is the top-level pipeline plus the segmentation model that every
+    pyannote 3.x pipeline pulls in transitively.
+    """
+    return [
+        "pyannote/segmentation-3.0",
+        diar_model or "pyannote/speaker-diarization-community-1",
+    ]
+
+
+def _hf_cache_dir_for(repo_id: str) -> Path:
+    """Local cache directory `huggingface_hub` uses for a given repo."""
+    return Path.home() / ".cache" / "huggingface" / "hub" / (
+        f"models--{repo_id.replace('/', '--')}"
+    )
+
+
+def _is_repo_cached(repo_id: str) -> bool:
+    """True if the user has *something* on disk for `repo_id` (snapshot dir
+    with at least one entry). We delegate exact integrity to huggingface_hub
+    at load time; this only guards the decision to attempt offline."""
+    d = _hf_cache_dir_for(repo_id)
+    if not d.is_dir():
+        return False
+    snap = d / "snapshots"
+    try:
+        return snap.is_dir() and any(snap.iterdir())
+    except OSError:
+        return False
+
+
+def _has_pyannote_cache() -> bool:
+    """Backwards-compatible heuristic kept for the early `die()` message:
+    do we have any pyannote model on disk to fall back to?"""
+    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    if not hub.is_dir():
+        return False
+    try:
+        return any(p.name.startswith("models--pyannote--") for p in hub.iterdir())
+    except OSError:
+        return False
+
+
+def _read_last_check() -> dict:
+    try:
+        return json.loads(_LAST_CHECK_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_last_check(data: dict) -> None:
+    try:
+        _LAST_CHECK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _LAST_CHECK_FILE.write_text(
+            json.dumps(data, indent=2, sort_keys=True), encoding="utf-8",
+        )
+    except OSError:
+        # Best-effort: a permissions/space issue here just degrades to the
+        # "go online next time" path; no need to fail the session.
+        pass
+
+
+def _should_go_online(repos: list[str], update_days: int) -> "tuple[bool, str]":
+    """Decide whether this run needs to actually contact Hugging Face.
+
+    Returns `(need_online, human_readable_reason)`.
+
+    Need online if either:
+      - any repo is missing from the local cache (must download), or
+      - any repo has never been verified, or
+      - any repo's last verification is older than `update_days`.
+
+    A negative `update_days` (or 0) disables the timer (every run checks).
+    """
+    if update_days <= 0:
+        return True, "update_check_days disabled (always check)"
+    last_check = _read_last_check()
+    now = time.time()
+    for repo in repos:
+        if not _is_repo_cached(repo):
+            return True, f"{repo} not cached locally"
+        last_ts = float(last_check.get(repo, 0.0) or 0.0)
+        if last_ts <= 0:
+            return True, f"{repo} never verified online"
+        age_days = (now - last_ts) / 86400.0
+        if age_days > update_days:
+            return True, f"{repo} last checked {age_days:.0f}d ago (> {update_days}d)"
+    return False, f"all repos cached & checked within {update_days}d"
+
+
+def _record_successful_check(repos: list[str]) -> None:
+    """Persist a fresh timestamp for every repo we just confirmed online."""
+    data = _read_last_check()
+    now = time.time()
+    for r in repos:
+        if _is_repo_cached(r):
+            data[r] = now
+    _write_last_check(data)
+
+
+def _looks_like_network_or_auth_error(exc: BaseException) -> bool:
+    """Decide if an exception from `Pipeline.from_pretrained` smells like a
+    transient network/auth/gated failure rather than a programming bug.
+
+    Used to decide whether to retry the pipeline load in offline mode after a
+    failure. Conservative: when in doubt, return False and let the normal
+    error path raise — better to surface a real bug loudly than to silently
+    fall back to a stale cache.
+    """
+    name = type(exc).__name__
+    # huggingface_hub raises HfHubHTTPError / GatedRepoError / RepositoryNotFoundError
+    # / RevisionNotFoundError / LocalEntryNotFoundError; requests raises
+    # ConnectionError / Timeout; urllib3 raises MaxRetryError. We match by
+    # name to avoid importing huggingface_hub just for an isinstance() check
+    # (the import is heavy and only reachable after pyannote loads).
+    suspicious = {
+        "HfHubHTTPError", "GatedRepoError", "RepositoryNotFoundError",
+        "RevisionNotFoundError", "LocalEntryNotFoundError",
+        "ConnectionError", "ConnectTimeout", "ReadTimeout", "Timeout",
+        "MaxRetryError", "SSLError",
+    }
+    if name in suspicious:
+        return True
+    # Walk the cause/context chain in case it's wrapped (pyannote wraps a lot).
+    for attr in ("__cause__", "__context__"):
+        nested = getattr(exc, attr, None)
+        if nested is not None and nested is not exc:
+            if _looks_like_network_or_auth_error(nested):
+                return True
+    return False
 
 
 def parse_args() -> argparse.Namespace:
@@ -87,6 +234,13 @@ def parse_args() -> argparse.Namespace:
         "--diar-model", default=None,
         help="Override for the diarization pipeline (default: whatever WhisperX picks).",
     )
+    p.add_argument(
+        "--update-check-days", type=int, default=30,
+        help="Days to wait between online update checks against Hugging Face "
+             "for pyannote models. Within the window the runner sets "
+             "HF_HUB_OFFLINE=1 and uses only the local cache (zero outbound "
+             "HTTP). Default 30. Use 0 to always check.",
+    )
     return p.parse_args()
 
 
@@ -111,9 +265,47 @@ def main() -> None:
 
     if not args.audio.exists():
         die(f"Audio does not exist: {args.audio}")
-    hf_token = os.environ.get(args.hf_token_env)
-    if not hf_token:
-        die(f"Missing the Hugging Face token in ${args.hf_token_env}")
+    # Decide whether this run is allowed to talk to Hugging Face at all.
+    # Privacy/quota policy: stay offline if every required pyannote repo is
+    # already cached and has been verified online within `update_check_days`.
+    # The runner records a per-repo timestamp under ~/.cache/jarvis/.
+    #
+    # Behavior matrix (token × cache × freshness):
+    #
+    #     online window expired or cache missing:
+    #         token present  → try online; on network/auth error, fall back
+    #                          to offline+warn IF any cache exists, else die.
+    #         token absent   → if any cache exists, warn and run offline;
+    #                          else die with an actionable message.
+    #
+    #     online window still fresh (default 30d) AND cache complete:
+    #         token present  → respect the policy, force HF_HUB_OFFLINE=1,
+    #                          log a one-liner so the user can audit.
+    #         token absent   → same as above (offline is the default anyway).
+    hf_token = os.environ.get(args.hf_token_env) or None
+    repos_needed = _required_pyannote_repos(args.diar_model)
+    need_online, online_reason = _should_go_online(repos_needed, args.update_check_days)
+
+    if need_online and not hf_token:
+        if not _has_pyannote_cache():
+            die(
+                f"Missing the Hugging Face token in ${args.hf_token_env} "
+                f"and no pyannote models cached in ~/.cache/huggingface/. "
+                f"Set the token once (see README) or run `huggingface-cli login` "
+                f"so the gated pyannote pipelines can download."
+            )
+        warn(
+            f"No ${args.hf_token_env} and HF check needed ({online_reason}); "
+            f"running offline (HF_HUB_OFFLINE=1). To pick up model updates "
+            f"in the future, set the token again."
+        )
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        need_online = False
+    elif not need_online:
+        # Quiet, audit-friendly: one log line so the user can see why this
+        # session did not phone home.
+        log(f"HF offline policy: {online_reason}; no outbound check this run.")
+        os.environ["HF_HUB_OFFLINE"] = "1"
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
 
     # Set up threading BEFORE heavy imports (BLAS/OpenMP read env vars at init).
@@ -220,19 +412,57 @@ def main() -> None:
     # --- Diarization ---
     t_d = time.monotonic()
     # API compat: WhisperX < 3.x used `use_auth_token`, 3.x+ uses `token`.
-    diar = None
-    last_err: Exception | None = None
+    # Also: tolerate network/auth/gated failures when the model is already in
+    # the local HF cache — fall back to HF_HUB_OFFLINE=1 and retry instead of
+    # aborting the session (the user can still diarize with whatever they
+    # downloaded last; we surface a clear warning so they know to set the
+    # token next time they want updates).
     kwargs_extra: dict = {"device": args.device}
     if args.diar_model:
         kwargs_extra["model_name"] = args.diar_model
-    for kw in ("token", "use_auth_token"):
-        try:
-            diar = DiarizationPipeline(**{kw: hf_token}, **kwargs_extra)
-            break
-        except TypeError as e:
-            last_err = e
+
+    def _build_pipeline(token_value: str | None) -> "tuple[object | None, Exception | None]":
+        """Try `token=…` first (WhisperX 3.x+), then `use_auth_token=…` (<3.x).
+        Returns `(pipeline, None)` on success or `(None, last_exception)`."""
+        last: Exception | None = None
+        for kw in ("token", "use_auth_token"):
+            try:
+                return DiarizationPipeline(**{kw: token_value}, **kwargs_extra), None
+            except TypeError as e:
+                last = e  # signature mismatch → try the next kwarg name
+            except Exception as e:
+                # A real load error (network, auth, file not found in cache):
+                # bubble up so the caller decides whether to retry offline.
+                return None, e
+        return None, last
+
+    went_online = os.environ.get("HF_HUB_OFFLINE") != "1"
+    diar, load_err = _build_pipeline(hf_token)
+    if diar is None and load_err is not None and _looks_like_network_or_auth_error(load_err):
+        if _has_pyannote_cache() and os.environ.get("HF_HUB_OFFLINE") != "1":
+            warn(
+                f"Could not reach Hugging Face ({type(load_err).__name__}: "
+                f"{load_err}). Falling back to the cached pyannote models "
+                f"(HF_HUB_OFFLINE=1); diarization will use whatever you have "
+                f"locally. No session data lost."
+            )
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            went_online = False
+            # Pass `token=None` on the offline retry so huggingface_hub doesn't
+            # try to validate it; the cache lookup doesn't need it.
+            diar, load_err = _build_pipeline(None)
     if diar is None:
-        die(f"DiarizationPipeline accepted neither `token=` nor `use_auth_token=`: {last_err}")
+        die(
+            f"DiarizationPipeline could not be loaded: "
+            f"{type(load_err).__name__ if load_err else 'unknown'}: {load_err}"
+        )
+
+    # We successfully loaded the pipeline AND we did so online → bump the
+    # per-repo timestamps so the next runs can stay offline. We don't write
+    # on the offline fallback path, because there we never actually verified
+    # against HF.
+    if went_online:
+        _record_successful_check(repos_needed)
 
     diar_call_kwargs: dict = {}
     if args.num_speakers:

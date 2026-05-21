@@ -203,6 +203,17 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--reprocess-pyannote", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: reload segments from `<session>.json`, run the "
+            "pyannote diarizer on `<session>.others.wav` only (no re-transcription), "
+            "and regenerate MD/TXT/SRT/JSON/.metrics.json — same as live "
+            "`--diarize pyannote` at session close. Requires HF_TOKEN and "
+            "`others.wav`. Use --num-speakers/--min-speakers/--max-speakers as hints. "
+            "Mutually exclusive with --reprocess-whisperx."
+        ),
+    )
+    p.add_argument(
         "--label-speakers", metavar="SESSION_ID",
         help=(
             "Interactive mode: opens a `rich` TUI that lists the "
@@ -1722,6 +1733,40 @@ def main() -> None:
             print(f"   cost:      ${response.cost_usd:.6f} USD")
         print(f"   stop:      {response.stop_reason or '(unknown)'}")
         print(f"   actual model: {response.model}")
+        sys.exit(0)
+
+    # --reprocess-whisperx / --reprocess-pyannote: offline session tools.
+    if args.reprocess_whisperx and args.reprocess_pyannote:
+        print("❌ Use only one of --reprocess-whisperx or --reprocess-pyannote.")
+        sys.exit(2)
+
+    if args.reprocess_pyannote:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        _apply_args(cfg, args)
+        cuda_paths = setup_cuda_libs()
+        if cuda_paths:
+            print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
+
+        from .reprocess import reprocess_session_with_pyannote
+
+        try:
+            reprocess_session_with_pyannote(
+                cfg=cfg,
+                session_id=args.reprocess_pyannote,
+                printer=print,
+            )
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        except RuntimeError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
         sys.exit(0)
 
     # --reprocess-whisperx: re-transcribes both WAVs from scratch and

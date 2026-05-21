@@ -50,7 +50,7 @@ assistant/
 │   ├── diarize.py            # Diarizer interface + write_speakers_template
 │   ├── diarize_pyannote.py   # pyannote-audio backend (lazy)
 │   ├── diarize_whisperx.py   # WhisperX backend (subprocess + run_on_wav)
-│   ├── reprocess.py          # --reprocess-whisperx + shared helper
+│   ├── reprocess.py          # --reprocess-whisperx / --reprocess-pyannote + helpers
 │   ├── label_speakers.py     # interactive TUI for --label-speakers
 │   ├── llm/                  # AI layer (§5.17): provider-agnostic client
 │   │   ├── client.py         #   LLMClient ABC + Response + 5 exceptions
@@ -126,6 +126,7 @@ are missing**, but the full list is:
 |---|---|
 | Record a meeting with word-level diarization | `./jarvis-cli --diarize whisperx` |
 | Re-process an old session with WhisperX | `./jarvis-cli --reprocess-whisperx <id>` |
+| Re-run pyannote only (keep transcript, fix `others` diarization) | `./jarvis-cli --reprocess-pyannote <id>` |
 | Label speakers while listening to audio (TUI) | `./jarvis-cli --label-speakers <id>` |
 | Regenerate MD/TXT/SRT after editing the `.speakers.toml` | `./jarvis-cli --re-finalize <id>` |
 | Rename a session after the fact (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
@@ -498,7 +499,7 @@ Every session lives in its own folder under `~/Jarvis_Logs/sessions/`:
         ├── session_*.md               ← structured markdown for LLMs
         ├── session_*.metrics.json     ← quality metrics (see section below)
         ├── session_*.speakers.toml    ← SPEAKER_XX → real name mapping (optional)
-        └── session_*.json.bak.<ts>    ← defensive backup if --reprocess-whisperx was run
+        └── session_*.json.bak.<ts>    ← defensive backup if --reprocess-whisperx / --reprocess-pyannote was run
 ```
 
 Advantages: every file for a meeting is grouped together
@@ -510,7 +511,7 @@ pollute the root listing.
 
 Sessions created before 2026-05-19 are in a flat layout (every file
 directly under `sessions/`). The tools (`--re-finalize`,
-`--reprocess-whisperx`, `--label-speakers`) still read them fine because
+`--reprocess-whisperx`, `--reprocess-pyannote`, `--label-speakers`) still read them fine because
 the resolver detects both layouts.
 
 To physically migrate them to their new folder:
@@ -1117,6 +1118,41 @@ Reprocess respects the same flags as the live flow: `--cpu`,
 `--cpu-threads`, `--max-speakers`, `--num-speakers`, `--lang`. If you
 don't pass `--lang`, it's inferred from the original JSON's
 `metadata.language`.
+
+### Pyannote-only reprocess (`--reprocess-pyannote`)
+
+When you already have a good transcript in `<session>.json` but the
+**system-audio** side was diarized poorly (or not at all), you can
+re-run **only** the pyannote step on `<session>.others.wav` without
+paying for a full WhisperX re-transcription.
+
+Typical cases:
+
+- You recorded with `--diarize pyannote` and want to retry with
+  different `--num-speakers` / `--max-speakers` hints.
+- You recorded with `--diarize noop` and only need diarization on
+  `others` (mic stays as role `you`); faster than `--reprocess-whisperx`
+  when the text is already acceptable.
+- WhisperX is overkill or unavailable, but you still have `others.wav`
+  and a JSON with `speaker: "others"` segments.
+
+```bash
+./jarvis-cli --reprocess-pyannote session_20260519_093222 --max-speakers 8
+```
+
+What it does:
+
+1. Requires `<session>.others.wav` and `<session>.json`.
+2. Backs up the JSON (same `.json.bak.<ts>` pattern as WhisperX reprocess).
+3. Loads segments from JSON, runs `make_diarizer("pyannote", ...)`, and
+   applies new `speaker_id` only on rows with `speaker == "others"`.
+4. Regenerates `.json/.txt/.srt/.md/.metrics.json` and refreshes
+   `<session>.speakers.toml` **only if missing** (same rule as the other
+   reprocess flows).
+
+Mutually exclusive with `--reprocess-whisperx` (pass only one). Respects
+`--num-speakers`, `--min-speakers`, `--max-speakers`, and
+`--diarize-device` the same way as live `--diarize pyannote`.
 
 ### Expected performance
 
@@ -2090,6 +2126,14 @@ strip ``DYLD_*`` that is only set from Python code. If you insist on
 subprocesses also receive these paths via ``merge_darwin_dyld_for_subprocess``.
 Disable with ``JARVIS_NO_DARWIN_DYLD_PATCH=1``.
 
+**Console noise you can ignore:** macOS may print *"Class AVFFrameReceiver is
+implemented in both …"* comparing PyAV's bundled ``libavdevice`` (from
+faster-whisper) and Homebrew's ``libavdevice`` (from the same ``DYLD_*`` path
+torchcodec needs). Both stacks load in one process by design; the warning is
+cosmetic unless you actually crash. A separate **PyTorch** ``UserWarning`` about
+``std(): degrees of freedom`` from pyannote's pooling is also benign; Jarvis
+suppresses it during the diarize call.
+
 ```bash
 ffmpeg -f avfoundation -list_devices true -i ""   # list indices
 export JARVIS_MIC=":0"        # default mic
@@ -2140,7 +2184,8 @@ Notes:
 - Without `--diarize`, every "others" segment ends up with
   `speaker_id = None` and the labeler will only see a single
   `SPEAKER_UNKNOWN`. If you forgot the flag, use `--reprocess-whisperx`
-  below instead of re-recording.
+  (full ASR + diarization) or `--reprocess-pyannote` (diarization only,
+  if the transcript in JSON is already fine) instead of re-recording.
 - WhisperX re-pass costs ~1.5-2× audio duration on CPU and is
   near-instant on a modern NVIDIA GPU.
 
@@ -2152,8 +2197,11 @@ These do **not** re-record — they work on the WAVs already in
 | Goal | GPU | CPU |
 |---|---|---|
 | Re-diarize a session originally recorded with `noop` | `./jarvis-cli --reprocess-whisperx <id>` | `./jarvis-cli --reprocess-whisperx <id> --cpu --model medium` |
+| Re-diarize **only** `others` (keep JSON transcript) | `./jarvis-cli --reprocess-pyannote <id>` | `./jarvis-cli --reprocess-pyannote <id> --cpu --model medium` |
 | Re-diarize with a known speaker count | `./jarvis-cli --reprocess-whisperx <id> --num-speakers 2` | `./jarvis-cli --reprocess-whisperx <id> --cpu --model medium --num-speakers 2` |
+| Pyannote-only with a known speaker count | `./jarvis-cli --reprocess-pyannote <id> --num-speakers 2` | `./jarvis-cli --reprocess-pyannote <id> --cpu --model medium --num-speakers 2` |
 | Re-diarize with an upper bound | `./jarvis-cli --reprocess-whisperx <id> --max-speakers 8` | `./jarvis-cli --reprocess-whisperx <id> --cpu --model medium --max-speakers 8` |
+| Pyannote-only with an upper bound | `./jarvis-cli --reprocess-pyannote <id> --max-speakers 8` | `./jarvis-cli --reprocess-pyannote <id> --cpu --model medium --max-speakers 8` |
 | Open the TUI to assign real names | `./jarvis-cli --label-speakers <id>` | same (no model load) |
 | Regenerate MD/TXT/SRT after editing `.speakers.toml` | `./jarvis-cli --re-finalize <id>` | same (no model load) |
 | Rename a session (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` | same (no model load) |

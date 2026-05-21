@@ -23,6 +23,7 @@ deferred to §3.9 Block B (Phase E).
 from __future__ import annotations
 
 import os
+import warnings
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -223,8 +224,19 @@ class PyannoteDiarizer(Diarizer):
             if self.cfg.max_speakers is not None:
                 kwargs["max_speakers"] = self.cfg.max_speakers
 
+        def _run_once() -> Any:
+            # Pyannote 4.x + PyTorch: pooling can emit a harmless UserWarning when
+            # a reduction has too few elements for std()'s dof correction.
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r".*degrees of freedom.*",
+                    category=UserWarning,
+                )
+                return pipeline(str(audio_path), **kwargs)
+
         try:
-            return pipeline(str(audio_path), **kwargs)
+            return _run_once()
         except Exception as e:
             # Retry-on-CPU if the failure smells like a GPU backend (MPS /
             # CUDA): known bug on M4 + torch 2.11 (pytorch/pytorch#181650)
@@ -250,7 +262,7 @@ class PyannoteDiarizer(Diarizer):
             except Exception:
                 pass
             self._device_used = "cpu"
-            return pipeline(str(audio_path), **kwargs)
+            return _run_once()
 
     @staticmethod
     def _extract_intervals(

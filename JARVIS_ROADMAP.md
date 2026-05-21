@@ -1140,6 +1140,10 @@ pending.
       regenerating, copy the original JSON as
       `<id>.json.bak.<YYYYMMDD_HHMMSS>`. Allows undo if the reprocess
       turns out worse than the live result
+- [x] **Pyannote-only offline reprocess** `--reprocess-pyannote <SESSION_ID>`:
+      reloads segments from JSON, re-runs pyannote on `others.wav` only
+      (no ASR), regenerates outputs; mutual exclusion with
+      `--reprocess-whisperx`; same backup + speaker-hint flags
 - [x] **Metadata refresh post-reprocess**: `_resolve_effective_whisperx_runtime`
       in `jarvis/reprocess.py` resolves `auto/auto/auto` to the real
       values (`large-v3 / cuda / float16`) so the regenerated MD does

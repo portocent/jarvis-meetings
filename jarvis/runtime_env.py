@@ -17,6 +17,14 @@ FFmpeg shared libraries (libavcodec, libavutil, …). On macOS:
    startup, so ``./jarvis-cli`` exports them **before** ``exec``; subprocess
    runners use `merge_darwin_dyld_for_subprocess`.
 
+3. **Duplicate Objective-C classes (``AVFFrameReceiver``, ``AVFAudioReceiver``)**:
+   one process often loads **two** FFmpeg AVFoundation bridges — PyAV's
+   bundled ``libavdevice`` (via **faster-whisper**) and Homebrew's
+   ``libavdevice`` (via ``DYLD_LIBRARY_PATH`` for **torchcodec**). macOS then
+   warns that the same ObjC class exists in both dylibs. This is **expected**
+   and usually **harmless**; disabling the DYLD patch tends to break torchcodec
+   instead of fixing the duplicate.
+
 Opt out: ``export JARVIS_NO_DARWIN_DYLD_PATCH=1``
 """
 

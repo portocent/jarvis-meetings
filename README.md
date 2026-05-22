@@ -1858,6 +1858,44 @@ from elsewhere in the vault: `[[2026-05-21 Benny catchup#^bk1]]`),
 and the transcript embedded according to `transcript_mode` (folded
 `> [!example]-` callout by default).
 
+### Daily stats — at-a-glance day review
+
+Each `Daily/<YYYY-MM-DD>.md` carries a second managed block named
+`stats` that aggregates every meeting of that day. The block is
+refreshed atomically alongside the `meetings` list on every export:
+
+```markdown
+<!-- jarvis:managed:start:stats -->
+## Stats
+
+- **Total meeting time:** 01:35:22 (3 meetings)
+- **Unique people:** 8 — [[Abdelkarim Ottmar]], [[Anton]], [[Benny]], ...
+- **Decisions:** 10 made
+- **Action items:** 26 total (3 assigned to you)
+- **Top topics:** [[Topics/NetSuite Integration|NetSuite Integration]] (3) · ...
+
+### Time by person
+
+- [[Abdelkarim Ottmar]] — 00:53:37
+- [[Benny]] — 00:41:44
+- ...
+
+### Your action items today
+
+- Finalize the design portion for everything related to timestamps... — in [[2026-05-21 Benny catchup - order modifications]]
+- ...
+<!-- jarvis:managed:end:stats -->
+```
+
+The "Time by person" bucket is **meeting-duration**, not talk-time —
+we don't yet have per-speaker slices. Read it as "how many minutes
+did you spend in meetings together with this person today". The
+"Your action items today" bucket lists every action whose `assignee`
+resolves to `you` (case-insensitive) and links back to the source
+meeting note so checking it off Obsidian-Tasks-style happens there
+(the Daily block refreshes on every export, so checkbox state in
+the Daily itself wouldn't survive).
+
 ### Topics — auto-extracted from each meeting
 
 When you `--summarize` a session, the LLM extracts 3-5 short topic

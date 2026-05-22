@@ -1311,18 +1311,328 @@ def _upsert_person_note(
 # ---------- Daily note upsert ----------
 
 
+@dataclass
+class DailyStats:
+    """Aggregate numbers across every meeting that happened on one date.
+
+    Computed by `_collect_daily_stats()` and rendered into the
+    `stats` managed block of a Daily note. None of these are
+    derived from the LLM at aggregation time — we read what's
+    already on disk from `<session>.decisions.json`,
+    `<session>.action_items.json`, and `<session>.topics.json`.
+
+    Fields:
+        date: ISO YYYY-MM-DD of the bucket.
+        meetings_count: how many sessions started on this date.
+        total_duration_s: sum of `meta.duration_s` across all meetings.
+        decisions_count: total across all `.decisions.json` files.
+        action_items_count: total across all `.action_items.json` files.
+        user_action_items: list of `(task_text, meeting_wikilink_target)`
+            for every action where assignee resolves to "You".
+        unique_people: canonical names of every non-self participant
+            seen across all meetings, deduped via case-fold.
+        time_by_person: canonical_name → total seconds in meetings
+            where they participated. NOT talk-time — meeting-duration
+            (we don't have per-speaker time slices yet).
+        top_topics: list of `(topic, frequency)` sorted by frequency
+            DESC then alphabetically, truncated to 3 entries.
+    """
+
+    date: str
+    meetings_count: int = 0
+    total_duration_s: float = 0.0
+    decisions_count: int = 0
+    action_items_count: int = 0
+    user_action_items: list[tuple[str, str]] = field(default_factory=list)
+    unique_people: list[str] = field(default_factory=list)
+    time_by_person: dict[str, float] = field(default_factory=dict)
+    top_topics: list[tuple[str, int]] = field(default_factory=list)
+
+
+def _collect_daily_stats(
+    date: str,
+    meetings_on_date: list[MeetingRef],
+    sessions_root: Path,
+    people_catalog: dict[str, Person] | None = None,
+) -> DailyStats:
+    """Aggregate decisions, actions, topics, and people across `meetings_on_date`.
+
+    All IO is best-effort: a session with no `.decisions.json` yet
+    (unsummarized) contributes zero decisions, not an error. This is
+    the same forgiving stance the rest of the exporter takes — Daily
+    notes should populate gracefully even when half the day is still
+    awaiting `--summarize`.
+
+    `sessions_root` is required to locate the per-session artifact
+    files; the cross-session `MeetingRef` doesn't carry enough info
+    to find them on its own (we deliberately kept `MeetingRef` light).
+
+    `time_by_person` uses **talk time** (`speakers[*].talk_time_s` from
+    the session JSON), not meeting duration. This is the cumulative
+    seconds each person actually spent speaking across the day's
+    meetings — way more useful than "they attended a meeting of N
+    minutes" which is already obvious from the meeting list above.
+    Sessions whose `.json` lacks per-speaker timing (legacy / not
+    diarized) silently contribute zero to this metric — the section
+    just shrinks or disappears, never errors out.
+
+    `people_catalog` is optional. When provided, raw speaker names
+    are canonicalized through `resolve_canonical()` so aliases
+    collapse to one bucket. Without it we use raw names verbatim.
+    """
+    stats = DailyStats(
+        date=date,
+        meetings_count=len(meetings_on_date),
+        total_duration_s=sum(m.duration_s or 0.0 for m in meetings_on_date),
+    )
+
+    seen_people: dict[str, str] = {}            # casefold → display
+    topic_counter: dict[str, int] = {}
+    topic_display: dict[str, str] = {}          # casefold → display
+    time_display: dict[str, str] = {}           # casefold → canonical display for time_by_person
+
+    for meeting in meetings_on_date:
+        # unique_people uses the post-canonicalization participants
+        # list from MeetingRef. This is the same set the meeting list
+        # above renders, so the counts agree.
+        for p in meeting.participants:
+            if not p:
+                continue
+            if p.strip().lower() == "you":
+                continue
+            key = p.casefold()
+            seen_people.setdefault(key, p)
+
+        try:
+            sdir = resolve_session_dir(
+                sessions_root, meeting.session_id, must_exist=False
+            )
+        except Exception:  # noqa: BLE001 — never block stats on path glitches
+            continue
+
+        # --- Talk time per person ---
+        # Crossing two artifacts to get the (name, talk_time) pair:
+        #   1. `<id>.json -> speakers[]` has talk_time_s but its
+        #      `name` field is the BASELINE at writer-time and is
+        #      usually `None` until you run `--label-speakers`.
+        #   2. `<id>.speakers.toml` has the LATEST SPEAKER_XX → name
+        #      mapping (what `--label-speakers` writes).
+        # Joining on `id`/SPEAKER_XX gives us the labels the user
+        # actually chose. Sessions diarized but not labeled stay
+        # invisible in this section (good — naming "SPEAKER_03" in
+        # a daily review is noise).
+        speakers_map = _load_speakers_toml(
+            sdir / f"{meeting.session_id}.speakers.toml"
+        )
+        json_path = sdir / f"{meeting.session_id}.json"
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = None
+        if isinstance(data, dict):
+            for entry in data.get("speakers") or []:
+                if not isinstance(entry, dict):
+                    continue
+                role = str(entry.get("role") or "").lower()
+                if role == "self":
+                    # Skip the recorder — Time-by-person is about
+                    # OTHERS, not you (and you talked the most, so
+                    # including yourself biases the chart).
+                    continue
+                speaker_id = str(entry.get("id") or "").strip()
+                # Resolve label: speakers.toml first, then the JSON's
+                # baseline `name` as fallback. Both can be missing —
+                # then we skip (raw SPEAKER_XX is not informative).
+                raw_name = (
+                    speakers_map.get(speaker_id)
+                    or entry.get("name")
+                    or ""
+                )
+                if not isinstance(raw_name, str) or not raw_name.strip():
+                    continue
+                if raw_name.strip().lower() == "you":
+                    continue
+                try:
+                    secs = float(entry.get("talk_time_s") or 0.0)
+                except (TypeError, ValueError):
+                    secs = 0.0
+                if secs <= 0:
+                    continue
+                # Canonicalize through the catalog so aliases collapse
+                # to one bucket. Falls back to the raw name when the
+                # catalog is absent (matches resolve_canonical's
+                # second return being None).
+                if people_catalog is not None:
+                    canonical, _ = resolve_canonical(raw_name, people_catalog)
+                    display = canonical or raw_name
+                else:
+                    display = raw_name
+                tkey = display.casefold()
+                time_display.setdefault(tkey, display)
+                stats.time_by_person[tkey] = (
+                    stats.time_by_person.get(tkey, 0.0) + secs
+                )
+
+        decisions = _load_json_list(sdir / f"{meeting.session_id}.decisions.json")
+        stats.decisions_count += len(decisions)
+
+        actions = _load_json_list(sdir / f"{meeting.session_id}.action_items.json")
+        stats.action_items_count += len(actions)
+        for a in actions:
+            task = str(a.get("task") or "").strip()
+            assignee = (
+                a.get("assignee") or ""
+                if isinstance(a.get("assignee"), str) else ""
+            ).strip()
+            # An action item belongs in the user's pending bucket when
+            # the LLM tagged the recorder as the assignee. We match
+            # case-insensitively against the literal "You" / "you".
+            if task and assignee.lower() == "you":
+                stats.user_action_items.append(
+                    (task, meeting.wikilink_target)
+                )
+
+        for raw in _load_session_topics(sdir, meeting.session_id):
+            t = raw.strip()
+            if not t:
+                continue
+            tkey = t.casefold()
+            topic_display.setdefault(tkey, t)
+            topic_counter[tkey] = topic_counter.get(tkey, 0) + 1
+
+    # Render-friendly sorted views. People go alphabetical by display;
+    # time_by_person stays a dict keyed by casefold for stable lookup
+    # at render time. We stash the display map into a private attr so
+    # the renderer can show "Benny" rather than "benny".
+    stats.unique_people = sorted(seen_people.values(), key=str.casefold)
+    stats._time_display = time_display  # type: ignore[attr-defined]
+
+    # Top topics: sort by (-freq, alpha) so ties break deterministically.
+    sorted_topics = sorted(
+        topic_counter.items(),
+        key=lambda kv: (-kv[1], topic_display[kv[0]].casefold()),
+    )
+    stats.top_topics = [
+        (topic_display[k], v) for k, v in sorted_topics[:3]
+    ]
+    return stats
+
+
+def _render_daily_stats_block_body(
+    stats: DailyStats,
+    lookup: dict[str, Participant] | None = None,
+) -> str:
+    """Format the inside of the `stats` managed block.
+
+    Layout is dense by design: a Daily note already has the meeting
+    list above; the stats block sits right under it and should give
+    the user a one-glance "how was my day" without scrolling. Empty
+    sections (e.g. no action items assigned to you) are omitted.
+
+    `lookup` powers auto-wikilink of names mentioned inside
+    user-action-item task texts (so "Add a comment to Benny" becomes
+    `Add a comment to [[Benny]]` here too). Skip it for unit tests
+    that don't care about linking.
+    """
+    if stats.meetings_count == 0:
+        return "_(no meetings on this date.)_"
+
+    lines: list[str] = ["## Stats", ""]
+
+    total_hms = _format_hms(stats.total_duration_s)
+    lines.append(
+        f"- **Total meeting time:** {total_hms} "
+        f"({stats.meetings_count} meeting{'s' if stats.meetings_count != 1 else ''})"
+    )
+
+    if stats.unique_people:
+        people_links = ", ".join(
+            f"[[{_safe_wikilink_text(p) or p}]]" for p in stats.unique_people
+        )
+        lines.append(
+            f"- **Unique people:** {len(stats.unique_people)} — {people_links}"
+        )
+
+    if stats.decisions_count:
+        lines.append(f"- **Decisions:** {stats.decisions_count} made")
+
+    if stats.action_items_count:
+        bits = f"- **Action items:** {stats.action_items_count} total"
+        if stats.user_action_items:
+            bits += f" ({len(stats.user_action_items)} assigned to you)"
+        lines.append(bits)
+
+    if stats.top_topics:
+        topic_links = " · ".join(
+            f"[[Topics/{_topic_filename_stem(t)}|{t}]]" + (f" ({n})" if n > 1 else "")
+            for t, n in stats.top_topics
+        )
+        lines.append(f"- **Top topics:** {topic_links}")
+
+    # Talk time per person: emit only when we actually have per-
+    # speaker timings (i.e. the section is informative). A degenerate
+    # case skipped on purpose: a single meeting where every speaker
+    # has identical talk_time_s — vanishingly rare in practice, and
+    # not worth a special check.
+    if stats.time_by_person:
+        by_time = sorted(
+            stats.time_by_person.items(),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+        time_display = getattr(stats, "_time_display", {}) or {}
+        lines.append("")
+        lines.append("### Talk time per person")
+        lines.append("")
+        lines.append(
+            "_Cumulative talk time across the day's meetings — "
+            "actual minutes spoken, not meeting attendance._"
+        )
+        lines.append("")
+        for key, total_s in by_time:
+            disp = time_display.get(key, key.title())
+            link = f"[[{_safe_wikilink_text(disp) or disp}]]"
+            lines.append(f"- {link} — {_format_hms(total_s)}")
+
+    if stats.user_action_items:
+        lines.append("")
+        lines.append("### Your action items today")
+        lines.append("")
+        for task, meeting_target in stats.user_action_items:
+            # Single-line bullets with a backlink to the source
+            # meeting note so the user can mark the checkbox done
+            # there (the Daily refreshes on every export and would
+            # lose checkbox state). Task text passes through the
+            # same name-linker we use in the meeting body so a
+            # mention of "Benny" inside the task becomes
+            # `[[Benny]]` here too.
+            linked_task = (
+                _wikilink_names_in_text(task, lookup)
+                if lookup is not None else task
+            )
+            lines.append(f"- {linked_task} — in [[{meeting_target}]]")
+
+    return "\n".join(lines)
+
+
 def _render_daily_initial(date: str) -> str:
     """Build the very first version of `Daily/<YYYY-MM-DD>.md`.
 
-    Minimal frontmatter (just `date` and a `daily` tag), H1, and an
-    empty managed `meetings` block. The user's own notes (mood,
-    journal, tasks) go below the hint, untouched by future exports.
+    Layout: H1 + two managed blocks (`meetings` first, then `stats`)
+    followed by the freeform-hint comment. The order is deliberate —
+    the meetings list is the primary content you scroll past quickly,
+    the stats summary lives just below so a glance at the bottom of
+    the auto-section gives "how was my day". The user's own notes
+    (mood, journal, tasks) go below the hint, untouched by future
+    exports.
     """
-    start, end = _managed_markers("meetings")
+    m_start, m_end = _managed_markers("meetings")
+    s_start, s_end = _managed_markers("stats")
     return (
         f"---\ndate: {date}\ntags: [daily]\n---\n\n"
         f"# {date}\n\n"
-        f"{start}\n_(no meetings on this date.)_\n{end}\n\n"
+        f"{m_start}\n_(no meetings on this date.)_\n{m_end}\n\n"
+        f"{s_start}\n_(no stats yet — run `--export-obsidian` on a "
+        f"session for this date.)_\n{s_end}\n\n"
         f"{_PEOPLE_FREEFORM_HINT}\n"
     )
 
@@ -1358,11 +1668,21 @@ def _upsert_daily_note(
     date: str,
     meetings_on_date: list[MeetingRef],
     daily_dir: Path,
+    stats: DailyStats | None = None,
+    stats_lookup: dict[str, Participant] | None = None,
 ) -> tuple[Path, bool]:
-    """Create-or-refresh `Daily/<YYYY-MM-DD>.md` with the meetings of that date.
+    """Create-or-refresh `Daily/<YYYY-MM-DD>.md` with meetings + stats blocks.
 
-    Same idempotence contract as `_upsert_person_note`: everything
-    outside the managed `meetings` block is preserved.
+    Same idempotence contract as `_upsert_person_note`: only the
+    managed `meetings` and `stats` blocks are rewritten; everything
+    outside them is preserved byte-for-byte.
+
+    `stats` is optional so callers that haven't been migrated to the
+    new signature still produce a valid daily note — they just leave
+    the stats block as-is from whatever was there before (or the
+    placeholder seeded by `_render_daily_initial` on creation). When
+    provided, the stats block gets a fresh render aggregated across
+    the day.
     """
     target = daily_dir / f"{date}.md"
     created = not target.exists()
@@ -1379,6 +1699,10 @@ def _upsert_daily_note(
 
     body = _render_daily_meetings_block_body(meetings_on_date)
     text = _replace_managed_section(text, "meetings", "## Meetings\n\n" + body)
+
+    if stats is not None:
+        stats_body = _render_daily_stats_block_body(stats, lookup=stats_lookup)
+        text = _replace_managed_section(text, "stats", stats_body)
 
     try:
         target.write_text(text, encoding="utf-8")
@@ -1640,11 +1964,30 @@ def export_session_to_obsidian(
     # Daily note for the date of this session. Lists every meeting we
     # know about for that day — including ones not exported yet, so a
     # user can see at a glance which still need `--export-obsidian`.
+    # Also aggregates per-day stats (total time, top topics, action
+    # items assigned to you) by walking each meeting's artifacts.
     session_date = _date_from_session_id(session_id)
     if session_date:
         meetings_today = _meetings_for_date(all_meetings, session_date)
+        daily_stats = _collect_daily_stats(
+            session_date,
+            meetings_today,
+            sessions_root,
+            people_catalog=people_catalog,
+        )
+        # The stats block lives in the Daily note, separate from the
+        # meeting note's body, so it needs its own name lookup. Reuse
+        # the full catalog (participants of THIS session + everyone
+        # in people.toml) so action item text like "Add a comment to
+        # Benny" gets [[Benny]] even when Benny wasn't in THIS
+        # session but was in another of today's meetings.
+        stats_lookup = _extended_name_lookup(participants, people_catalog)
         target, created = _upsert_daily_note(
-            session_date, meetings_today, paths.daily_dir
+            session_date,
+            meetings_today,
+            paths.daily_dir,
+            stats=daily_stats,
+            stats_lookup=stats_lookup,
         )
         if created:
             result.daily_created.append(target)

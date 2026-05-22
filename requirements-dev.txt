@@ -1,0 +1,10 @@
+# Developer-only dependencies. Production install just needs the
+# packages in `requirements.txt`; this file adds the test runner and
+# anything else you'd want when hacking on Jarvis but not at runtime.
+#
+# Install with:
+#   pip install -r requirements.txt -r requirements-dev.txt
+#
+# Versions are pinned to a recent floor — `pytest >= 8` for native
+# `pythonpath` config support without `conftest.py` shims.
+pytest>=8.0

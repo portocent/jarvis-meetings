@@ -990,9 +990,18 @@ def _topic_filename_stem(topic: str) -> str:
     Uses the same sanitization as `_safe_filename` so topics with `/`
     or `:` don't blow up on disk, but keeps the original casing so
     "AWS migration" stays "AWS migration" (not "Aws Migration").
-    Empty / whitespace-only input returns "".
+
+    Empty / whitespace-only input returns "" (NOT the "untitled"
+    fallback of `_safe_filename`): callers explicitly check for the
+    empty string to decide whether to skip writing a topic note.
+    Defaulting to "untitled" would silently create
+    `Topics/untitled.md` from junk input, which is exactly what we
+    don't want.
     """
-    return _safe_filename((topic or "").strip())
+    trimmed = (topic or "").strip()
+    if not trimmed:
+        return ""
+    return _safe_filename(trimmed)
 
 
 def _render_topics_inline(

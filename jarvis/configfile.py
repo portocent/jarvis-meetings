@@ -140,6 +140,15 @@ _UI_KEYS: dict[str, Any] = {
     "prompt_title_at_close": bool,
 }
 
+_EXPORT_OBSIDIAN_KEYS: dict[str, Any] = {
+    "enabled": bool,
+    "vault_path": str,
+    "subfolder": str,
+    "meetings_subdir": str,
+    "people_subdir": str,
+    "transcript_mode": str,
+}
+
 _RAG_KEYS: dict[str, Any] = {
     "enabled": bool,
     "index_name": str,
@@ -376,8 +385,30 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
             overrides=ov,
         )
 
+    export_section = data.get("export")
+    if export_section is not None:
+        if not isinstance(export_section, dict):
+            warnings.append("`[export]` must be a table; ignoring")
+        else:
+            obsidian_section = export_section.get("obsidian")
+            if obsidian_section is not None:
+                _apply_section(
+                    cfg.export.obsidian,
+                    obsidian_section,
+                    _EXPORT_OBSIDIAN_KEYS,
+                    "export.obsidian",
+                    warnings,
+                    overrides=ov,
+                )
+            for key in export_section:
+                if key != "obsidian":
+                    warnings.append(
+                        f"unknown sub-section '[export.{key}]' ignored"
+                    )
+
     known_sections = {
-        "whisper", "audio", "paths", "diarize", "llm", "summarize", "rag", "ui",
+        "whisper", "audio", "paths", "diarize", "llm", "summarize", "rag",
+        "ui", "export",
     }
     for key in data.keys():
         if key not in known_sections:
@@ -387,7 +418,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
 
 
 def _apply_section(
-    target: AudioConfig | WhisperConfig | PathsConfig | DiarizeConfig | PyannoteConfig | WhisperXConfig | UIConfig,
+    target: Any,
     section: Any,
     schema: dict[str, Any],
     label: str,

@@ -499,6 +499,75 @@ class UIConfig:
 
 
 @dataclass
+class ObsidianExportConfig:
+    """One-way exporter from Jarvis sessions to an Obsidian vault.
+
+    The flow is **strictly read-from-Jarvis, write-to-vault**: nothing in
+    `~/Jarvis_Logs` is ever modified by this code path. The output is
+    intentionally designed to coexist with hand-written notes in the same
+    vault: every auto-generated section is wrapped in
+    `<!-- jarvis:managed:start:X --> ... <!-- jarvis:managed:end:X -->`
+    markers so the user can add free-form context around them and a
+    re-export only refreshes the managed regions (PR 2; PR 1 always
+    rewrites the file in full).
+
+    Wikilinks are built off the **canonical** name from the cross-session
+    people catalog (`~/.config/jarvis/people.toml`), so the same person
+    shows up under one node in Obsidian's graph view even when different
+    sessions labeled them with different aliases.
+
+    All paths support `~` expansion and resolve relative to `vault_path`.
+    """
+
+    # Master kill switch. When false, `--export-obsidian` exits with a
+    # clear "obsidian export is disabled" message — useful to keep the
+    # config section around (for path/vault) without ever auto-firing
+    # the export from a future `auto_on_summarize` hook.
+    enabled: bool = True
+
+    # Where the Obsidian vault lives. The exporter writes inside
+    # `<vault_path>/<subfolder>/`. Default points at the path the user
+    # confirmed; override per call with `--vault PATH` on the CLI.
+    vault_path: str = "~/obsidian_vault"
+
+    # Subfolder inside the vault that Jarvis owns. Keeps the generated
+    # notes (`Meetings/`, `People/`, future `Daily/`) namespaced so they
+    # don't collide with whatever the user already has in the vault root.
+    # Set to "" to write at the vault root (not recommended).
+    subfolder: str = "Jarvis"
+
+    # Sub-paths under `<vault>/<subfolder>/`. Configurable so users with
+    # a different organizational scheme (e.g. "01-meetings/") don't have
+    # to fight the tool.
+    meetings_subdir: str = "Meetings"
+    people_subdir: str = "People"
+
+    # How to embed the transcript in each meeting note:
+    #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout
+    #                     that Obsidian shows folded by default. Text is
+    #                     there if you click, the graph stays clean.
+    #                     RECOMMENDED.
+    #   "full"          → transcript inline, expanded. Heavy notes.
+    #   "summary_only"  → transcript NOT included in the meeting note.
+    #                     The original `<id>.md` in Jarvis_Logs is still
+    #                     the source of truth if you need the verbatim.
+    #   "none"          → alias of "summary_only".
+    transcript_mode: str = "collapsed"
+
+
+@dataclass
+class ExportConfig:
+    """Namespace for all outbound exporters.
+
+    A separate `[export]` block keeps the per-exporter knobs grouped and
+    leaves room for future targets (Notion, Anki, Logseq) without
+    polluting the top-level config.
+    """
+
+    obsidian: ObsidianExportConfig = field(default_factory=ObsidianExportConfig)
+
+
+@dataclass
 class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     whisper: WhisperConfig = field(default_factory=WhisperConfig)
@@ -508,6 +577,7 @@ class Config:
     summarize: SummarizeConfig = field(default_factory=SummarizeConfig)
     rag: RagConfig = field(default_factory=RagConfig)
     ui: UIConfig = field(default_factory=UIConfig)
+    export: ExportConfig = field(default_factory=ExportConfig)
     system: str = SYSTEM
     # Tracking of fields set EXPLICITLY by the user (config.toml or CLI),
     # using dotted paths: "whisper.model_size", "audio.min_silence_ms".

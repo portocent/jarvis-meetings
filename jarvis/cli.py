@@ -189,6 +189,36 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--export-obsidian", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: write a structured markdown note for the "
+            "given session into your Obsidian vault. Reads "
+            "`<session>.summary.md`, `<session>.decisions.json`, "
+            "`<session>.action_items.json` and `<session>.speakers.toml`; "
+            "renders YAML frontmatter, a summary callout, participants, "
+            "decisions, action items in Obsidian-Tasks syntax, and the "
+            "transcript embedded according to "
+            "`[export.obsidian].transcript_mode` (default `collapsed`). "
+            "Speaker names are canonicalized through "
+            "`~/.config/jarvis/people.toml` so the same person shows up "
+            "as a single node in Obsidian's graph view. Per-person stub "
+            "notes are created under `<vault>/<subfolder>/People/` the "
+            "first time each name is seen; existing person notes are "
+            "left untouched so you can hand-curate them. The vault "
+            "defaults to `[export.obsidian].vault_path` "
+            "(~/obsidian_vault) — override per call with `--vault PATH`. "
+            "Source files in `~/Jarvis_Logs` are never modified."
+        ),
+    )
+    p.add_argument(
+        "--vault", metavar="PATH",
+        help=(
+            "Override `[export.obsidian].vault_path` for this run. "
+            "Useful with `--export-obsidian` to write to a scratch vault "
+            "for testing. Accepts `~` and resolves to an absolute path."
+        ),
+    )
+    p.add_argument(
         "--reprocess-whisperx", metavar="SESSION_ID",
         help=(
             "Standalone mode: re-transcribe `<session>.mic.wav` + "
@@ -1246,6 +1276,56 @@ def main() -> None:
         print(f"📦 Session {args.re_finalize} regenerated:")
         for kind, path in outputs.items():
             print(f"   • {kind}: {path}")
+        sys.exit(0)
+
+    # --export-obsidian <id> [--vault PATH]: write a self-contained
+    # markdown note into an Obsidian vault, with `[[wikilinks]]` for every
+    # participant and YAML frontmatter / decisions / action items / a
+    # collapsed transcript. Read-only on `~/Jarvis_Logs`. See
+    # `jarvis/export_obsidian.py` for the full layout.
+    if args.export_obsidian:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        from .export_obsidian import (
+            ObsidianExportError,
+            export_session_to_obsidian,
+        )
+        try:
+            result = export_session_to_obsidian(
+                cfg,
+                args.export_obsidian,
+                vault_override=args.vault,
+                people_path=cfg.paths.resolve_people_file(),
+            )
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        except ObsidianExportError as e:
+            print(f"❌ Obsidian export: {e}")
+            sys.exit(2)
+        print(f"✓ Exported {result.session_id} to Obsidian vault:")
+        print(f"   {result.vault_root}")
+        print(f"   • meeting: {result.meeting_path}")
+        if result.people_created:
+            print(f"   • People stubs created ({len(result.people_created)}):")
+            for p in result.people_created:
+                print(f"      - {p}")
+        if result.people_skipped:
+            print(
+                f"   • People notes left untouched "
+                f"({len(result.people_skipped)} already exist): "
+                + ", ".join(p.name for p in result.people_skipped)
+            )
+        print(
+            "   Open the vault in Obsidian to see the meeting note, "
+            "participants graph, and (when you enable the plugin) action "
+            "items aggregated by the Tasks plugin."
+        )
         sys.exit(0)
 
     # --set-title <id> [--title "..."]: rename an existing session by editing

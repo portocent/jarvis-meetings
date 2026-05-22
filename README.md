@@ -2211,6 +2211,8 @@ These do **not** re-record — they work on the WAVs already in
 | Inspect the cross-session people catalog | `./jarvis-cli --list-people` | same (no model load) |
 | Recompute people-catalog counters from session data | `./jarvis-cli --recompute-people` | same (no model load) |
 | Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
+| Export one session to an Obsidian vault | `./jarvis-cli --export-obsidian <id>` | same (no model load) |
+| Export to a scratch / non-default vault | `./jarvis-cli --export-obsidian <id> --vault ~/scratch_vault` | same (no model load) |
 
 ### LLM summaries and Q&A
 

@@ -1805,6 +1805,7 @@ Configure the default vault path in `~/.config/jarvis/config.toml`:
 [export.obsidian]
 vault_path        = "~/obsidian_vault"  # absolute or ~-prefixed
 subfolder         = "Jarvis"            # set to "" to write at vault root
+topics_subdir     = "Topics"            # set to "" to skip per-topic notes
 transcript_mode   = "collapsed"         # "collapsed" | "full" | "summary_only" | "none"
 auto_on_summarize = false               # see "Auto-export on summarize" below
 ```
@@ -1841,18 +1842,49 @@ something goes wrong, with the exact recovery command:
 │   └── 2026-05-21 Benny catchup - order modifications.md
 ├── People/
 │   └── Benny.md           ← refreshed automatically on every export
+├── Topics/
+│   └── AWS migration.md   ← refreshed automatically on every export
 └── Daily/
     └── 2026-05-21.md      ← refreshed automatically on every export
 ```
 
 The meeting note carries YAML frontmatter (date, duration,
-participants, source_app, session_id), a summary callout, a
+participants, **topics**, source_app, session_id), a summary callout,
+an inline `**Topics:**` line of wikilinks just under the summary, a
 participants list with `[[wikilinks]]`, decisions, action items in
 [Obsidian Tasks](https://publish.obsidian.md/tasks/) syntax,
 bookmarks with `^bkN` block anchors (so you can deep-link a moment
 from elsewhere in the vault: `[[2026-05-21 Benny catchup#^bk1]]`),
 and the transcript embedded according to `transcript_mode` (folded
 `> [!example]-` callout by default).
+
+### Topics — auto-extracted from each meeting
+
+When you `--summarize` a session, the LLM extracts 3-5 short topic
+labels (noun phrases like `AWS migration`, `Q3 roadmap`,
+`Intake process`) and writes them into `<session>.topics.json`. The
+exporter then:
+
+1. Adds a `topics: [...]` array to the meeting note frontmatter.
+2. Inserts a `**Topics:** [[Topics/AWS migration|AWS migration]] · ...`
+   line just below the summary callout, where it's instantly scannable.
+3. Upserts one `Topics/<Topic>.md` note per topic with a managed
+   block listing **every** meeting that touched it across your
+   whole backlog. The graph view ends up showing the actual threads
+   of work — months of "AWS migration" meetings as a single node
+   you can click to see all the touchpoints.
+
+To keep topics stable across sessions (so "AWS migration" and
+"Migration to AWS" don't fork into two separate nodes), the summarize
+prompt is fed the list of existing topic note filenames from your
+vault and instructed to re-use them verbatim when applicable. Topics
+are kept in English on purpose so cross-language meetings about the
+same theme converge to the same node.
+
+Disable topic notes (but keep frontmatter + inline links) by setting
+`topics_subdir = ""` in `[export.obsidian]`. Backfill existing
+sessions by running `./jarvis-cli --re-summarize <session_id>`
+(needed for any session summarized before this feature shipped).
 
 ### Managed sections — you can write freely around them
 

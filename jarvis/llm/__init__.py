@@ -49,6 +49,7 @@ from .client import (
     LLMConfigError,
     LLMError,
     LLMRateLimitError,
+    LLMTransientError,
     LLMTransportError,
     Response,
 )
@@ -100,6 +101,7 @@ __all__ = [
     "LLMError",
     "LLMPreset",
     "LLMRateLimitError",
+    "LLMTransientError",
     "LLMTransportError",
     "Response",
     "list_presets",

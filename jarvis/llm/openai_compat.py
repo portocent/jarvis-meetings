@@ -44,9 +44,21 @@ from .client import (
     LLMConfigError,
     LLMError,
     LLMRateLimitError,
+    LLMTransientError,
     LLMTransportError,
     Response,
 )
+
+# HTTP statuses we treat as transient provider-side overload, independent
+# of the caller's billing or quota. The OpenAI SDK reports these via the
+# generic `APIStatusError` (whereas 401/403/404/429 each get their own
+# subclass), so we have to classify them by status_code here.
+#
+# Sources for what counts as "retryable" per provider:
+#   - OpenAI: https://platform.openai.com/docs/guides/error-codes — 502, 503
+#   - Anthropic: 503 (Overloaded), 529 (system overloaded)
+#   - Google AI / Gemini: 503 (UNAVAILABLE — "high demand"), 504
+_TRANSIENT_HTTP_STATUSES = frozenset({502, 503, 504, 529})
 
 
 class OpenAICompatibleClient(LLMClient):
@@ -146,7 +158,17 @@ class OpenAICompatibleClient(LLMClient):
         except BadRequestError as e:
             raise LLMConfigError(f"Bad request (model/params rejected): {e}") from e
         except APIStatusError as e:
-            # Catch-all for unexpected HTTP errors.
+            # 5xx that the provider's docs explicitly mark as retryable
+            # (e.g. Gemini 503 "high demand") are not the caller's fault
+            # and not a config issue — surface them as `LLMTransientError`
+            # so retry-aware callers (summarize._call_with_retries) can
+            # back off and try again.
+            if e.status_code in _TRANSIENT_HTTP_STATUSES:
+                raise LLMTransientError(
+                    f"Provider returned HTTP {e.status_code} "
+                    f"(transient — model overloaded or temporarily "
+                    f"unavailable): {e}"
+                ) from e
             raise LLMError(f"Provider returned HTTP {e.status_code}: {e}") from e
 
         latency_ms = (time.monotonic() - t0) * 1000.0

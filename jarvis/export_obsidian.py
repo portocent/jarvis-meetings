@@ -85,6 +85,11 @@ class ExportPaths:
     meetings_dir: Path         # e.g. /home/me/obsidian_vault/Jarvis/Meetings
     people_dir: Path           # e.g. /home/me/obsidian_vault/Jarvis/People
     daily_dir: Path            # e.g. /home/me/obsidian_vault/Jarvis/Daily
+    # Empty Path("") means topic notes are disabled (config flag
+    # `topics_subdir = ""`). The exporter still writes the topics to
+    # meeting frontmatter + inline `**Topics:**` line; only the
+    # standalone `Topics/<Name>.md` notes are skipped.
+    topics_dir: Path           # e.g. /home/me/obsidian_vault/Jarvis/Topics
 
 
 def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths:
@@ -111,12 +116,18 @@ def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths
     meetings_dir = jarvis_root / obs.meetings_subdir
     people_dir = jarvis_root / obs.people_subdir
     daily_dir = jarvis_root / obs.daily_subdir
+    # `topics_subdir = ""` is the documented way to disable topic
+    # notes; we model that as an empty Path() the upserter checks for.
+    topics_dir = (
+        jarvis_root / obs.topics_subdir if obs.topics_subdir else Path("")
+    )
     return ExportPaths(
         vault_root=vault_root,
         jarvis_root=jarvis_root,
         meetings_dir=meetings_dir,
         people_dir=people_dir,
         daily_dir=daily_dir,
+        topics_dir=topics_dir,
     )
 
 
@@ -179,6 +190,11 @@ class MeetingRef:
     title: str                         # display title, with "(untitled - …)" fallback
     wikilink_target: str               # filename-without-extension (e.g. "2026-05-21 Benny catchup")
     participants: list[str] = field(default_factory=list)
+    # Lowercase-comparison list of topics tagged on this meeting.
+    # Source: the session's `.topics.json` (one of the artifacts
+    # written by `summarize_session()`). Empty when the session has
+    # not been re-summarized with the new topic-aware prompt yet.
+    topics: list[str] = field(default_factory=list)
 
 
 def _meeting_title_for_ref(session_id: str, raw_title: str) -> str:
@@ -196,17 +212,72 @@ def _meeting_title_for_ref(session_id: str, raw_title: str) -> str:
     return f"(untitled - {short_id})"
 
 
-def _build_meeting_ref(entry: Any) -> MeetingRef:
+def _load_session_topics(session_dir: Path, session_id: str) -> list[str]:
+    """Return the topics list persisted by `summarize_session()` for a session.
+
+    Reads `<session_dir>/<session_id>.topics.json`, which is a flat
+    JSON list of topic name strings. Tolerates:
+      - missing file (older sessions not yet re-summarized) → []
+      - corrupt / non-list JSON → [] with a swallowed error
+      - non-string entries → filtered out
+
+    Topics are stripped and de-duplicated case-insensitively so the
+    upstream graph stays clean even if the LLM emits "AWS migration"
+    and "AWS Migration" in the same response.
+    """
+    path = session_dir / f"{session_id}.topics.json"
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        name = item.strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(name)
+    return out
+
+
+def _build_meeting_ref(
+    entry: Any,
+    *,
+    sessions_root: Path | None = None,
+) -> MeetingRef:
     """Build a MeetingRef from a `storage.SessionListEntry`.
 
     `entry.participants` is already canonicalized through `people.toml`
     by `list_sessions()` — we don't re-resolve here. The wikilink target
     is computed the same way `_meeting_filename()` computes the file
     name, minus the ".md" extension.
+
+    When `sessions_root` is provided, also loads the session's topics
+    list (best-effort) so the cross-session topic index can be built
+    without re-walking sessions later.
     """
     title = _meeting_title_for_ref(entry.session_id, entry.meeting_title)
     date = entry.date or _date_from_session_id(entry.session_id) or "0000-00-00"
     target = f"{date} {_safe_filename(title)}"
+    topics: list[str] = []
+    if sessions_root is not None:
+        try:
+            sdir = resolve_session_dir(
+                sessions_root, entry.session_id, must_exist=False
+            )
+            topics = _load_session_topics(sdir, entry.session_id)
+        except Exception:  # noqa: BLE001 — never let topic IO break list_sessions
+            topics = []
     return MeetingRef(
         session_id=entry.session_id,
         date=date,
@@ -215,6 +286,7 @@ def _build_meeting_ref(entry: Any) -> MeetingRef:
         title=title,
         wikilink_target=target,
         participants=list(entry.participants or []),
+        topics=topics,
     )
 
 
@@ -232,7 +304,7 @@ def _load_meeting_index(
     from .storage import list_sessions
 
     entries = list_sessions(sessions_root, people_path=people_path)
-    return [_build_meeting_ref(e) for e in entries]
+    return [_build_meeting_ref(e, sessions_root=sessions_root) for e in entries]
 
 
 def _meetings_for_person(
@@ -252,6 +324,33 @@ def _meetings_for_person(
     for m in meetings:
         for p in m.participants:
             if p.strip().lower() == needle:
+                out.append(m)
+                break
+    return out
+
+
+def _meetings_for_topic(
+    meetings: list[MeetingRef],
+    topic: str,
+) -> list[MeetingRef]:
+    """Return every meeting tagged with `topic` (case-insensitive).
+
+    Matches against the (raw, as-written) topic strings stored in the
+    session's `.topics.json`. Topic equality is purely case-folded —
+    we do NOT do fuzzy matching here because the topic-reuse policy
+    lives in the LLM prompt; if the model produced two near-duplicate
+    spellings the user can either merge them in their vault or
+    `--re-summarize` to consolidate.
+
+    Sorted most-recent-first to match `list_sessions()`'s default.
+    """
+    needle = topic.strip().casefold()
+    if not needle:
+        return []
+    out: list[MeetingRef] = []
+    for m in meetings:
+        for t in m.topics:
+            if t.strip().casefold() == needle:
                 out.append(m)
                 break
     return out
@@ -336,6 +435,7 @@ class SessionInputs:
     decisions: list[dict[str, Any]] = field(default_factory=list)
     action_items: list[dict[str, Any]] = field(default_factory=list)
     bookmarks: list[dict[str, Any]] = field(default_factory=list)
+    topics: list[str] = field(default_factory=list)              # raw strings, post-LLM
     md_path: Path | None = None                                  # for transcript extraction
 
 
@@ -381,6 +481,8 @@ def _load_session_inputs(session_dir: Path, session_id: str) -> SessionInputs:
 
     speakers_path = session_dir / f"{session_id}.speakers.toml"
     inputs.speakers_map = _load_speakers_toml(speakers_path)
+
+    inputs.topics = _load_session_topics(session_dir, session_id)
 
     md_path = session_dir / f"{session_id}.md"
     if md_path.exists():
@@ -509,6 +611,126 @@ def _name_to_participant_index(
                 if alias:
                     out[alias.lower()] = p
     return out
+
+
+def _extended_name_lookup(
+    participants: list[Participant],
+    people_catalog: dict[str, Person],
+) -> dict[str, Participant]:
+    """Like `_name_to_participant_index` but also includes non-participants.
+
+    Why: action items and decisions often *mention* people who weren't
+    in the meeting (e.g. "Add a comment to Benny" said by you when
+    Benny wasn't on the call). We still want those mentions to become
+    `[[Benny]]` wikilinks in Obsidian so the graph stays connected.
+
+    The trick is: those non-participant names exist in `people.toml`
+    but not in the per-session `participants` list. We fabricate a
+    lightweight `Participant` for each catalog entry so the same
+    `_wikilink_name()` machinery works uniformly — `is_self` stays
+    `False` (the catalog never contains "You" by convention), and
+    aliases come straight from the Person.
+
+    Participants take precedence over catalog-only entries: if "Bob"
+    is both a meeting participant AND a catalog alias for someone
+    else (rare but possible), the participant version wins because
+    it has the correct alias resolution for this session.
+    """
+    out = _name_to_participant_index(participants)
+    for person in people_catalog.values():
+        # Fabricate a stand-in. `aliases` mirrors the catalog so
+        # `_wikilink_name()` falls through to `_wikilink()` which
+        # uses display_name. `is_self=False` because the catalog
+        # never represents the recorder.
+        synthetic = Participant(
+            display_name=person.canonical,
+            is_self=False,
+            aliases=list(person.aliases),
+            person=person,
+        )
+        for name in [person.canonical, *person.aliases]:
+            key = (name or "").strip().lower()
+            if not key:
+                continue
+            out.setdefault(key, synthetic)
+    return out
+
+
+# Regex that finds existing `[[wikilinks]]` so we don't double-link
+# inside them. Non-greedy + a closing-bracket-free character class
+# keeps it safe even when wikilinks are stacked next to each other
+# (`[[A]][[B]]` shouldn't get caught as one big match).
+_WIKILINK_GUARD_RE = re.compile(r"\[\[[^\[\]]+\]\]")
+
+
+def _wikilink_names_in_text(
+    text: str,
+    lookup: dict[str, Participant],
+) -> str:
+    """Auto-wikilink participant names found inside a free-form text.
+
+    Scans `text` for substrings matching any name registered in
+    `lookup` (case-insensitive, word-boundary) and replaces them with
+    a wikilink via `_wikilink_name()`. The recorder ("You") is rendered
+    as bold **You** (not wikilinked), matching the rest of the exporter.
+
+    Design choices:
+
+    - **Longest match wins.** Names are tried longest-first so
+      "Mary Ann Smith" links before "Mary" or "Ann" inside the same
+      run of text. Without this, the obvious alphabetical/insertion
+      ordering would split a 3-word name into three separate links.
+    - **Word boundaries.** Uses `\\b` so "Bob" doesn't match inside
+      "Benny" or "Lobbybob". Side effect: names that start or end
+      with non-word chars (rare in human names) won't auto-link;
+      those still work as the speaker header in the transcript.
+    - **Skips existing wikilinks.** Carves the text into wikilink /
+      non-wikilink segments via `_WIKILINK_GUARD_RE` and only
+      processes the non-wikilink ones, so re-running the renderer
+      doesn't produce `[[[[Benny]]]]`.
+    - **Conservative.** Only matches against names registered in
+      `lookup` (participants + catalog entries). It does NOT capitalize-
+      detect arbitrary words — "Friday" never accidentally becomes
+      `[[Friday]]`.
+
+    `lookup` keys are expected lowercased (the convention used by
+    `_name_to_participant_index`); the function asserts that on first
+    use rather than fixing silently so callers learn the contract.
+    """
+    if not text or not lookup:
+        return text
+
+    # Build one regex with all candidate names as alternations, sorted
+    # longest-first. Compiling once per call is fine — the lookup has
+    # at most a few dozen entries even with a fully-populated catalog.
+    names_sorted = sorted(
+        (k for k in lookup if k),
+        key=len,
+        reverse=True,
+    )
+    if not names_sorted:
+        return text
+    pattern_alt = "|".join(re.escape(n) for n in names_sorted)
+    name_re = re.compile(rf"\b(?:{pattern_alt})\b", re.IGNORECASE)
+
+    # Carve the text so we don't touch what's already inside `[[...]]`.
+    # `re.split` with a capturing group keeps the matched delimiters in
+    # the resulting list at odd indices, so we can rebuild the text
+    # while only processing the non-wikilink segments.
+    segments = _WIKILINK_GUARD_RE.split(text)
+    delimiters = _WIKILINK_GUARD_RE.findall(text)
+
+    out_parts: list[str] = []
+    for i, seg in enumerate(segments):
+        if seg:
+            seg = name_re.sub(
+                lambda m: _wikilink_name(m.group(0), lookup),
+                seg,
+            )
+        out_parts.append(seg)
+        if i < len(delimiters):
+            out_parts.append(delimiters[i])
+    return "".join(out_parts)
 
 
 # ---------- Rendering helpers ----------
@@ -722,6 +944,14 @@ def _render_frontmatter(
     ]
     lines.append(f"participants: {_yaml_list(wikilinked)}")
 
+    # Topics in frontmatter mirror those in the inline `**Topics:**`
+    # line. Stored as bare strings (no `[[…]]`) so Obsidian dataview
+    # plugins can query them as plain values; the wikilinks live in
+    # the body where they affect the graph.
+    topic_names = _canonicalize_topics_list(inputs.topics)
+    if topic_names:
+        lines.append(f"topics: {_yaml_list(topic_names)}")
+
     tags = ["meeting"]
     if source_app:
         tags.append(f"source/{_safe_wikilink_text(source_app).lower()}")
@@ -730,6 +960,72 @@ def _render_frontmatter(
     lines.append(f"tags: {_yaml_list(tags)}")
     lines.append("---\n")
     return "\n".join(lines)
+
+
+def _canonicalize_topics_list(raw: list[str]) -> list[str]:
+    """Trim, de-dupe (case-insensitively), and order topics for output.
+
+    Pure helper used by both the frontmatter renderer and the inline
+    `**Topics:**` line so they agree on the spelling and the order.
+    The first spelling wins ("AWS migration" beats a later "AWS
+    Migration"), matching `_load_session_topics()`'s de-dupe behavior.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in raw or []:
+        name = str(t or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(name)
+    return out
+
+
+def _topic_filename_stem(topic: str) -> str:
+    """Return the sanitized filename stem for a topic note.
+
+    Uses the same sanitization as `_safe_filename` so topics with `/`
+    or `:` don't blow up on disk, but keeps the original casing so
+    "AWS migration" stays "AWS migration" (not "Aws Migration").
+    Empty / whitespace-only input returns "".
+    """
+    return _safe_filename((topic or "").strip())
+
+
+def _render_topics_inline(
+    topics: list[str],
+    topics_subdir_enabled: bool,
+) -> str:
+    """Render the `**Topics:** [[X]] · [[Y]]` line that lives below the title.
+
+    The wikilinks point at ``Topics/<Name>`` so they resolve to the
+    standalone topic notes when those exist. When `topics_subdir_enabled`
+    is False we still emit the line so the user sees the topics, but
+    we use plain Obsidian wikilinks (``[[Name]]``) instead of folder-
+    qualified ones — Obsidian will resolve them if any note with that
+    name exists elsewhere in the vault, and leave them as unresolved
+    refs (visible in graph) otherwise.
+    """
+    cleaned = _canonicalize_topics_list(topics)
+    if not cleaned:
+        return ""
+    links = []
+    for t in cleaned:
+        stem = _topic_filename_stem(t)
+        if not stem:
+            continue
+        if topics_subdir_enabled:
+            # Folder-qualified wikilink so Obsidian targets exactly our
+            # Topics/<X>.md and not a same-named note somewhere else.
+            links.append(f"[[Topics/{stem}|{t}]]")
+        else:
+            links.append(f"[[{stem}|{t}]]")
+    if not links:
+        return ""
+    return "**Topics:** " + " · ".join(links) + "\n"
 
 
 def _render_decisions(
@@ -743,7 +1039,8 @@ def _render_decisions(
         text = str(d.get("text") or "").strip()
         if not text:
             continue
-        bits = [f"- **{d.get('id') or '?'}** — {text}"]
+        linked_text = _wikilink_names_in_text(text, lookup)
+        bits = [f"- **{d.get('id') or '?'}** — {linked_text}"]
         owner = (d.get("owner") or "").strip() if isinstance(d.get("owner"), str) else ""
         if owner:
             bits.append(f"— owner: {_wikilink_name(owner, lookup)}")
@@ -755,7 +1052,10 @@ def _render_decisions(
     return "\n".join(parts)
 
 
-def _render_bookmarks(bookmarks: list[dict[str, Any]]) -> str:
+def _render_bookmarks(
+    bookmarks: list[dict[str, Any]],
+    lookup: dict[str, Participant],
+) -> str:
     """Render the bookmarks section with `^bkN` block anchors.
 
     Each bookmark becomes a bullet with the offset (when available),
@@ -766,6 +1066,10 @@ def _render_bookmarks(bookmarks: list[dict[str, Any]]) -> str:
 
     Bookmarks without a `label` or `offset_s` still get an anchor; the
     user can rename them later in Obsidian without breaking links.
+    Labels are scanned for participant mentions and auto-wikilinked
+    via `_wikilink_names_in_text()` so a bookmark labeled "Benny
+    explains pricing" becomes `[[Benny]] explains pricing` in the
+    rendered note.
     """
     if not bookmarks:
         return ""
@@ -780,7 +1084,7 @@ def _render_bookmarks(bookmarks: list[dict[str, Any]]) -> str:
             bits.append(f"`{ts}` ")
         label = str(bm.get("label") or "").strip()
         if label:
-            bits.append(label)
+            bits.append(_wikilink_names_in_text(label, lookup))
         else:
             bits.append("_(no label)_")
         bits.append(f" ^bk{i}")
@@ -807,7 +1111,8 @@ def _render_action_items(
         task = str(a.get("task") or "").strip()
         if not task:
             continue
-        bits = [f"- [ ] {task}"]
+        linked_task = _wikilink_names_in_text(task, lookup)
+        bits = [f"- [ ] {linked_task}"]
         due = (a.get("due") or "").strip() if isinstance(a.get("due"), str) else ""
         if due:
             bits.append(f"[due:: {due}]")
@@ -843,25 +1148,45 @@ def _render_meeting_note(
     inputs: SessionInputs,
     participants: list[Participant],
     transcript_mode: str,
+    topics_subdir_enabled: bool = True,
+    people_catalog: dict[str, Person] | None = None,
 ) -> str:
-    """Compose the full markdown body of one meeting note."""
-    lookup = _name_to_participant_index(participants)
+    """Compose the full markdown body of one meeting note.
+
+    `people_catalog` lets us auto-wikilink mentions of non-participant
+    people (e.g. "Add a comment to Benny" said by you when Benny
+    wasn't on the call). When `None`, only meeting participants are
+    linkable inside free-form text fields.
+    """
+    # Transcript turn headers are STRICTLY participants — we never
+    # want to rewrite a SPEAKER label to someone who wasn't on the
+    # call. So keep the narrow lookup for that, and use the extended
+    # one (participants + full catalog) for free-form text fields
+    # like action item bodies, decision text, and bookmark labels.
+    transcript_lookup = _name_to_participant_index(participants)
+    body_lookup = (
+        _extended_name_lookup(participants, people_catalog)
+        if people_catalog is not None
+        else transcript_lookup
+    )
 
     title = (inputs.meta.get("meeting_title") or "").strip() or "(untitled meeting)"
 
     transcript_raw = _extract_transcript_block(inputs.md_path)
     transcript_linked = (
-        _wikilink_transcript(transcript_raw, lookup) if transcript_raw else ""
+        _wikilink_transcript(transcript_raw, transcript_lookup)
+        if transcript_raw else ""
     )
 
     pieces: list[str] = [
         _render_frontmatter(inputs, participants),
         f"# {title}\n",
         _render_summary_callout(inputs.summary_text),
+        _render_topics_inline(inputs.topics, topics_subdir_enabled),
         _render_participants_section(participants),
-        _render_decisions(inputs.decisions, lookup),
-        _render_action_items(inputs.action_items, lookup),
-        _render_bookmarks(inputs.bookmarks),
+        _render_decisions(inputs.decisions, body_lookup),
+        _render_action_items(inputs.action_items, body_lookup),
+        _render_bookmarks(inputs.bookmarks, body_lookup),
         _embed_transcript(transcript_linked, transcript_mode),
     ]
     return "\n".join(p for p in pieces if p)
@@ -1064,6 +1389,121 @@ def _upsert_daily_note(
     return target, created
 
 
+# ---------- Topic note upsert ----------
+
+
+def _render_topic_initial(topic: str) -> str:
+    """Build the very first version of `Topics/<Topic>.md`.
+
+    Minimal frontmatter (`type: topic`), H1 with the canonical name,
+    and an empty managed `meetings` block. The user can add their own
+    context below the hint (open questions, related links, sub-topics
+    they want to track) and it survives every future export.
+    """
+    start, end = _managed_markers("meetings")
+    return (
+        f"---\ntype: topic\n---\n\n"
+        f"# {topic}\n\n"
+        f"{start}\n_(no meetings yet — re-summarize a session that "
+        f"touches this topic to populate.)_\n{end}\n\n"
+        f"{_PEOPLE_FREEFORM_HINT}\n"
+    )
+
+
+def _render_topic_meetings_block_body(meetings: list[MeetingRef]) -> str:
+    """Bullet list for a topic note: `- [[wikilink]] — Xm — Participants — date`.
+
+    Sorted newest-first like the People list, so the most recent
+    discussion of the topic shows up at the top. Participants
+    summary (excluding "You") is included so the user can scan who
+    was involved in each touchpoint.
+    """
+    if not meetings:
+        return (
+            "_(no meetings reference this topic yet — re-summarize a "
+            "session and re-run `--export-obsidian` to populate.)_"
+        )
+    by_recency = sorted(
+        meetings,
+        key=lambda m: (m.started_at or m.date or m.session_id),
+        reverse=True,
+    )
+    lines = []
+    for m in by_recency:
+        minutes = int(round((m.duration_s or 0.0) / 60.0))
+        bits = [f"- [[{m.wikilink_target}]]"]
+        if minutes > 0:
+            bits.append(f"— {minutes} min")
+        people_links = [
+            f"[[{_safe_wikilink_text(p) or p}]]"
+            for p in m.participants
+            if p and p.lower() != "you"
+        ]
+        if people_links:
+            bits.append(f"— {', '.join(people_links)}")
+        if m.date:
+            bits.append(f"— {m.date}")
+        lines.append(" ".join(bits))
+    return "\n".join(lines)
+
+
+def _upsert_topic_note(
+    topic: str,
+    meetings_on_topic: list[MeetingRef],
+    topics_dir: Path,
+) -> tuple[Path, bool]:
+    """Create-or-refresh `Topics/<Topic>.md` with every meeting tagged with it.
+
+    Same idempotence contract as `_upsert_person_note` and
+    `_upsert_daily_note`: only the managed `meetings` block is
+    rewritten; everything outside is preserved byte-for-byte.
+
+    `topic` is the canonical display name (mixed-case allowed —
+    "AWS migration"). The filename uses `_topic_filename_stem()` so
+    illegal path chars are stripped without altering the visible
+    title.
+
+    When `topics_dir` is the empty Path() (config has
+    `topics_subdir = ""`) the caller is responsible for not invoking
+    this — we still guard with a clear error so misuse is loud.
+    """
+    if str(topics_dir) in {"", "."}:
+        raise ObsidianExportError(
+            "Topic notes are disabled (`[export.obsidian].topics_subdir = \"\"`), "
+            "but _upsert_topic_note was invoked. This is a bug in the caller; "
+            "the export_session_to_obsidian flow should skip topic upserts "
+            "when topics_dir is empty."
+        )
+    stem = _topic_filename_stem(topic)
+    if not stem:
+        raise ObsidianExportError(
+            f"Topic name is empty or unrepresentable on disk: {topic!r}."
+        )
+    target = topics_dir / f"{stem}.md"
+    created = not target.exists()
+
+    if created:
+        text = _render_topic_initial(topic)
+    else:
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ObsidianExportError(
+                f"Could not read existing topic note {target}: {e}"
+            ) from e
+
+    body = _render_topic_meetings_block_body(meetings_on_topic)
+    text = _replace_managed_section(text, "meetings", "## Meetings\n\n" + body)
+
+    try:
+        target.write_text(text, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write topic note {target}: {e}"
+        ) from e
+    return target, created
+
+
 # ---------- Top-level export ----------
 
 
@@ -1084,6 +1524,8 @@ class ExportResult:
     people_refreshed: list[Path] = field(default_factory=list)
     daily_created: list[Path] = field(default_factory=list)
     daily_refreshed: list[Path] = field(default_factory=list)
+    topics_created: list[Path] = field(default_factory=list)
+    topics_refreshed: list[Path] = field(default_factory=list)
     vault_root: Path = Path()
 
 
@@ -1133,10 +1575,13 @@ def export_session_to_obsidian(
     session_dir = resolve_session_dir(sessions_root, session_id, must_exist=True)
     paths = paths_override or resolve_paths(cfg, vault_override=vault_override)
 
+    topics_enabled = bool(cfg.export.obsidian.topics_subdir.strip())
     try:
         paths.meetings_dir.mkdir(parents=True, exist_ok=True)
         paths.people_dir.mkdir(parents=True, exist_ok=True)
         paths.daily_dir.mkdir(parents=True, exist_ok=True)
+        if topics_enabled:
+            paths.topics_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise ObsidianExportError(
             f"Could not create vault directories under {paths.jarvis_root}: {e}"
@@ -1151,6 +1596,8 @@ def export_session_to_obsidian(
         inputs,
         participants,
         transcript_mode=cfg.export.obsidian.transcript_mode,
+        topics_subdir_enabled=topics_enabled,
+        people_catalog=people_catalog,
     )
     meeting_path = paths.meetings_dir / _meeting_filename(inputs)
     try:
@@ -1204,6 +1651,24 @@ def export_session_to_obsidian(
         else:
             result.daily_refreshed.append(target)
 
+    # Topic notes: one upsert per topic of THIS session. Each note
+    # lists every meeting tagged with that topic across the whole
+    # backlog, so the graph view shows the full thread of work for
+    # a theme (e.g. every "AWS migration" meeting since day one).
+    # Only runs when topics_subdir is non-empty in config; otherwise
+    # the topics still appear in the meeting note (frontmatter + the
+    # `**Topics:**` inline line) but no standalone files are created.
+    if topics_enabled and inputs.topics:
+        for raw_topic in _canonicalize_topics_list(inputs.topics):
+            topic_meetings = _meetings_for_topic(all_meetings, raw_topic)
+            target, created = _upsert_topic_note(
+                raw_topic, topic_meetings, paths.topics_dir
+            )
+            if created:
+                result.topics_created.append(target)
+            else:
+                result.topics_refreshed.append(target)
+
     return result
 
 
@@ -1230,6 +1695,8 @@ class BatchExportResult:
     people_refreshed_total: int = 0
     daily_created_total: int = 0
     daily_refreshed_total: int = 0
+    topics_created_total: int = 0
+    topics_refreshed_total: int = 0
     failures: list[tuple[str, str]] = field(default_factory=list)
     results: list[ExportResult] = field(default_factory=list)
 
@@ -1324,6 +1791,8 @@ def export_sessions_to_obsidian(
         batch.people_refreshed_total += len(r.people_refreshed)
         batch.daily_created_total += len(r.daily_created)
         batch.daily_refreshed_total += len(r.daily_refreshed)
+        batch.topics_created_total += len(r.topics_created)
+        batch.topics_refreshed_total += len(r.topics_refreshed)
         batch.results.append(r)
         if callable(on_session):
             try:

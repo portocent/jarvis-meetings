@@ -60,7 +60,26 @@ class LLMTransportError(LLMError):
 
 
 class LLMRateLimitError(LLMError):
-    """Provider returned rate-limit / quota exceeded."""
+    """Provider returned rate-limit / quota exceeded.
+
+    Semantics: caller exceeded their per-minute or per-day quota — wait
+    and retry. Distinct from `LLMTransientError` which is a server-side
+    overload independent of the caller's quota.
+    """
+
+
+class LLMTransientError(LLMError):
+    """Provider is healthy but temporarily can't serve this request.
+
+    Covers HTTP 5xx that are explicitly documented as retryable: 502
+    (bad gateway), 503 (service unavailable / model overloaded), 504
+    (gateway timeout). The caller's billing and quotas are fine; the
+    provider is just having a capacity spike.
+
+    Callers should retry with exponential backoff. The default backoff
+    in `summarize._call_with_retries` is the canonical place to handle
+    this; new pipelines should reuse the same policy.
+    """
 
 
 class LLMClient(ABC):

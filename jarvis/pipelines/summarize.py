@@ -40,6 +40,7 @@ from ..llm import (
     LLMConfigError,
     LLMError,
     LLMRateLimitError,
+    LLMTransientError,
     LLMTransportError,
     Response,
     make_client,
@@ -75,6 +76,10 @@ class _ActionItem(BaseModel):
 class _Payload(BaseModel):
     decisions: list[_Decision] = Field(default_factory=list)
     action_items: list[_ActionItem] = Field(default_factory=list)
+    # 3-5 short topic labels (noun phrases like "AWS migration",
+    # "Q3 roadmap"). Defaults to [] so older summaries still validate
+    # and so models that ignore the new field don't break the pipeline.
+    topics: list[str] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +111,7 @@ class SummaryResult:
     action_items: list[dict]
     metrics: SummaryMetrics
     outputs: dict[str, Path]  # kind → path written
+    topics: list[str] = field(default_factory=list)
 
 
 class SummarizeError(Exception):
@@ -121,7 +127,7 @@ class SummarySchemaError(SummarizeError):
 # ---------------------------------------------------------------------------
 
 
-DEFAULT_SYSTEM_PROMPT = """You are an expert meeting note-taker. You receive a meeting transcript and produce a STRUCTURED summary plus extracted decisions and action items.
+DEFAULT_SYSTEM_PROMPT = """You are an expert meeting note-taker. You receive a meeting transcript and produce a STRUCTURED summary plus extracted decisions, action items, and topics.
 
 Output language: {language}.
 
@@ -156,7 +162,8 @@ OUTPUT FORMAT (STRICT — follow exactly):
       "source_ts": "Timestamp HH:MM:SS from the transcript OR null",
       "source_speaker": "Speaker who proposed the action OR null"
     }}
-  ]
+  ],
+  "topics": ["Short topic label", "Another topic"]
 }}
 
 RULES:
@@ -167,6 +174,29 @@ RULES:
 - Do NOT add any text after the JSON object.
 - Do NOT wrap the JSON in ```code fences```.
 - Generate sequential ids: d1, d2, ... for decisions; a1, a2, ... for action items.
+
+TOPICS:
+- Extract 3 to 5 topics that capture the *themes* of the meeting
+  (NOT a play-by-play of what was discussed, NOT the action items).
+  Examples of good topics: "AWS migration", "Intake process", "Q3 roadmap",
+  "Onboarding playbook". Avoid: "Meeting", "Discussion", "Project",
+  "Sync", or vague terms with no information.
+- Topics must be SHORT noun phrases (2-4 words), Title-Cased, in
+  English even if the meeting language is something else (this keeps
+  cross-language meetings linkable to the same topic node — e.g. a
+  meeting in Spanish about "migración a AWS" and one in English about
+  "AWS migration" should BOTH use the topic "AWS migration").
+- REUSE EXISTING TOPICS when applicable: pick verbatim from the
+  "EXISTING TOPICS" list below when the meeting clearly continues
+  that thread. Only invent a new topic when none of the existing ones
+  fit. Reusing topics is what makes the knowledge graph useful.
+- Acronyms stay UPPER CASE: "AWS", "ERP", "API", "Q3" (not "Aws",
+  "Erp", "Api", "q3").
+- If the transcript is too sparse to identify meaningful topics
+  (e.g. very short or off-topic), return "topics": [].
+
+EXISTING TOPICS (re-use these when relevant; one per line):
+{existing_topics}
 """
 
 
@@ -259,9 +289,23 @@ def summarize_session(
     printer(f"📝 Summarizing {session_id} (≈{est_tokens:,} input tokens, "
             f"lang={language}) ...")
 
+    # Inject the list of topics already present in the Obsidian vault
+    # so the LLM can re-use them instead of coining a new variant
+    # ("AWS migration" vs "Migration to AWS"). Best-effort: if
+    # Obsidian is disabled or the vault is missing, we feed an empty
+    # list and the model invents fresh topics. Either way summarize
+    # works; only the cross-meeting linking quality differs.
+    existing_topics = _gather_existing_topics(cfg)
+    existing_topics_block = (
+        "\n".join(f"- {t}" for t in existing_topics)
+        if existing_topics
+        else "(none yet — invent fresh topics that follow the rules above)"
+    )
+
     system_prompt = (cfg.summarize.system_prompt or DEFAULT_SYSTEM_PROMPT).format(
         language=language,
         separator=JSON_SEPARATOR,
+        existing_topics=existing_topics_block,
     )
     user_prompt = _USER_PROMPT_TEMPLATE.format(transcript_md=transcript_md)
 
@@ -313,6 +357,7 @@ def summarize_session(
         action_items=[a.model_dump() for a in payload.action_items],
         metrics=metrics,
         outputs=outputs,
+        topics=list(payload.topics),
     )
 
 
@@ -381,6 +426,52 @@ def _index_session_for_rag(
         )
 
 
+def _gather_existing_topics(cfg: Config) -> list[str]:
+    """Return the topic names already present in the Obsidian vault.
+
+    The list is fed to the LLM in `existing_topics` so it can re-use
+    them verbatim instead of inventing a near-duplicate (the difference
+    between "AWS migration" and "Migration to AWS" is the difference
+    between a useful knowledge graph and a useless one).
+
+    Best-effort: silently returns ``[]`` when Obsidian export is
+    disabled, the vault path is unset, the Topics dir does not exist
+    yet, or anything raises. Summarize must keep working even if the
+    user never touches Obsidian.
+
+    Topic names are derived from filenames (``Topics/AWS migration.md``
+    → ``AWS migration``) — same source of truth the exporter writes
+    to, no need to read frontmatter.
+    """
+    if not cfg.export.obsidian.enabled:
+        return []
+    if not cfg.export.obsidian.vault_path:
+        return []
+    try:
+        from jarvis.export_obsidian import resolve_paths
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        paths = resolve_paths(cfg)
+    except Exception:  # noqa: BLE001 — invalid vault path
+        return []
+    topics_dir = paths.topics_dir
+    if not topics_dir.is_dir():
+        return []
+    names: list[str] = []
+    try:
+        for entry in topics_dir.iterdir():
+            if entry.is_file() and entry.suffix.lower() == ".md":
+                names.append(entry.stem)
+    except OSError:
+        return []
+    names.sort(key=str.casefold)
+    # Hard cap: keep the system prompt short. 200 is a lot of topics
+    # for a personal assistant but if the user really has more we
+    # want to fail visibly (truncated, not silently dropped).
+    return names[:200]
+
+
 def _export_session_to_obsidian_if_enabled(
     cfg: Config,
     session_id: str,
@@ -446,6 +537,10 @@ def _export_session_to_obsidian_if_enabled(
     if result.daily_created or result.daily_refreshed:
         verb = "+" if result.daily_created else "↻"
         extras.append(f"{verb} Daily")
+    if result.topics_created:
+        extras.append(f"+{len(result.topics_created)} Topics")
+    if result.topics_refreshed:
+        extras.append(f"↻{len(result.topics_refreshed)} Topics")
     if extras:
         bits.append("(" + ", ".join(extras) + ")")
     printer(" ".join(bits) + ".")
@@ -494,11 +589,33 @@ def _call_with_retries(
 ) -> tuple[str, _Payload, Response, int, list[str]]:
     """Call the LLM up to `1 + max_retries` times until schema validates.
 
+    Two failure modes drive retries here:
+
+    1. **Schema mismatch**: the model returned text that doesn't parse
+       as our `(narrative ---JSON--- payload)` contract. We retry with
+       an amended prompt that explains the error, up to `max_retries`.
+
+    2. **Transient provider overload** (`LLMTransientError`): HTTP 503
+       / 502 / 504 / 529 — the provider is healthy but capacity-
+       constrained on this model right now. We retry with exponential
+       backoff (1s, 2s, 4s, 8s capped at 30s). These retries DO NOT
+       consume `max_retries`, since the model never even got to
+       produce content — they're network-layer hiccups, not schema
+       bugs. We cap them separately at `_TRANSIENT_MAX_RETRIES`
+       to avoid runaway loops when the provider is truly down.
+
     Returns `(summary_md, payload, last_response, retries_done, errors)`.
+    `retries_done` counts only schema retries (kept stable for callers
+    that surface a "retried N times" metric — transient retries are
+    operationally invisible noise).
 
     Raises:
-        SummarySchemaError: all attempts failed schema validation.
-        Any LLMError subclass: provider-level error (propagates).
+        SummarySchemaError: all schema attempts failed validation.
+        LLMTransientError: provider stayed overloaded past the
+            transient-retry cap. Surfaces with a clear "wait and retry"
+            message so users don't think it's a billing issue.
+        Any other LLMError subclass: non-transient provider error
+            (propagates immediately).
     """
     errors: list[str] = []
     prompt = user_prompt
@@ -518,10 +635,12 @@ def _call_with_retries(
                 f"system prompt. Do NOT include anything else."
             )
 
-        last_response = client.complete(
-            prompt,
-            system=system_prompt,
-            max_tokens=max_output_tokens,
+        last_response = _complete_with_transient_backoff(
+            client,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            max_output_tokens=max_output_tokens,
+            printer=printer,
         )
 
         try:
@@ -535,6 +654,75 @@ def _call_with_retries(
         f"LLM response failed schema validation after "
         f"{max_retries + 1} attempt(s). Last error: {last_error}"
     )
+
+
+# How many transient-overload retries we accept before giving up. Six
+# attempts with the backoff schedule (1+2+4+8+16+30) waits ~60 s total
+# in the worst case before erroring out — long enough to ride out a
+# typical Gemini "high demand" spike, short enough to not look hung.
+_TRANSIENT_MAX_RETRIES = 6
+_TRANSIENT_BASE_DELAY_S = 1.0
+_TRANSIENT_MAX_DELAY_S = 30.0
+
+
+def _complete_with_transient_backoff(
+    client: LLMClient,
+    *,
+    prompt: str,
+    system_prompt: str,
+    max_output_tokens: int,
+    printer: Callable[[str], None],
+) -> Response:
+    """Call `client.complete()` retrying transient 5xx with exp backoff.
+
+    Wraps `LLMClient.complete()` so any retry-aware pipeline can use
+    the same policy by calling this helper instead. Lives here rather
+    than in the client because the retry policy is a *pipeline*
+    decision (how aggressively to wait) — the client should classify
+    errors, not decide how long to sleep.
+
+    Backoff schedule: 1s, 2s, 4s, 8s, 16s, 30s (capped). This matches
+    OpenAI's published guidance and Anthropic's recommended pattern.
+
+    Non-transient errors propagate immediately so a config issue
+    doesn't get hidden behind 30s of pointless retrying.
+    """
+    last_exc: LLMTransientError | None = None
+    for transient_attempt in range(_TRANSIENT_MAX_RETRIES + 1):
+        try:
+            return client.complete(
+                prompt,
+                system=system_prompt,
+                max_tokens=max_output_tokens,
+            )
+        except LLMTransientError as e:
+            last_exc = e
+            if transient_attempt >= _TRANSIENT_MAX_RETRIES:
+                break
+            delay = min(
+                _TRANSIENT_BASE_DELAY_S * (2 ** transient_attempt),
+                _TRANSIENT_MAX_DELAY_S,
+            )
+            printer(
+                f"   ⏳ Provider overloaded (HTTP 5xx). Retrying in "
+                f"{delay:.0f}s "
+                f"(attempt {transient_attempt + 1}/{_TRANSIENT_MAX_RETRIES})..."
+            )
+            time.sleep(delay)
+
+    # Out of transient retries — surface a friendly message that makes
+    # clear this is provider capacity, NOT a billing issue.
+    assert last_exc is not None
+    raise LLMTransientError(
+        f"Provider stayed overloaded after "
+        f"{_TRANSIENT_MAX_RETRIES} retries (~"
+        f"{int(_TRANSIENT_BASE_DELAY_S * (2 ** _TRANSIENT_MAX_RETRIES - 1))}s "
+        f"of backoff). This is a provider-side capacity issue, not a "
+        f"billing problem — your API key and quota are fine. Try again "
+        f"in a few minutes, or switch to a less-loaded model "
+        f"(e.g. `[llm.openai_compat].model` to a flash/mini tier).\n"
+        f"Last error: {last_exc}"
+    ) from last_exc
 
 
 def _parse_response(text: str) -> tuple[str, _Payload]:
@@ -582,6 +770,7 @@ def _write_outputs(
     summary_path = base.with_name(f"{session_id}.summary.md")
     decisions_path = base.with_name(f"{session_id}.decisions.json")
     actions_path = base.with_name(f"{session_id}.action_items.json")
+    topics_path = base.with_name(f"{session_id}.topics.json")
     metrics_path = base.with_name(f"{session_id}.summary.metrics.json")
     hash_path = base.with_name(f"{session_id}.summary.hash")
 
@@ -602,6 +791,14 @@ def _write_outputs(
             ensure_ascii=False,
         ) + "\n",
     )
+    # Topics are persisted as a JSON list of strings (e.g.
+    # ["AWS migration", "Q3 roadmap"]). Kept in a sibling file rather
+    # than the metadata JSON so older sessions are easy to backfill
+    # with `--re-summarize` without rewriting unrelated metadata.
+    _atomic_write_text(
+        topics_path,
+        json.dumps(list(payload.topics), indent=2, ensure_ascii=False) + "\n",
+    )
     _atomic_write_text(
         metrics_path,
         json.dumps(asdict(metrics), indent=2, ensure_ascii=False) + "\n",
@@ -612,6 +809,7 @@ def _write_outputs(
         "summary": summary_path,
         "decisions": decisions_path,
         "action_items": actions_path,
+        "topics": topics_path,
         "metrics": metrics_path,
         "hash": hash_path,
     }

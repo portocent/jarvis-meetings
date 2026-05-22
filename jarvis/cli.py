@@ -1340,6 +1340,16 @@ def main() -> None:
         if result.daily_refreshed:
             for p in result.daily_refreshed:
                 print(f"   • Daily note refreshed: ↻ {p.name}")
+        if result.topics_created:
+            print(f"   • Topic notes created ({len(result.topics_created)}):")
+            for p in result.topics_created:
+                print(f"      ✨ {p.name}")
+        if result.topics_refreshed:
+            print(
+                f"   • Topic notes refreshed "
+                f"({len(result.topics_refreshed)}): "
+                + ", ".join(p.name for p in result.topics_refreshed)
+            )
         print(
             "   Open the vault in Obsidian to see the meeting note, "
             "participants graph, and (when you enable the plugin) action "
@@ -1423,7 +1433,9 @@ def main() -> None:
             f"   • People notes created:  {batch.people_created_total} "
             f"(refreshed: {batch.people_refreshed_total})\n"
             f"   • Daily notes created:   {batch.daily_created_total} "
-            f"(refreshed: {batch.daily_refreshed_total})"
+            f"(refreshed: {batch.daily_refreshed_total})\n"
+            f"   • Topic notes created:   {batch.topics_created_total} "
+            f"(refreshed: {batch.topics_refreshed_total})"
         )
         if batch.failures:
             print()

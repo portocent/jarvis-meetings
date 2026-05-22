@@ -542,6 +542,11 @@ class ObsidianExportConfig:
     meetings_subdir: str = "Meetings"
     people_subdir: str = "People"
     daily_subdir: str = "Daily"
+    # One markdown file per topic (`Topics/AWS migration.md`). Each
+    # file has a managed block listing every meeting tagged with that
+    # topic. Set to "" to disable topic note creation; the topics will
+    # still appear in meeting note frontmatter and inline links.
+    topics_subdir: str = "Topics"
 
     # How to embed the transcript in each meeting note:
     #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout

@@ -146,7 +146,9 @@ _EXPORT_OBSIDIAN_KEYS: dict[str, Any] = {
     "subfolder": str,
     "meetings_subdir": str,
     "people_subdir": str,
+    "daily_subdir": str,
     "transcript_mode": str,
+    "auto_on_summarize": bool,
 }
 
 _RAG_KEYS: dict[str, Any] = {

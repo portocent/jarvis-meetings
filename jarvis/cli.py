@@ -219,6 +219,19 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--export-obsidian-all", action="store_true",
+        help=(
+            "Standalone mode: export every session under `paths.sessions_dir` "
+            "to your Obsidian vault in a single batch (shares one filesystem "
+            "scan, one people-catalog read, and one vault setup across the "
+            "whole run). Honors `--since YYYY-MM-DD` / `--until YYYY-MM-DD` "
+            "to scope by date and `--limit N` to cap the count (the same "
+            "filters `--list-sessions` uses). Pair with `--vault PATH` to "
+            "write to a scratch vault. Per-session failures are logged at "
+            "the end and don't stop the rest of the batch."
+        ),
+    )
+    p.add_argument(
         "--reprocess-whisperx", metavar="SESSION_ID",
         help=(
             "Standalone mode: re-transcribe `<session>.mic.wav` + "
@@ -1312,21 +1325,112 @@ def main() -> None:
         print(f"   {result.vault_root}")
         print(f"   • meeting: {result.meeting_path}")
         if result.people_created:
-            print(f"   • People stubs created ({len(result.people_created)}):")
+            print(f"   • People notes created ({len(result.people_created)}):")
             for p in result.people_created:
-                print(f"      - {p}")
-        if result.people_skipped:
+                print(f"      ✨ {p.name}")
+        if result.people_refreshed:
             print(
-                f"   • People notes left untouched "
-                f"({len(result.people_skipped)} already exist): "
-                + ", ".join(p.name for p in result.people_skipped)
+                f"   • People notes refreshed "
+                f"({len(result.people_refreshed)}): "
+                + ", ".join(p.name for p in result.people_refreshed)
             )
+        if result.daily_created:
+            for p in result.daily_created:
+                print(f"   • Daily note created: ✨ {p.name}")
+        if result.daily_refreshed:
+            for p in result.daily_refreshed:
+                print(f"   • Daily note refreshed: ↻ {p.name}")
         print(
             "   Open the vault in Obsidian to see the meeting note, "
             "participants graph, and (when you enable the plugin) action "
             "items aggregated by the Tasks plugin."
         )
         sys.exit(0)
+
+    # --export-obsidian-all: batch export every session (or a date-
+    # filtered slice) into the vault. Shares one filesystem walk and
+    # one people-catalog load across the entire run. Failures are
+    # collected and reported at the end without aborting the batch.
+    if args.export_obsidian_all:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        from .export_obsidian import (
+            ObsidianExportError,
+            export_sessions_to_obsidian,
+        )
+        from .storage import list_sessions
+
+        people_path = cfg.paths.resolve_people_file()
+        entries = list_sessions(
+            cfg.paths.sessions_dir,
+            since=args.since or "",
+            until=args.until or "",
+            people_path=people_path,
+        )
+        if args.limit and args.limit > 0:
+            entries = entries[: args.limit]
+        session_ids = [e.session_id for e in entries]
+        if not session_ids:
+            scope = []
+            if args.since:
+                scope.append(f"--since {args.since}")
+            if args.until:
+                scope.append(f"--until {args.until}")
+            scope_str = (" with " + ", ".join(scope)) if scope else ""
+            print(f"⚠️  No sessions to export{scope_str}.")
+            sys.exit(0)
+
+        # Stream a one-line progress per session so the user sees
+        # something happening on long batches. The callable runs
+        # inside the batch driver after each session is processed.
+        def _progress(idx, total, sid, result, error):
+            if error is not None:
+                print(f"   [{idx:>3}/{total}] ✗ {sid}  ({error})")
+            else:
+                print(f"   [{idx:>3}/{total}] ✓ {sid}")
+
+        print(
+            f"📚 Exporting {len(session_ids)} session(s) to Obsidian "
+            f"vault..."
+        )
+        try:
+            batch = export_sessions_to_obsidian(
+                cfg,
+                session_ids,
+                vault_override=args.vault,
+                people_path=people_path,
+                on_session=_progress,
+            )
+        except ObsidianExportError as e:
+            print(f"❌ Obsidian export: {e}")
+            sys.exit(2)
+
+        print()
+        print(
+            f"✓ Batch export to {batch.vault_root}: "
+            f"{batch.sessions_exported}/{batch.sessions_total} session(s) "
+            f"exported"
+            + (f", {batch.sessions_failed} failed" if batch.sessions_failed else "")
+            + "."
+        )
+        print(
+            f"   • Meeting notes written: {batch.meetings_written}\n"
+            f"   • People notes created:  {batch.people_created_total} "
+            f"(refreshed: {batch.people_refreshed_total})\n"
+            f"   • Daily notes created:   {batch.daily_created_total} "
+            f"(refreshed: {batch.daily_refreshed_total})"
+        )
+        if batch.failures:
+            print()
+            print("   Failures (run individually with `--export-obsidian <id>` to debug):")
+            for sid, err in batch.failures:
+                print(f"      ✗ {sid}: {err}")
+        sys.exit(0 if not batch.failures else 3)
 
     # --set-title <id> [--title "..."]: rename an existing session by editing
     # `metadata.meeting_title` in the JSON and regenerating the derived

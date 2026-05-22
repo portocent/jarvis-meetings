@@ -305,6 +305,7 @@ def summarize_session(
         printer(f"   • {kind}: {path}")
 
     _index_session_for_rag(cfg, session_dir, session_id, printer)
+    _export_session_to_obsidian_if_enabled(cfg, session_id, printer)
 
     return SummaryResult(
         summary_md=summary_md,
@@ -378,6 +379,76 @@ def _index_session_for_rag(
             f"📚 RAG index unchanged: {stats['skipped']} chunk(s) already "
             f"indexed (re-summarize of {session_id})."
         )
+
+
+def _export_session_to_obsidian_if_enabled(
+    cfg: Config,
+    session_id: str,
+    printer: Callable[[str], None],
+) -> None:
+    """Best-effort Obsidian export at the tail of a successful summarize.
+
+    Gated on ``cfg.export.obsidian.auto_on_summarize`` (default
+    ``False``) so users who don't use Obsidian see no behavior change.
+    Failures here are emitted as warnings — they never fail the
+    summarize: the summary itself is on disk and that's what matters.
+
+    Mirrors the structure of `_index_session_for_rag()` so anyone
+    debugging one is at home reading the other.
+    """
+    if not cfg.export.obsidian.enabled:
+        return
+    if not cfg.export.obsidian.auto_on_summarize:
+        return
+    try:
+        from jarvis.export_obsidian import (
+            ObsidianExportError,
+            export_session_to_obsidian,
+        )
+    except Exception as e:  # noqa: BLE001 — defensive: never fail summarize
+        printer(
+            f"⚠️  Obsidian export skipped: could not import "
+            f"jarvis.export_obsidian ({e}). Summary saved anyway."
+        )
+        return
+    try:
+        result = export_session_to_obsidian(cfg, session_id)
+    except ObsidianExportError as e:
+        printer(
+            f"⚠️  Obsidian export failed for {session_id}: {e}\n"
+            f"   Summary is saved. Retry with "
+            f"`./jarvis-cli --export-obsidian {session_id}`."
+        )
+        return
+    except FileNotFoundError as e:
+        # Race: the session folder vanished between summarize and
+        # export. Extremely rare in practice, but worth flagging.
+        printer(
+            f"⚠️  Obsidian export could not locate {session_id}: {e}. "
+            f"Summary saved anyway."
+        )
+        return
+    except Exception as e:  # noqa: BLE001
+        printer(
+            f"⚠️  Obsidian export unexpectedly errored for {session_id}: "
+            f"{e}\n   Summary is saved."
+        )
+        return
+
+    bits = [
+        f"📓 Obsidian export: {result.meeting_path.name}",
+    ]
+    extras = []
+    if result.people_created:
+        extras.append(f"+{len(result.people_created)} People")
+    if result.people_refreshed:
+        extras.append(f"↻{len(result.people_refreshed)} People")
+    if result.daily_created or result.daily_refreshed:
+        verb = "+" if result.daily_created else "↻"
+        extras.append(f"{verb} Daily")
+    if extras:
+        bits.append("(" + ", ".join(extras) + ")")
+    printer(" ".join(bits) + ".")
 
 
 # ---------------------------------------------------------------------------

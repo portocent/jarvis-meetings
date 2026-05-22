@@ -541,6 +541,7 @@ class ObsidianExportConfig:
     # to fight the tool.
     meetings_subdir: str = "Meetings"
     people_subdir: str = "People"
+    daily_subdir: str = "Daily"
 
     # How to embed the transcript in each meeting note:
     #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout
@@ -553,6 +554,14 @@ class ObsidianExportConfig:
     #                     the source of truth if you need the verbatim.
     #   "none"          → alias of "summary_only".
     transcript_mode: str = "collapsed"
+
+    # When true, the end of every successful `--summarize` (and
+    # `--re-summarize`) automatically writes the just-summarized
+    # session into the configured vault. Off by default so users who
+    # don't use Obsidian aren't surprised by a new folder appearing
+    # under `~/obsidian_vault/Jarvis/`. Failures here NEVER fail the
+    # summarize — they are logged as warnings.
+    auto_on_summarize: bool = False
 
 
 @dataclass

@@ -1762,6 +1762,139 @@ if result:
         print(f"  • ACTION:   {a['task']} → {a['assignee']} (due {a['due']})")
 ```
 
+## Obsidian export (`--export-obsidian`)
+
+For users who already live in [Obsidian](https://obsidian.md/) and want
+each meeting available as a properly-linked note in their vault.
+Jarvis writes a self-contained markdown file per session, plus
+auto-maintained per-person and per-day index notes that surface in
+Obsidian's graph view.
+
+The export is **strictly read-from-Jarvis, write-to-vault**: nothing
+under `~/Jarvis_Logs` is ever modified, so you can run it as many
+times as you want without risk.
+
+### Usage
+
+```bash
+./jarvis-cli --export-obsidian <session_id>
+./jarvis-cli --export-obsidian <session_id> --vault ~/scratch_vault   # one-off override
+```
+
+For the first export — or when you want to backfill the whole backlog
+into a fresh vault — use the batch mode. It reuses the same flags
+that `--list-sessions` uses for date scoping:
+
+```bash
+./jarvis-cli --export-obsidian-all                          # every session
+./jarvis-cli --export-obsidian-all --since 2026-05-01       # date range
+./jarvis-cli --export-obsidian-all --since 2026-05-01 --until 2026-05-21
+./jarvis-cli --export-obsidian-all --limit 5                # only the 5 most recent
+./jarvis-cli --export-obsidian-all --vault ~/scratch_vault  # write to a scratch vault
+```
+
+The batch driver walks the filesystem **once** to build the
+cross-session people/daily index, so exporting 200 sessions costs
+about the same as the first 5. Per-session failures are collected and
+reported at the end (and exit code 3) without stopping the rest of the
+run.
+
+Configure the default vault path in `~/.config/jarvis/config.toml`:
+
+```toml
+[export.obsidian]
+vault_path        = "~/obsidian_vault"  # absolute or ~-prefixed
+subfolder         = "Jarvis"            # set to "" to write at vault root
+transcript_mode   = "collapsed"         # "collapsed" | "full" | "summary_only" | "none"
+auto_on_summarize = false               # see "Auto-export on summarize" below
+```
+
+### Auto-export on summarize
+
+Flip `auto_on_summarize = true` and every successful `--summarize`
+(and `--re-summarize`) automatically writes the just-summarized
+session into the vault before returning. The vault is exactly what
+you'd get from running `--export-obsidian <id>` manually, so people
+and daily notes refresh on each pass.
+
+```toml
+[export.obsidian]
+enabled           = true
+vault_path        = "~/obsidian_vault"
+auto_on_summarize = true
+```
+
+Failures here NEVER fail the summarize — the summary is already on
+disk and that's what matters. You'll see a single warning line if
+something goes wrong, with the exact recovery command:
+
+```
+⚠️  Obsidian export failed for session_20260521_140028: <reason>
+   Summary is saved. Retry with `./jarvis-cli --export-obsidian session_20260521_140028`.
+```
+
+### Layout produced
+
+```
+<vault>/Jarvis/
+├── Meetings/
+│   └── 2026-05-21 Benny catchup - order modifications.md
+├── People/
+│   └── Benny.md           ← refreshed automatically on every export
+└── Daily/
+    └── 2026-05-21.md      ← refreshed automatically on every export
+```
+
+The meeting note carries YAML frontmatter (date, duration,
+participants, source_app, session_id), a summary callout, a
+participants list with `[[wikilinks]]`, decisions, action items in
+[Obsidian Tasks](https://publish.obsidian.md/tasks/) syntax,
+bookmarks with `^bkN` block anchors (so you can deep-link a moment
+from elsewhere in the vault: `[[2026-05-21 Benny catchup#^bk1]]`),
+and the transcript embedded according to `transcript_mode` (folded
+`> [!example]-` callout by default).
+
+### Managed sections — you can write freely around them
+
+`People/<name>.md` and `Daily/<date>.md` use HTML comment markers to
+mark the auto-generated regions:
+
+```markdown
+<!-- jarvis:managed:start:meetings -->
+## Meetings
+
+- [[2026-05-21 Benny catchup - order modifications]] — 11 min — 2026-05-21
+- [[2026-05-19 Daily Ops working session]] — 58 min — 2026-05-19
+<!-- jarvis:managed:end:meetings -->
+
+<!-- Add your own notes below — Jarvis only refreshes content between the `jarvis:managed:*` markers above. -->
+
+## My private notes about Benny
+- Lives in Portugal
+- Prefers async over calls
+```
+
+Jarvis only ever rewrites what is **between** those markers; anything
+outside them is left byte-for-byte intact. Feel free to add headings,
+embed images, drop pictures, journal — the next `--export-obsidian`
+will refresh the meeting list without touching your context.
+
+If you accidentally delete the markers, Jarvis re-appends a fresh
+managed block at the end of the file on the next export (your prior
+content is preserved).
+
+### Cross-session person identity
+
+Wikilinks use the **canonical** name from `~/.config/jarvis/people.toml`,
+so if you labeled the same person as "Bob" in one session and
+"Robert" in another, both meetings link to a single `[[Bob]]` node
+in the graph. Run `./jarvis-cli --list-people` to inspect the catalog
+and `--recompute-people` after a bulk relabel.
+
+The recorder themselves (the `you` pseudo-speaker) is rendered as
+bold **You** in the body and is intentionally NOT wikilinked or
+written as a `People/You.md` — you are not a node in your own graph.
+
 ## Cross-session Q&A — RAG with LEANN (`§5.19`)
 
 Once you have a handful of summarized sessions, you can ask
@@ -2213,6 +2346,9 @@ These do **not** re-record — they work on the WAVs already in
 | Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
 | Export one session to an Obsidian vault | `./jarvis-cli --export-obsidian <id>` | same (no model load) |
 | Export to a scratch / non-default vault | `./jarvis-cli --export-obsidian <id> --vault ~/scratch_vault` | same (no model load) |
+| Batch-export every session to the vault | `./jarvis-cli --export-obsidian-all` | same — one shared filesystem walk |
+| Batch-export a date range | `./jarvis-cli --export-obsidian-all --since 2026-05-01 --until 2026-05-21` | same |
+| Batch-export the 5 most recent | `./jarvis-cli --export-obsidian-all --limit 5` | same |
 
 ### LLM summaries and Q&A
 

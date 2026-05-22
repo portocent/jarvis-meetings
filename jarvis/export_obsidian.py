@@ -84,6 +84,7 @@ class ExportPaths:
     jarvis_root: Path          # e.g. /home/me/obsidian_vault/Jarvis
     meetings_dir: Path         # e.g. /home/me/obsidian_vault/Jarvis/Meetings
     people_dir: Path           # e.g. /home/me/obsidian_vault/Jarvis/People
+    daily_dir: Path            # e.g. /home/me/obsidian_vault/Jarvis/Daily
 
 
 def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths:
@@ -109,11 +110,13 @@ def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths
     jarvis_root = vault_root / obs.subfolder if obs.subfolder else vault_root
     meetings_dir = jarvis_root / obs.meetings_subdir
     people_dir = jarvis_root / obs.people_subdir
+    daily_dir = jarvis_root / obs.daily_subdir
     return ExportPaths(
         vault_root=vault_root,
         jarvis_root=jarvis_root,
         meetings_dir=meetings_dir,
         people_dir=people_dir,
+        daily_dir=daily_dir,
     )
 
 
@@ -151,6 +154,168 @@ def _safe_wikilink_text(name: str) -> str:
     return _ILLEGAL_LINK_CHARS.sub("", name or "").strip()
 
 
+# ---------- Cross-session meeting index ----------
+
+
+@dataclass
+class MeetingRef:
+    """A pointer to one meeting note we either wrote or could write.
+
+    Used to populate the auto-generated lists inside `People/<X>.md`
+    ("here is every meeting where this person participated") and inside
+    `Daily/<YYYY-MM-DD>.md` ("here are the meetings of this day"). The
+    `wikilink_target` matches the meeting note filename without ".md"
+    so we can build `[[…]]` links that resolve in Obsidian.
+
+    `participants` carries canonical names (post-`people.toml`
+    resolution); the user themselves is recorded as the literal string
+    "You" so the lookup logic in `_meetings_for_person()` stays simple.
+    """
+
+    session_id: str
+    date: str                          # YYYY-MM-DD
+    started_at: str                    # ISO 8601 from metadata, possibly empty
+    duration_s: float
+    title: str                         # display title, with "(untitled - …)" fallback
+    wikilink_target: str               # filename-without-extension (e.g. "2026-05-21 Benny catchup")
+    participants: list[str] = field(default_factory=list)
+
+
+def _meeting_title_for_ref(session_id: str, raw_title: str) -> str:
+    """Mirror of the title rendered into the meeting filename.
+
+    Keeps wikilink targets and the visible titles in sync. Empty raw
+    titles become "(untitled - <short_id>)" so each untitled meeting
+    has a unique, stable label even when several happen on the same
+    day.
+    """
+    rt = (raw_title or "").strip()
+    if rt:
+        return rt
+    short_id = session_id.replace("session_", "")
+    return f"(untitled - {short_id})"
+
+
+def _build_meeting_ref(entry: Any) -> MeetingRef:
+    """Build a MeetingRef from a `storage.SessionListEntry`.
+
+    `entry.participants` is already canonicalized through `people.toml`
+    by `list_sessions()` — we don't re-resolve here. The wikilink target
+    is computed the same way `_meeting_filename()` computes the file
+    name, minus the ".md" extension.
+    """
+    title = _meeting_title_for_ref(entry.session_id, entry.meeting_title)
+    date = entry.date or _date_from_session_id(entry.session_id) or "0000-00-00"
+    target = f"{date} {_safe_filename(title)}"
+    return MeetingRef(
+        session_id=entry.session_id,
+        date=date,
+        started_at=entry.started_at or "",
+        duration_s=float(entry.duration_s or 0.0),
+        title=title,
+        wikilink_target=target,
+        participants=list(entry.participants or []),
+    )
+
+
+def _load_meeting_index(
+    sessions_root: Path,
+    people_path: Path,
+) -> list[MeetingRef]:
+    """Scan every session under `sessions_root` and return MeetingRefs.
+
+    Delegated to `storage.list_sessions()` so we reuse the exact same
+    title/date/participant resolution that powers `--list-sessions` —
+    including alias collapsing via the cross-session people catalog.
+    Sorted most-recent-first (matching `list_sessions()`'s contract).
+    """
+    from .storage import list_sessions
+
+    entries = list_sessions(sessions_root, people_path=people_path)
+    return [_build_meeting_ref(e) for e in entries]
+
+
+def _meetings_for_person(
+    meetings: list[MeetingRef],
+    canonical: str,
+) -> list[MeetingRef]:
+    """Return every meeting whose participants include `canonical`.
+
+    Case-insensitive match against the (already-canonicalized)
+    participant names. The "You" pseudo-participant is intentionally
+    excluded: the recorder is not a node in their own graph.
+    """
+    needle = canonical.strip().lower()
+    if not needle or needle == "you":
+        return []
+    out: list[MeetingRef] = []
+    for m in meetings:
+        for p in m.participants:
+            if p.strip().lower() == needle:
+                out.append(m)
+                break
+    return out
+
+
+def _meetings_for_date(meetings: list[MeetingRef], date: str) -> list[MeetingRef]:
+    """Return every meeting that happened on `date` (YYYY-MM-DD), in time order."""
+    if not date:
+        return []
+    bucket = [m for m in meetings if m.date == date]
+    # `list_sessions()` returns DESC; flip to ASC for the daily so the
+    # log reads top-to-bottom chronologically. Use `started_at` when
+    # available (with the time component) and fall back to session_id
+    # so untitled sessions still sort deterministically.
+    bucket.sort(key=lambda m: (m.started_at or m.session_id))
+    return bucket
+
+
+# ---------- Managed-section helper ----------
+
+
+def _managed_markers(name: str) -> tuple[str, str]:
+    """Return the `(start, end)` HTML comment markers for `name`.
+
+    Centralized so the exact wording lives in one place — if we ever
+    need to rename the namespace (currently `jarvis:managed:`), no
+    existing markup gets orphaned.
+    """
+    return (
+        f"<!-- jarvis:managed:start:{name} -->",
+        f"<!-- jarvis:managed:end:{name} -->",
+    )
+
+
+def _replace_managed_section(text: str, name: str, body: str) -> str:
+    """Return `text` with the `[start … end]` block named `name` replaced.
+
+    Behavior:
+      - If both markers are found and `start` precedes `end`, replace
+        the contents (everything between them, exclusive) with `body`,
+        keeping the markers themselves intact.
+      - If the markers are missing or out of order, **append** a fresh
+        managed block at the end of `text` (preceded by a blank line
+        for readability). This is what makes the export idempotent
+        when the user later removes / corrupts the markers by hand:
+        we re-add them rather than refusing to write.
+
+    `body` is wrapped to make sure exactly one newline separates it
+    from each marker, so re-running the export doesn't grow blank
+    lines unboundedly.
+    """
+    start, end = _managed_markers(name)
+    start_idx = text.find(start)
+    end_idx = text.find(end, start_idx + len(start)) if start_idx != -1 else -1
+
+    new_block = f"{start}\n{body.strip()}\n{end}"
+
+    if start_idx != -1 and end_idx != -1:
+        return text[:start_idx] + new_block + text[end_idx + len(end):]
+
+    sep = "\n\n" if text and not text.endswith("\n") else ("\n" if text else "")
+    return text + sep + new_block + "\n"
+
+
 # ---------- Session input loading ----------
 
 
@@ -170,6 +335,7 @@ class SessionInputs:
     summary_text: str = ""
     decisions: list[dict[str, Any]] = field(default_factory=list)
     action_items: list[dict[str, Any]] = field(default_factory=list)
+    bookmarks: list[dict[str, Any]] = field(default_factory=list)
     md_path: Path | None = None                                  # for transcript extraction
 
 
@@ -191,6 +357,12 @@ def _load_session_inputs(session_dir: Path, session_id: str) -> SessionInputs:
                 md = data.get("metadata") or {}
                 if isinstance(md, dict):
                     inputs.meta = md
+                # Bookmarks live at the JSON top level (`writer.bookmarks`
+                # in storage.py), not under `metadata`. Each entry has
+                # `ts`, `label` and optionally `offset_s`.
+                bms = data.get("bookmarks") or []
+                if isinstance(bms, list):
+                    inputs.bookmarks = [b for b in bms if isinstance(b, dict)]
         except (OSError, json.JSONDecodeError):
             pass
 
@@ -583,6 +755,40 @@ def _render_decisions(
     return "\n".join(parts)
 
 
+def _render_bookmarks(bookmarks: list[dict[str, Any]]) -> str:
+    """Render the bookmarks section with `^bkN` block anchors.
+
+    Each bookmark becomes a bullet with the offset (when available),
+    its label, and an Obsidian block anchor so notes elsewhere in the
+    vault can deep-link to a specific moment:
+
+        ``[[2026-05-21 Benny catchup#^bk1]]``
+
+    Bookmarks without a `label` or `offset_s` still get an anchor; the
+    user can rename them later in Obsidian without breaking links.
+    """
+    if not bookmarks:
+        return ""
+    parts = ["## Bookmarks", ""]
+    for i, bm in enumerate(bookmarks, start=1):
+        bits = [f"- "]
+        offset_s = bm.get("offset_s")
+        if isinstance(offset_s, (int, float)) and offset_s > 0:
+            bits.append(f"`[{_format_hms(float(offset_s))}]` ")
+        ts = str(bm.get("ts") or "").strip()
+        if ts and not (isinstance(offset_s, (int, float)) and offset_s > 0):
+            bits.append(f"`{ts}` ")
+        label = str(bm.get("label") or "").strip()
+        if label:
+            bits.append(label)
+        else:
+            bits.append("_(no label)_")
+        bits.append(f" ^bk{i}")
+        parts.append("".join(bits))
+    parts.append("")
+    return "\n".join(parts)
+
+
 def _render_action_items(
     actions: list[dict[str, Any]],
     lookup: dict[str, Participant],
@@ -655,21 +861,32 @@ def _render_meeting_note(
         _render_participants_section(participants),
         _render_decisions(inputs.decisions, lookup),
         _render_action_items(inputs.action_items, lookup),
+        _render_bookmarks(inputs.bookmarks),
         _embed_transcript(transcript_linked, transcript_mode),
     ]
     return "\n".join(p for p in pieces if p)
 
 
-# ---------- People stub rendering ----------
+# ---------- People note upsert ----------
 
 
-def _render_person_stub(participant: Participant) -> str:
-    """Minimal `People/<canonical>.md` stub for PR 1.
+# Comment dropped just below the closing managed marker on first
+# creation. We do NOT write it on every refresh (it lives outside the
+# managed block, exactly where the user can keep their own notes), but
+# putting it there once nudges new users to discover the contract.
+_PEOPLE_FREEFORM_HINT = (
+    "<!-- Add your own notes below — Jarvis only refreshes content "
+    "between the `jarvis:managed:*` markers above. -->"
+)
 
-    PR 2 will append a managed-section block with the per-person
-    backlinks list. For now we only write the file if it does NOT exist
-    so we never overwrite a hand-curated note (see
-    `_write_person_notes`).
+
+def _render_person_initial(participant: Participant) -> str:
+    """Build the very first version of `People/<canonical>.md`.
+
+    Includes frontmatter (type, aliases, role from the people catalog),
+    the H1, an empty managed-meetings block, and a hint comment so the
+    user knows where they can safely write their own context. Subsequent
+    exports replace only the managed block via `_replace_managed_section`.
     """
     person = participant.person
     aliases: list[str] = []
@@ -679,20 +896,172 @@ def _render_person_stub(participant: Participant) -> str:
         aliases = list(participant.aliases)
     role = person.role if person is not None else ""
 
-    lines = ["---", "type: person"]
+    fm = ["---", "type: person"]
     if aliases:
-        lines.append(f"aliases: {_yaml_list(aliases)}")
+        fm.append(f"aliases: {_yaml_list(aliases)}")
     if role:
-        lines.append(f"role: {_yaml_str(role)}")
-    lines.append("---\n")
-    lines.append(f"# {participant.display_name}\n")
-    lines.append(
-        "<!-- jarvis:managed:start:meetings -->\n"
-        "<!-- PR 2 will populate this section with backlinks to every "
-        "meeting where this person participated. -->\n"
-        "<!-- jarvis:managed:end:meetings -->\n"
+        fm.append(f"role: {_yaml_str(role)}")
+    fm.append("---\n")
+
+    start, end = _managed_markers("meetings")
+    body = (
+        "\n".join(fm)
+        + f"\n# {participant.display_name}\n\n"
+        + f"{start}\n_(no meetings yet — re-run `--export-obsidian` for a session "
+        f"with {participant.display_name} to populate this list.)_\n{end}\n\n"
+        + _PEOPLE_FREEFORM_HINT + "\n"
     )
+    return body
+
+
+def _render_meetings_block_body(meetings: list[MeetingRef]) -> str:
+    """Build the bullet list that goes inside a person's meetings block.
+
+    Sorted newest-first (matches how `--list-sessions` displays the
+    backlog). Each line is `- [[<wikilink>]] — Xm — <date>`; we keep
+    the duration in minutes to stay readable when the same person has
+    50+ entries.
+    """
+    if not meetings:
+        return (
+            "_(no meetings yet — re-run `--export-obsidian` for a session "
+            "to populate this list.)_"
+        )
+    by_recency = sorted(
+        meetings,
+        key=lambda m: (m.started_at or m.date or m.session_id),
+        reverse=True,
+    )
+    lines = []
+    for m in by_recency:
+        minutes = int(round((m.duration_s or 0.0) / 60.0))
+        bits = [f"- [[{m.wikilink_target}]]"]
+        if minutes > 0:
+            bits.append(f"— {minutes} min")
+        if m.date:
+            bits.append(f"— {m.date}")
+        lines.append(" ".join(bits))
     return "\n".join(lines)
+
+
+def _upsert_person_note(
+    participant: Participant,
+    meetings: list[MeetingRef],
+    people_dir: Path,
+) -> tuple[Path, bool]:
+    """Create-or-refresh one `People/<canonical>.md`.
+
+    Returns `(path, created)` where `created` is True the first time
+    we write the file (the CLI uses it to differentiate "✨ Benny.md
+    created" from "↻ Benny.md refreshed"). The managed `meetings`
+    block is always rewritten; everything outside it is preserved
+    untouched so the user's hand-written context stays put.
+    """
+    fname = _safe_filename(participant.display_name) + ".md"
+    target = people_dir / fname
+    created = not target.exists()
+
+    if created:
+        text = _render_person_initial(participant)
+    else:
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ObsidianExportError(
+                f"Could not read existing person note {target}: {e}"
+            ) from e
+
+    body = _render_meetings_block_body(meetings)
+    text = _replace_managed_section(text, "meetings", "## Meetings\n\n" + body)
+
+    try:
+        target.write_text(text, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write person note {target}: {e}"
+        ) from e
+    return target, created
+
+
+# ---------- Daily note upsert ----------
+
+
+def _render_daily_initial(date: str) -> str:
+    """Build the very first version of `Daily/<YYYY-MM-DD>.md`.
+
+    Minimal frontmatter (just `date` and a `daily` tag), H1, and an
+    empty managed `meetings` block. The user's own notes (mood,
+    journal, tasks) go below the hint, untouched by future exports.
+    """
+    start, end = _managed_markers("meetings")
+    return (
+        f"---\ndate: {date}\ntags: [daily]\n---\n\n"
+        f"# {date}\n\n"
+        f"{start}\n_(no meetings on this date.)_\n{end}\n\n"
+        f"{_PEOPLE_FREEFORM_HINT}\n"
+    )
+
+
+def _render_daily_meetings_block_body(meetings: list[MeetingRef]) -> str:
+    """Bullet list for a daily note: `- [[wikilink]] — Xm — Participants`.
+
+    Sorted chronologically (oldest first) so a daily reads like the
+    user's actual day. Includes a compact participants tail
+    ("[[Bob]], [[Alice]]") which is the cheapest at-a-glance signal
+    for "what was this meeting".
+    """
+    if not meetings:
+        return "_(no meetings on this date.)_"
+    lines = []
+    for m in meetings:
+        minutes = int(round((m.duration_s or 0.0) / 60.0))
+        bits = [f"- [[{m.wikilink_target}]]"]
+        if minutes > 0:
+            bits.append(f"— {minutes} min")
+        people_links = [
+            f"[[{_safe_wikilink_text(p) or p}]]"
+            for p in m.participants
+            if p and p.lower() != "you"
+        ]
+        if people_links:
+            bits.append(f"— {', '.join(people_links)}")
+        lines.append(" ".join(bits))
+    return "\n".join(lines)
+
+
+def _upsert_daily_note(
+    date: str,
+    meetings_on_date: list[MeetingRef],
+    daily_dir: Path,
+) -> tuple[Path, bool]:
+    """Create-or-refresh `Daily/<YYYY-MM-DD>.md` with the meetings of that date.
+
+    Same idempotence contract as `_upsert_person_note`: everything
+    outside the managed `meetings` block is preserved.
+    """
+    target = daily_dir / f"{date}.md"
+    created = not target.exists()
+
+    if created:
+        text = _render_daily_initial(date)
+    else:
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ObsidianExportError(
+                f"Could not read existing daily note {target}: {e}"
+            ) from e
+
+    body = _render_daily_meetings_block_body(meetings_on_date)
+    text = _replace_managed_section(text, "meetings", "## Meetings\n\n" + body)
+
+    try:
+        target.write_text(text, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write daily note {target}: {e}"
+        ) from e
+    return target, created
 
 
 # ---------- Top-level export ----------
@@ -700,12 +1069,21 @@ def _render_person_stub(participant: Participant) -> str:
 
 @dataclass
 class ExportResult:
-    """Summary of what was written. Returned for the CLI to print."""
+    """Summary of what was written. Returned for the CLI to print.
+
+    `people_created` / `people_refreshed` and `daily_*` mirror the
+    upsert semantics of the underlying writers: the first time we
+    touch a person/date the file is *created*; on subsequent runs only
+    the managed block inside it is *refreshed*. The CLI uses this
+    split so a re-export feels distinct from a fresh one ("✨" vs "↻").
+    """
 
     session_id: str
     meeting_path: Path
     people_created: list[Path] = field(default_factory=list)
-    people_skipped: list[Path] = field(default_factory=list)
+    people_refreshed: list[Path] = field(default_factory=list)
+    daily_created: list[Path] = field(default_factory=list)
+    daily_refreshed: list[Path] = field(default_factory=list)
     vault_root: Path = Path()
 
 
@@ -716,6 +1094,8 @@ def export_session_to_obsidian(
     sessions_root: Path | None = None,
     vault_override: str | None = None,
     people_path: Path | None = None,
+    meeting_index: list[MeetingRef] | None = None,
+    paths_override: ExportPaths | None = None,
 ) -> ExportResult:
     """Export one session into the configured Obsidian vault.
 
@@ -728,6 +1108,14 @@ def export_session_to_obsidian(
         vault_override: optional override of `cfg.export.obsidian.vault_path`.
         people_path: optional override of the people-catalog path
             (mostly for tests; production uses `default_people_path()`).
+        meeting_index: optional precomputed list of `MeetingRef` covering
+            EVERY session under `sessions_root`. The batch driver
+            (`export_sessions_to_obsidian`) builds this once and shares
+            it across every per-session call so a 200-session run does
+            not re-walk the filesystem 200 times. ``None`` → loaded here.
+        paths_override: optional precomputed `ExportPaths`. Same
+            optimization as `meeting_index`: the batch driver resolves
+            paths once and reuses them.
 
     Raises:
         ObsidianExportError: when the exporter is disabled in config,
@@ -743,17 +1131,19 @@ def export_session_to_obsidian(
 
     sessions_root = sessions_root or cfg.paths.sessions_dir
     session_dir = resolve_session_dir(sessions_root, session_id, must_exist=True)
-    paths = resolve_paths(cfg, vault_override=vault_override)
+    paths = paths_override or resolve_paths(cfg, vault_override=vault_override)
 
     try:
         paths.meetings_dir.mkdir(parents=True, exist_ok=True)
         paths.people_dir.mkdir(parents=True, exist_ok=True)
+        paths.daily_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise ObsidianExportError(
             f"Could not create vault directories under {paths.jarvis_root}: {e}"
         ) from e
 
-    people_catalog = load_people(people_path or default_people_path())
+    resolved_people_path = people_path or default_people_path()
+    people_catalog = load_people(resolved_people_path)
     inputs = _load_session_inputs(session_dir, session_id)
     participants = _resolve_participants(inputs.speakers_map, people_catalog)
 
@@ -775,51 +1165,181 @@ def export_session_to_obsidian(
         meeting_path=meeting_path,
         vault_root=paths.vault_root,
     )
-    result.people_created, result.people_skipped = _write_person_notes(
-        participants, paths.people_dir
+
+    # Cross-session scan — used twice (per-person and per-day). One
+    # filesystem walk is enough; for a backlog of a few hundred
+    # sessions this is sub-second. In batch mode the caller passes a
+    # precomputed index so we don't re-walk per session.
+    all_meetings = (
+        meeting_index
+        if meeting_index is not None
+        else _load_meeting_index(sessions_root, resolved_people_path)
     )
-    return result
 
-
-def _write_person_notes(
-    participants: list[Participant],
-    people_dir: Path,
-) -> tuple[list[Path], list[Path]]:
-    """Create one `People/<canonical>.md` stub per non-self participant.
-
-    Idempotent: if the file already exists we leave it alone (the user
-    may have hand-curated it). PR 2 will introduce managed-section
-    blocks that ARE refreshed on every export; until then, the safe
-    default is "don't clobber".
-
-    Returns `(created_paths, skipped_paths)` so the CLI can print which
-    notes the user might want to open.
-    """
-    created: list[Path] = []
-    skipped: list[Path] = []
+    # People notes: one upsert per non-self participant of the session
+    # we just exported. Each note shows ALL of that person's meetings
+    # (not just this one) so the backlinks list stays current even
+    # when older sessions weren't exported through the new code path.
     for p in participants:
         if p.is_self or not p.display_name:
             continue
-        fname = _safe_filename(p.display_name) + ".md"
-        target = people_dir / fname
-        if target.exists():
-            skipped.append(target)
-            continue
-        body = _render_person_stub(p)
+        person_meetings = _meetings_for_person(all_meetings, p.display_name)
+        target, created = _upsert_person_note(p, person_meetings, paths.people_dir)
+        if created:
+            result.people_created.append(target)
+        else:
+            result.people_refreshed.append(target)
+
+    # Daily note for the date of this session. Lists every meeting we
+    # know about for that day — including ones not exported yet, so a
+    # user can see at a glance which still need `--export-obsidian`.
+    session_date = _date_from_session_id(session_id)
+    if session_date:
+        meetings_today = _meetings_for_date(all_meetings, session_date)
+        target, created = _upsert_daily_note(
+            session_date, meetings_today, paths.daily_dir
+        )
+        if created:
+            result.daily_created.append(target)
+        else:
+            result.daily_refreshed.append(target)
+
+    return result
+
+
+# ---------- Batch export ----------
+
+
+@dataclass
+class BatchExportResult:
+    """Aggregate summary for an `export_sessions_to_obsidian()` run.
+
+    Counts at-a-glance plus the raw `ExportResult` per session for
+    callers that want to render details. `failures` keeps the
+    `(session_id, error_message)` pairs of sessions that errored out
+    during the batch so the CLI can list them at the end without
+    aborting the whole run.
+    """
+
+    vault_root: Path = Path()
+    sessions_total: int = 0
+    sessions_exported: int = 0
+    sessions_failed: int = 0
+    meetings_written: int = 0
+    people_created_total: int = 0
+    people_refreshed_total: int = 0
+    daily_created_total: int = 0
+    daily_refreshed_total: int = 0
+    failures: list[tuple[str, str]] = field(default_factory=list)
+    results: list[ExportResult] = field(default_factory=list)
+
+
+def export_sessions_to_obsidian(
+    cfg: Config,
+    session_ids: list[str],
+    *,
+    sessions_root: Path | None = None,
+    vault_override: str | None = None,
+    people_path: Path | None = None,
+    on_session: Any = None,
+) -> BatchExportResult:
+    """Export multiple sessions in one shot, sharing expensive setup.
+
+    Compared to a Python loop calling ``export_session_to_obsidian()`` N
+    times, the batch driver:
+
+    - resolves paths once (no `Path.resolve()` per session),
+    - loads `people.toml` and `list_sessions()` once,
+    - walks the filesystem once to build the cross-session
+      `MeetingRef` index,
+    - tolerates per-session failures: a bad session is recorded in
+      ``result.failures`` and the loop continues.
+
+    `on_session` is an optional callback ``(idx, total, session_id,
+    result_or_None, error_or_None)`` invoked after each session. The
+    CLI uses it to stream a progress line; tests typically leave it
+    `None`. Pass-through to `_load_meeting_index()` makes the whole
+    op O(N) in disk reads regardless of how many sessions you export.
+
+    Raises:
+        ObsidianExportError: only for setup-level failures (exporter
+            disabled, vault path missing, vault directory not creatable).
+            Per-session failures are caught and aggregated.
+    """
+    if not cfg.export.obsidian.enabled:
+        raise ObsidianExportError(
+            "Obsidian export is disabled "
+            "(`[export.obsidian].enabled = false`). Set it to true to "
+            "use the batch export, or remove the override to use the "
+            "default."
+        )
+
+    sessions_root = sessions_root or cfg.paths.sessions_dir
+    paths = resolve_paths(cfg, vault_override=vault_override)
+
+    try:
+        paths.meetings_dir.mkdir(parents=True, exist_ok=True)
+        paths.people_dir.mkdir(parents=True, exist_ok=True)
+        paths.daily_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not create vault directories under {paths.jarvis_root}: {e}"
+        ) from e
+
+    resolved_people_path = people_path or default_people_path()
+    # ONE cross-session scan covering the whole backlog (not just the
+    # session_ids being exported): the per-session writers also need
+    # to know about sessions outside the batch so People/Daily notes
+    # stay accurate.
+    meeting_index = _load_meeting_index(sessions_root, resolved_people_path)
+
+    batch = BatchExportResult(
+        vault_root=paths.vault_root,
+        sessions_total=len(session_ids),
+    )
+    total = len(session_ids)
+    for idx, session_id in enumerate(session_ids, start=1):
         try:
-            target.write_text(body, encoding="utf-8")
-        except OSError as e:
-            raise ObsidianExportError(
-                f"Could not write person note to {target}: {e}"
-            ) from e
-        created.append(target)
-    return created, skipped
+            r = export_session_to_obsidian(
+                cfg,
+                session_id,
+                sessions_root=sessions_root,
+                vault_override=vault_override,
+                people_path=resolved_people_path,
+                meeting_index=meeting_index,
+                paths_override=paths,
+            )
+        except (ObsidianExportError, FileNotFoundError) as e:
+            batch.sessions_failed += 1
+            batch.failures.append((session_id, str(e)))
+            if callable(on_session):
+                try:
+                    on_session(idx, total, session_id, None, e)
+                except Exception:  # noqa: BLE001 — callback errors are user-bugs, not ours
+                    pass
+            continue
+        batch.sessions_exported += 1
+        batch.meetings_written += 1
+        batch.people_created_total += len(r.people_created)
+        batch.people_refreshed_total += len(r.people_refreshed)
+        batch.daily_created_total += len(r.daily_created)
+        batch.daily_refreshed_total += len(r.daily_refreshed)
+        batch.results.append(r)
+        if callable(on_session):
+            try:
+                on_session(idx, total, session_id, r, None)
+            except Exception:  # noqa: BLE001
+                pass
+    return batch
 
 
 __all__ = [
+    "BatchExportResult",
     "ExportPaths",
     "ExportResult",
+    "MeetingRef",
     "ObsidianExportError",
     "export_session_to_obsidian",
+    "export_sessions_to_obsidian",
     "resolve_paths",
 ]

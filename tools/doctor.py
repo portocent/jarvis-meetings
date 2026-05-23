@@ -252,6 +252,38 @@ def check_torchcodec() -> CheckResult:
     )
 
 
+def check_mlx_whisper() -> CheckResult:
+    """Optional Mac-only check: mlx-whisper enables `whisper.backend = "mlx"`."""
+    if sys.platform != "darwin":
+        return CheckResult(
+            "mlx-whisper (macOS backend)",
+            "skip",
+            detail="only checked on macOS",
+        )
+    py = _venv_python(VENV_MAIN)
+    if not py:
+        return CheckResult(
+            "mlx-whisper (macOS backend)",
+            "skip",
+            detail=".venv does not exist",
+        )
+    ok, info = _venv_can_import(VENV_MAIN, "mlx_whisper")
+    if ok:
+        return CheckResult("mlx-whisper (macOS backend)", "ok", detail=f"v{info}")
+    return CheckResult(
+        "mlx-whisper (macOS backend)",
+        "warn",
+        detail="not installed (Mac GPU backend disabled)",
+        hint=(
+            "Optional: enables Whisper on the M-series GPU (5–8× over CPU).\n"
+            "Install with: uv pip install --python .venv/bin/python mlx-whisper\n"
+            "Then enable:  ./jarvis-cli --whisper-backend mlx ...\n"
+            "(or `backend = \"mlx\"` in [whisper] of your config.toml).\n"
+            "Skip this if you're happy with faster-whisper on CPU."
+        ),
+    )
+
+
 def check_pyannote() -> CheckResult:
     ok, info = _venv_can_import(VENV_MAIN, "pyannote.audio")
     if ok:
@@ -529,6 +561,7 @@ def main() -> int:
         check_jarvis_importable,
         check_faster_whisper,
         check_torchcodec,
+        check_mlx_whisper,
         check_pyannote,
         check_cuda_libs,
         check_gpu_nvidia,

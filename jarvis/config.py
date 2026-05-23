@@ -43,6 +43,10 @@ class WhisperConfig:
     model_size: str = "large-v3"
     device: str = "auto"           # "auto" | "cuda" | "cpu"
     compute_type: str = "auto"     # "auto" | "float16" | "int8_float16" | "int8" | "float32"
+    # Transcription engine. "auto" picks `mlx` on macOS Apple Silicon when
+    # `mlx-whisper` is importable, otherwise `faster` (faster-whisper /
+    # CTranslate2). Explicit values: "faster" | "mlx".
+    backend: str = "auto"
     beam_size: int = 10
     language: str = "auto"         # "es" | "en" | "auto"
     # Threading for CPU (no GPU). 0 = autodetect all physical cores

@@ -125,6 +125,7 @@ are missing**, but the full list is:
 | Action | Command |
 |---|---|
 | Record a meeting with word-level diarization | `./jarvis-cli --diarize whisperx` |
+| Record on Mac with everything on the GPU (Apple Silicon) | `./jarvis-cli --whisper-backend mlx --diarize pyannote --diarize-device mps --model medium` |
 | Re-process an old session with WhisperX | `./jarvis-cli --reprocess-whisperx <id>` |
 | Re-run pyannote only (keep transcript, fix `others` diarization) | `./jarvis-cli --reprocess-pyannote <id>` |
 | Label speakers while listening to audio (TUI) | `./jarvis-cli --label-speakers <id>` |
@@ -1178,7 +1179,7 @@ Mutually exclusive with `--reprocess-whisperx` (pass only one). Respects
 |---|---|---|---|
 | Linux + NVIDIA | ✅ cuda + float16 | ✅ cuda | Recommended, ~50× realtime |
 | Linux + AMD/Intel iGPU | ⚠️ cpu + int8 | ⚠️ cpu | CTranslate2 doesn't support ROCm |
-| **macOS Apple Silicon (M1–M4)** | **⚠️ cpu + int8** (NEON) | **⚠️ cpu** default, `mps` opt-in | Whisper without GPU today (see below) |
+| **macOS Apple Silicon (M1–M4)** | **✅ mlx** (opt-in) / ⚠️ cpu + int8 default | **⚠️ cpu** default, `mps` opt-in | `--whisper-backend mlx` runs on the GPU (unified memory) |
 | macOS Intel | ⚠️ cpu | ⚠️ cpu | No GPU available |
 | Windows + NVIDIA | ✅ cuda + float16 | ✅ cuda | Same flow as Linux |
 
@@ -1186,24 +1187,68 @@ Mutually exclusive with `--reprocess-whisperx` (pass only one). Respects
 
 Important if you plan to run this on a MacBook:
 
-- **Whisper (faster-whisper / CTranslate2) does NOT use the Mac GPU**,
-  not Metal nor MPS. CTranslate2 is still CPU-only on Apple Silicon
+- **`faster-whisper` / CTranslate2 still does NOT use the Mac GPU**,
+  neither Metal nor MPS. CTranslate2 is CPU-only on Apple Silicon
   (there's an experimental PR
   [#1819](https://github.com/OpenNMT/CTranslate2/pull/1819) but it isn't
-  merged). This is **not a Jarvis bug** — it's upstream.
-- In practice, `medium` on CPU on an M3/M4 runs at 3-5× realtime, which
-  is **enough to record and transcribe meetings live**. Use
-  `--cpu --model medium` and forget about it.
-- If you want to really squeeze the M-series GPU for Whisper, you have
-  to swap engines:
+  merged). That's why Jarvis ships a **second backend**.
+- In practice, `medium` on CPU on an M3/M4 still runs at 3-5× realtime,
+  which is **enough to record and transcribe meetings live**. If you
+  want to stay on the historical path, use `--cpu --model medium` and
+  forget about it.
+- **Recommended for Mac (everything on the GPU)**: enable the **`mlx`**
+  backend — it runs
   [MLX-Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper)
-  (Apple MLX, 5-8× realtime on M1, more on M4) or
-  [whisper.cpp with CoreML](https://github.com/ggerganov/whisper.cpp).
-  It's planned as an optional improvement in roadmap §7.
-- **pyannote CAN use MPS** via `--diarize-device mps`, but with the
-  shader bug caveat documented above. Default `auto` → `cpu` to avoid
-  surprises. If your combo (torch + pyannote + chip model) works, you
-  gain ~10× over CPU.
+  on the M-series GPU via unified memory — and target **MPS** on
+  pyannote so both transcription AND diarization stay on the Apple Silicon
+  GPU. ``medium`` is the sweet spot for meetings on Mac: quality is
+  indistinguishable from ``large-v3`` for conversational audio, and it
+  halves the unified-memory footprint so MLX + pyannote MPS fit
+  comfortably on a 16 GB Mac:
+
+      uv pip install --python .venv/bin/python mlx-whisper   # macOS only
+      ./jarvis-cli --whisper-backend mlx --diarize pyannote \
+                   --diarize-device mps --model medium
+
+  Or pin it in `~/.config/jarvis/config.toml` (no flags needed
+  thereafter):
+
+      [whisper]
+      backend     = "mlx"     # "auto" picks it on macOS when mlx-whisper is installed
+      model_size  = "medium"
+
+      [diarize.pyannote]
+      device      = "mps"     # transcription and diarization both on the GPU
+
+  Notes:
+
+    - Models come from the `mlx-community` Hugging Face org. Your `--model`
+      name (`large-v3`, `medium`, `small`, ...) is mapped automatically to
+      the corresponding `mlx-community/whisper-*` repo. You can also pass
+      a full HF repo (e.g. `--model mlx-community/whisper-large-v3-turbo`).
+    - `--compute-type` and `--cpu-threads` are **ignored** by this backend:
+      precision is baked into the chosen MLX repo and inference runs on the GPU.
+    - **pyannote on MPS has a known fallback path**: Jarvis sets
+      ``PYTORCH_ENABLE_MPS_FALLBACK=1`` automatically and, if inference
+      fails halfway on a quirky combo (e.g. M4 + torch 2.11 + pyannote
+      4.0.4), retries on CPU without losing the session. If you see the
+      ``⚠️  pyannote failed on `mps`...`` line, that's the fallback firing —
+      the session still finishes, just slower. Pin
+      ``[diarize.pyannote] device = "cpu"`` to skip MPS upfront if it
+      keeps failing on your chip.
+    - WhisperX still uses faster-whisper internally, so `--diarize whisperx`
+      stays on the CPU path on Mac. Use `--diarize pyannote` for the
+      Mac-friendly fast path.
+    - Heuristics to push pyannote further: pass `--num-speakers N` when
+      you know how many people are on the `others` side (skips cluster
+      search) or `--max-speakers N` to cap it. Cuts both runtime and the
+      ``1 speaker(s) detected`` false-mono case on short recordings.
+- **Expected speedup of the recommended combo**: when pyannote works on
+  MPS, diarization is roughly **~10× faster than CPU** on M-series, and
+  MLX transcribes `medium` at several × realtime on the M4 GPU. Net
+  result: near-instant session close on short meetings, and minutes
+  instead of tens of minutes on long ones.
+- `whisper.cpp + CoreML` would be a third option but is not wired into Jarvis.
 
 > On Mac the installation of `pyannote.audio` is identical
 > (`pip install 'pyannote.audio>=3.3,<5'`). The first
@@ -2381,6 +2426,7 @@ Two shorthands repeated everywhere below:
 | Only system audio (no mic) | `./jarvis-cli --no-mic --diarize whisperx` | `./jarvis-cli --cpu --model medium --no-mic --diarize whisperx` |
 | Standalone pyannote backend (no re-transcribe) | `./jarvis-cli --diarize pyannote` | `./jarvis-cli --cpu --model medium --diarize pyannote` |
 | Whisper on CPU, pyannote on GPU (Mac + eGPU trick) | — | `./jarvis-cli --cpu --diarize pyannote --diarize-device cuda` |
+| Mac Apple Silicon — Whisper + pyannote both on the GPU (**recommended**) | — | `./jarvis-cli --whisper-backend mlx --diarize pyannote --diarize-device mps --model medium` |
 
 Notes:
 

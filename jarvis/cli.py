@@ -116,6 +116,15 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--model", help="Override the model (large-v3, medium, small, base, tiny).")
     p.add_argument(
+        "--whisper-backend", choices=["auto", "faster", "mlx"],
+        help=(
+            "Transcription engine. 'auto' (default) picks 'mlx' on macOS "
+            "Apple Silicon when `mlx-whisper` is installed (runs on the M-series "
+            "GPU via unified memory) and 'faster' (CTranslate2) everywhere else. "
+            "'mlx' is macOS-only; on Linux/Windows it errors out."
+        ),
+    )
+    p.add_argument(
         "--names",
         help=(
             "Proper nouns or key terms separated by comma (e.g. 'Jacobo, María, BIZSYS'). "
@@ -737,6 +746,9 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
     if args.model:
         cfg.whisper.model_size = args.model
         ov.add("whisper.model_size")
+    if getattr(args, "whisper_backend", None):
+        cfg.whisper.backend = args.whisper_backend
+        ov.add("whisper.backend")
     if args.diarize:
         cfg.diarize.backend = args.diarize
         ov.add("diarize.backend")
@@ -804,7 +816,31 @@ def _print_device_banner(cfg: Config) -> None:
     Call this AFTER `setup_cuda_libs()` so that GPU detection can find
     the CUDA libs. The reason helps the user understand when "auto"
     fell back to CPU (no GPU) vs when they explicitly forced something.
+
+    Whisper-backend aware: when `cfg.whisper.backend` resolves to ``mlx``
+    we show the MLX/MPS line up front so users don't get the misleading
+    ``cpu · int8`` banner before the ``Loading [mlx-whisper] (mps, ...)``
+    line that follows from the Transcriber. We also surface the pyannote
+    device so it's obvious whether ALL of the pipeline is on the GPU.
     """
+    from .whisper_backends.base import _autodetect_backend
+
+    backend_choice = (cfg.whisper.backend or "auto").strip().lower()
+    if backend_choice == "auto":
+        backend_choice = _autodetect_backend()
+
+    if backend_choice == "mlx":
+        # MLX runs on the Apple Silicon GPU via unified memory. Precision
+        # is encoded in the model repo; cpu_threads doesn't apply.
+        diar_dev = cfg.diarize.pyannote.device
+        if diar_dev == "auto":
+            diar_dev = "mps" if cfg.diarize.backend == "pyannote" else "cpu"
+        print(
+            f"⚙️  Device:  mlx-whisper on mps (Apple Silicon GPU) · "
+            f"pyannote on {diar_dev}"
+        )
+        return
+
     device, ctype = resolve_device(cfg.whisper)
     requested = cfg.whisper.device  # "auto" | "cuda" | "cpu"
 

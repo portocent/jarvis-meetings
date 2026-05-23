@@ -39,6 +39,18 @@
 # Default: "auto"
 # compute_type = "auto"
 
+# Transcription engine.
+#   "auto"   → "mlx" on macOS Apple Silicon when `mlx-whisper` is importable,
+#              "faster" everywhere else (the historical default).
+#   "faster" → faster-whisper / CTranslate2 (cuda on Linux/Windows with NVIDIA,
+#              cpu otherwise). Best on CUDA.
+#   "mlx"    → mlx-whisper (Apple MLX, M-series GPU via unified memory).
+#              macOS-only; pulls models from `mlx-community/whisper-*` on HF.
+#              `compute_type` / `cpu_threads` do not apply.
+#
+# Default: "auto"
+# backend = "auto"
+
 # --- CPU-only (MacBooks / PCs without NVIDIA GPU) ------------------------
 # If device resolves to "cpu", these parameters control parallelism.
 # `cpu_threads = 0` lets CTranslate2 / torch use all available cores

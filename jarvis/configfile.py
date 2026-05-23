@@ -44,6 +44,7 @@ _WHISPER_KEYS: dict[str, Any] = {
     "model_size": str,
     "device": str,
     "compute_type": str,
+    "backend": str,
     "language": str,
     "beam_size": int,
     "log_prob_threshold": float,

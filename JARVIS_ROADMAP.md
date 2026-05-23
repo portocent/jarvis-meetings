@@ -1168,19 +1168,22 @@ is Apple's canonical backend for this: 5-8× realtime on M1, higher on M4.
 Trade-off: an additional dependency and a different model format (no
 shared cache with faster-whisper).
 
-- [ ] Create a `WhisperBackend` interface that abstracts the common
-      surface (`load(model_size, device, compute_type)`,
-      `transcribe(wav)`). `FasterWhisperBackend` wraps the current code
-      with no behavior change; `MlxWhisperBackend` is the new one
-- [ ] Automatic detection in `resolve_device()`: on macOS Apple Silicon
-      + `device == "auto"`, propose `mlx` as the preferred backend if
-      installed, with a CLI flag `--whisper-backend {faster, mlx}` for
-      override
-- [ ] Map of sizes/quantizations: MLX uses its own repos
-      (`mlx-community/whisper-large-v3-mlx-q4`, etc.); resolve the
-      `medium` alias → equivalent MLX repo
+- [x] Create a `WhisperBackend` interface that abstracts the common
+      surface (`load`, `detect_language`, `transcribe`, `unload`).
+      `FasterWhisperBackend` wraps the current code with no behavior
+      change; `MlxWhisperBackend` is the new one (macOS only, lazy import)
+- [x] Automatic detection in the backend factory: on macOS Apple Silicon
+      with `mlx-whisper` importable, `whisper.backend = "auto"` resolves
+      to `mlx`; everywhere else it resolves to `faster`. CLI override via
+      `--whisper-backend {auto,faster,mlx}` and TOML `[whisper] backend`
+- [x] Map of sizes/quantizations: MLX uses its own repos
+      (`mlx-community/whisper-*`); the backend resolves Jarvis short names
+      (`large-v3`, `medium`, …) and accepts a full `user/repo` override
+- [x] Doctor check (Mac-only) that warns when `mlx-whisper` is missing
+      and prints the one-line install / opt-in instructions
 - [ ] Document the RAM trade-off (MLX shares unified memory with the
-      GPU, so `large-v3` on a 16 GB M4 needs ~6-8 GB free)
+      GPU, so `large-v3` on a 16 GB M4 needs ~6-8 GB free) — deferred until
+      we benchmark on a real machine
 - [ ] (Stretch) Support for
       [whisper.cpp + CoreML](https://github.com/ggerganov/whisper.cpp)
       as a second Mac backend (more portable but ~30-40% slower than

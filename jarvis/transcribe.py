@@ -1,11 +1,15 @@
-"""Transcription worker based on faster-whisper.
+"""Transcription worker driven by a pluggable :class:`WhisperBackend`.
 
-Consumes `CaptureChunk`s from a queue, transcribes each one with Whisper and
-emits `TranscribedSegment`s to the callback (typically `SessionWriter.add_segment`).
+Consumes :class:`CaptureChunk` items from a queue, asks the active backend
+(faster-whisper on Linux/Windows/CUDA, mlx-whisper on macOS Apple Silicon,
+or whatever ``[whisper] backend`` selects) to transcribe each one and emits
+:class:`TranscribedSegment` to the callback (typically ``SessionWriter.add_segment``).
 
 Maintains a rolling context per language and per speaker to improve coherence
-without cross-stream contamination (`condition_on_previous_text=False` at the
-Whisper level).
+without cross-stream contamination (``condition_on_previous_text=False`` at the
+Whisper level). All hallucination filtering, decoder-signal accounting and
+prompt engineering live here — the backend only owns model loading and the
+raw transcribe call, returning normalized :class:`BackendSegment` items.
 """
 
 from __future__ import annotations
@@ -19,7 +23,8 @@ from threading import Thread
 from typing import Any, Callable
 
 from .capture import CaptureChunk
-from .config import WhisperConfig, resolve_cpu_threads, resolve_device
+from .config import WhisperConfig
+from .whisper_backends import WhisperBackend, make_backend
 
 
 # Replace non-alphanumeric characters (except ♪, which we preserve to detect
@@ -36,57 +41,6 @@ def _normalize_text(text: str) -> str:
     """
     cleaned = _NORMALIZE_RX.sub(" ", text.lower())
     return _COLLAPSE_RX.sub(" ", cleaned).strip()
-
-
-def _proc_vram_mb() -> float:
-    """Return VRAM used by THIS process in MB (sum across all GPUs).
-
-    Uses pynvml (via nvidia-ml-py3) if available, otherwise falls back to
-    `nvidia-smi`. If neither is available returns 0.0 without raising.
-
-    Needed because faster-whisper uses CTranslate2 and NOT torch, so
-    `torch.cuda.memory_allocated()` reports 0 even when the model takes
-    several GB. `nvidia-smi --query-compute-apps` does see the process's
-    actual VRAM.
-    """
-    import os
-
-    pid = os.getpid()
-    try:
-        import pynvml  # type: ignore
-
-        pynvml.nvmlInit()
-        total_bytes = 0
-        for i in range(pynvml.nvmlDeviceGetCount()):
-            handle = pynvml.nvmlDeviceGetHandleByIndex(i)
-            for proc in pynvml.nvmlDeviceGetComputeRunningProcesses(handle):
-                if proc.pid == pid:
-                    total_bytes += proc.usedGpuMemory or 0
-        pynvml.nvmlShutdown()
-        return total_bytes / (1024 * 1024)
-    except Exception:
-        pass
-
-    # Fallback: nvidia-smi.
-    try:
-        import subprocess
-
-        out = subprocess.run(
-            ["nvidia-smi", "--query-compute-apps=pid,used_memory",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=2, check=False,
-        )
-        total_mb = 0.0
-        for line in out.stdout.splitlines():
-            parts = [p.strip() for p in line.split(",")]
-            if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) == pid:
-                try:
-                    total_mb += float(parts[1])
-                except ValueError:
-                    pass
-        return total_mb
-    except Exception:
-        return 0.0
 
 
 @dataclass
@@ -110,11 +64,15 @@ class Transcriber:
         cfg: WhisperConfig,
         on_segment: Callable[[TranscribedSegment], None],
         printer: Callable[[str], None] | None = None,
+        backend: WhisperBackend | None = None,
     ) -> None:
         self.cfg = cfg
         self.on_segment = on_segment
         self.queue: queue.Queue = queue.Queue()
-        self.model = None  # loaded inside the worker
+        # Pluggable engine. `make_backend` resolves "auto" → mlx on macOS
+        # (when mlx-whisper is installed) or faster-whisper everywhere else.
+        # Tests may inject a stub directly via the `backend` argument.
+        self.backend: WhisperBackend = backend or make_backend(cfg)
         self.device: str = "?"
         self.compute_type: str = "?"
         # Rolling context per (lang, speaker) so we don't mix conversation threads.
@@ -137,6 +95,11 @@ class Transcriber:
         self.temperature_fallback_count: int = 0
         self.temperature_fallback_by_step: Counter[float] = Counter()
 
+    @property
+    def model(self) -> Any:
+        """Back-compat alias used by a couple of call sites that only checked truthiness."""
+        return self.backend
+
     # ----- Public API -----
 
     def start(self) -> None:
@@ -153,47 +116,24 @@ class Transcriber:
         self.worker.join(timeout=timeout)
 
     def unload(self) -> dict:
-        """Release the model and the associated VRAM/RAM.
+        """Release the model and the associated VRAM/RAM via the active backend.
 
-        Call this after `shutdown()` and before diarization (especially if
+        Call this after :meth:`shutdown` and before diarization (especially if
         diarization uses CUDA, like WhisperX) to prevent two models from
-        fighting over the same VRAM.
-
-        faster-whisper uses CTranslate2 (not torch directly), so to measure
-        the process's real VRAM we use `pynvml` or `nvidia-smi`. If neither
-        is available, `freed_mb=0.0` is returned but the unload still happens.
+        fighting over the same VRAM. Backends that cannot measure freed bytes
+        (CPU paths, MLX) return ``freed_mb=0.0``; the unload still happens.
 
         Returns:
-            Dictionary with stats: `{"freed_mb": float, "device": str}`.
+            Dictionary with stats: ``{"freed_mb": float, "device": str}``.
         """
-        import gc
-
-        stats = {"freed_mb": 0.0, "device": self.device or "unknown"}
-        before_mb = _proc_vram_mb() if self.device == "cuda" else 0.0
-
-        self.model = None
-        gc.collect()
-
-        if self.device == "cuda":
-            try:
-                import torch  # type: ignore
-
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-                    torch.cuda.synchronize()
-            except Exception:
-                pass
-            after_mb = _proc_vram_mb()
-            if before_mb > 0 and after_mb >= 0:
-                stats["freed_mb"] = max(0.0, before_mb - after_mb)
-        return stats
+        return self.backend.unload()
 
     # ----- Internal -----
 
     def _load_model(self) -> None:
-        from faster_whisper import WhisperModel  # lazy import
-
-        self.device, self.compute_type = resolve_device(self.cfg)
+        self.backend.load()
+        self.device = self.backend.device
+        self.compute_type = self.backend.compute_type
         if self.device == "cpu" and self.cfg.model_size in ("large-v3", "large-v2", "large"):
             # On modern CPUs with many cores (Ryzen/i7/i9 12+ threads,
             # Apple M3/M4) large-v3 INT8 hits realtime fine. On older CPUs
@@ -205,43 +145,22 @@ class Transcriber:
                 f"consider --model medium if you see the queue grow."
             )
 
-        # On CPU we decide how many threads to use (0 = all physical cores
-        # per CTranslate2; we display os.cpu_count() so the user knows what
-        # ceiling they are requesting). On GPU we pass cpu_threads=0 so we
-        # don't accidentally throttle the preprocessing queue.
-        cpu_threads_kw = 0
-        threads_msg = ""
-        if self.device == "cpu":
-            cpu_threads_kw = self.cfg.cpu_threads or 0
-            effective = resolve_cpu_threads(self.cfg)
-            threads_msg = (
-                f", threads={cpu_threads_kw or 'auto'} (~{effective} cores), "
-                f"workers={self.cfg.num_workers}"
-            )
+        extra = ""
+        banner_fn = getattr(self.backend, "banner_extra", None)
+        if callable(banner_fn):
+            try:
+                extra = banner_fn() or ""
+            except Exception:
+                extra = ""
 
         self._print(
             f"🧠 [JARVIS] Loading {self.cfg.model_size} "
-            f"({self.device}, {self.compute_type}{threads_msg})..."
-        )
-        self.model = WhisperModel(
-            self.cfg.model_size,
-            device=self.device,
-            compute_type=self.compute_type,
-            cpu_threads=cpu_threads_kw,
-            num_workers=max(1, int(self.cfg.num_workers)),
+            f"[{self.backend.name}] ({self.device}, {self.compute_type}{extra})..."
         )
         self._print("🚀 [JARVIS] Transcription engine ready.")
 
     def _pick_language(self, file_path: Path) -> str:
-        choice = self.cfg.language
-        if choice in ("es", "en"):
-            return choice
-        try:
-            _, _, all_probs = self.model.detect_language(str(file_path))  # type: ignore[union-attr]
-            probs = dict(all_probs)
-            return "en" if probs.get("en", 0.0) > probs.get("es", 0.0) else "es"
-        except Exception:
-            return "es"
+        return self.backend.detect_language(file_path)
 
     def _run(self) -> None:
         self._load_model()
@@ -259,24 +178,21 @@ class Transcriber:
     def _transcribe(self, chunk: CaptureChunk) -> None:
         if not chunk.path.exists() or chunk.path.stat().st_size <= 44:
             return
-        assert self.model is not None
 
         lang = self._pick_language(chunk.path)
         rolling = self.rolling.get((lang, chunk.speaker), "")
         prompt = self._build_initial_prompt(lang, rolling)
 
-        segments_iter, _info = self.model.transcribe(
-            str(chunk.path),
-            beam_size=self.cfg.beam_size,
+        segments_iter = self.backend.transcribe(
+            chunk.path,
             language=lang,
             initial_prompt=prompt,
-            vad_filter=True,
-            vad_parameters=dict(min_silence_duration_ms=self.cfg.vad_min_silence_ms),
-            temperature=self.cfg.temperatures,
-            condition_on_previous_text=False,
+            beam_size=self.cfg.beam_size,
+            temperatures=self.cfg.temperatures,
             log_prob_threshold=self.cfg.log_prob_threshold,
             compression_ratio_threshold=self.cfg.compression_ratio_threshold,
             no_speech_threshold=self.cfg.no_speech_threshold,
+            vad_min_silence_ms=self.cfg.vad_min_silence_ms,
         )
 
         new_texts: list[str] = []
@@ -284,9 +200,9 @@ class Transcriber:
             text = seg.text.strip()
             if not text:
                 continue
-            if float(getattr(seg, "no_speech_prob", 0.0)) > self.cfg.no_speech_threshold:
+            if seg.no_speech_prob > self.cfg.no_speech_threshold:
                 continue
-            if float(getattr(seg, "avg_logprob", 0.0)) < self.cfg.log_prob_threshold:
+            if seg.avg_logprob < self.cfg.log_prob_threshold:
                 continue
             matched_pattern = self._match_hallucination(text)
             if matched_pattern is not None:
@@ -297,20 +213,19 @@ class Transcriber:
                 )
                 continue
             # Track when Whisper used temperature > 0 (decoding fallback).
-            seg_temp = float(getattr(seg, "temperature", 0.0))
-            if seg_temp > 0.0:
+            if seg.temperature > 0.0:
                 self.temperature_fallback_count += 1
                 # Round to 1 decimal so bins group cleanly (0.2/0.4/0.6).
-                self.temperature_fallback_by_step[round(seg_temp, 1)] += 1
+                self.temperature_fallback_by_step[round(seg.temperature, 1)] += 1
             ts_seg = TranscribedSegment(
                 speaker=chunk.speaker,
-                start=chunk.offset_s + float(seg.start),
-                end=chunk.offset_s + float(seg.end),
+                start=chunk.offset_s + seg.start,
+                end=chunk.offset_s + seg.end,
                 text=text,
                 lang=lang,
                 timestamp=chunk.timestamp,
-                no_speech_prob=float(getattr(seg, "no_speech_prob", 0.0)),
-                avg_logprob=float(getattr(seg, "avg_logprob", 0.0)),
+                no_speech_prob=seg.no_speech_prob,
+                avg_logprob=seg.avg_logprob,
             )
             self.on_segment(ts_seg)
             new_texts.append(text)

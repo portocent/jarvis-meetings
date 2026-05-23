@@ -54,6 +54,17 @@ whisperx>=3.8,<4
 # Si no está, transcribe.py cae a `nvidia-smi` subprocess sin errores.
 nvidia-ml-py>=12
 
+# --- Optional Mac backend (NOT installed by base.lock) ----------------------
+# `mlx-whisper` corre Whisper en la GPU de Apple Silicon vía MLX (unified
+# memory). Mac-only y opcional: el resto del proyecto va con faster-whisper
+# en CPU sin perder funcionalidad. No lo metemos al lockfile compartido
+# porque las wheels de `mlx` son macOS-only y romperían la resolución cross-OS.
+# Instalación manual (Mac): el venv de Jarvis se crea con `uv venv` (sin --seed),
+# así que NO trae `pip`. Usá `uv pip install` apuntando al python del venv:
+#     uv pip install --python .venv/bin/python mlx-whisper
+# Activación: ./jarvis-cli --whisper-backend mlx  (o `backend = "mlx"` en
+# [whisper] del config.toml). Ver jarvis/whisper_backends/mlx.py.
+
 # --- LLM client (§5.17 — phase B step 2) ---
 # Provider-agnostic: we speak the OpenAI Chat Completions HTTP protocol,
 # which is the de-facto lingua franca of LLM APIs. The same client talks

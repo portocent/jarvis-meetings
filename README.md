@@ -43,7 +43,11 @@ assistant/
 │   ├── configfile.py         # TOML loader (~/.config/jarvis/config.toml)
 │   ├── detect.py             # devices + active window (cross-platform)
 │   ├── capture.py            # two parallel ffmpegs + per-stream VAD
-│   ├── transcribe.py         # faster-whisper worker + filters + unload()
+│   ├── transcribe.py         # backend-agnostic worker + filters + unload()
+│   ├── whisper_backends/     # transcription engine abstraction
+│   │   ├── base.py           #   WhisperBackend interface + chunk dataclass
+│   │   ├── faster.py         #   faster-whisper / CTranslate2 (default)
+│   │   └── mlx.py            #   mlx-whisper (macOS Apple Silicon GPU)
 │   ├── storage.py            # JSON/TXT/SRT/MD + resolve_session_dir + migrate
 │   ├── display.py            # terminal status bar
 │   ├── bookmarks.py          # SIGUSR1 + FIFO listener
@@ -52,6 +56,8 @@ assistant/
 │   ├── diarize_whisperx.py   # WhisperX backend (subprocess + run_on_wav)
 │   ├── reprocess.py          # --reprocess-whisperx / --reprocess-pyannote + helpers
 │   ├── label_speakers.py     # interactive TUI for --label-speakers
+│   ├── people.py             # ~/.config/jarvis/people.toml catalog + alias resolver
+│   ├── export_obsidian.py    # --export-obsidian / --export-obsidian-all (§5.20)
 │   ├── llm/                  # AI layer (§5.17): provider-agnostic client
 │   │   ├── client.py         #   LLMClient ABC + Response + 5 exceptions
 │   │   ├── openai_compat.py  #   OpenAICompatibleClient (covers OpenAI /
@@ -60,16 +66,20 @@ assistant/
 │   │   ├── mock.py           #   MockLLMClient (deterministic, for iteration)
 │   │   └── audit.py          #   append-only JSONL log of every call
 │   ├── pipelines/            # post-session pipelines (§5.18+)
-│   │   ├── summarize.py      #   summary.md + decisions.json + action_items.json
-│   │   └── ask.py            #   §5.19: RAG retrieval → LLM → answer + sources
+│   │   ├── summarize.py      #   summary.md + decisions.json + action_items.json + topics.json
+│   │   ├── ask.py            #   §5.19: RAG retrieval → LLM → answer + sources
+│   │   └── query_planner.py  #   §5.19: NL → typed filters (LLM query planner)
 │   ├── rag/                  # cross-session RAG (§5.19): LEANN wrapper
-│   │   └── transcripts.py    #   wide-mode loader: full transcripts + filters
 │   │   ├── chunker.py        #   structure-aware chunks per session
 │   │   ├── index.py          #   bootstrap / append / rebuild
-│   │   └── search.py         #   typed results + prompt-ready formatter
+│   │   ├── search.py         #   typed results + prompt-ready formatter
+│   │   └── transcripts.py    #   wide-mode loader: full transcripts + filters
 │   └── cli.py                # argparse + orchestration
+├── tests/                    # pytest suite (130 tests, see "Running tests")
+│   ├── conftest.py           # fixtures: tmp vault, session_factory, people catalog
+│   └── test_export_obsidian_*.py  # exporter coverage (helpers / managed / wikilink / stats / e2e)
 ├── tools/
-│   ├── doctor.py             # environment diagnostics (Python/CUDA/deps)
+│   ├── doctor.py             # environment diagnostics (Python/CUDA/deps + macOS MLX)
 │   ├── run_whisperx.py       # official subprocess used by diarize_whisperx
 │   ├── spike_whisperx.py     # standalone runner for spikes
 │   └── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
@@ -77,6 +87,8 @@ assistant/
 │   ├── base.in / base.lock   # Python deps + WhisperX (versioned in git)
 │   ├── cuda.in / cuda.lock   # CUDA libs (optional, override)
 │   └── README.md             # compile → sync workflow
+├── requirements-dev.txt      # pytest + dev tooling (not needed at runtime)
+├── pytest.ini                # pytest config (pythonpath=., markers)
 ├── scripts/
 │   └── setup.sh              # idempotent cross-platform bootstrap
 ├── docker/
@@ -90,6 +102,9 @@ assistant/
 
 ## Quick Start
 
+> Requires **Python 3.13** (pinned by `scripts/setup.sh` and `tools/doctor.py`).
+> `uv` will install the right interpreter for you if your system doesn't have it.
+
 ```bash
 # 1. Install uv (Python/venv manager).
 curl -LsSf https://astral.sh/uv/install.sh | sh
@@ -97,7 +112,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 # 2. Clone the repo.
 git clone <repo-url> && cd assistant
 
-# 3. Automatic bootstrap (detects OS + GPU; idempotent).
+# 3. Automatic bootstrap (creates .venv with Python 3.13, detects OS + GPU; idempotent).
 ./scripts/setup.sh
 
 # 4. Export your Hugging Face token for diarization.
@@ -148,6 +163,9 @@ are missing**, but the full list is:
 | Cross-meeting Q&A (RAG, §5.19) | `./jarvis-cli --ask "qué decidimos hoy?"` |
 | Per-person query (planner auto-detects too) | `./jarvis-cli --ask "qué dijo Bob ayer?"` |
 | Force a person filter explicitly | `./jarvis-cli --ask "talking points" --speaker Bob` |
+| Export one session to your Obsidian vault | `./jarvis-cli --export-obsidian <id>` |
+| Backfill the vault from every session (idempotent) | `./jarvis-cli --export-obsidian-all` |
+| Backfill only recent sessions | `./jarvis-cli --export-obsidian-all --since 2026-05-01` |
 | Full-transcript synthesis (generic questions) | `./jarvis-cli --ask "resumime todo lo de hoy" --wide` |
 | Inspect the planner | `./jarvis-cli --ask "..." --show-plan` |
 | Bypass the planner (deterministic) | `./jarvis-cli --ask "..." --no-plan --type decision` |
@@ -161,7 +179,7 @@ are missing**, but the full list is:
 |---|---|---|---|---|
 | Linux | x86_64 | NVIDIA 8 GB+ | ✅ Tested | Optimal setup. RTX 4070: WhisperX re-pass in ~5-6 s per 1 min of audio. |
 | Linux | x86_64 | No GPU | ✅ Supported | CPU-only with `medium`: live at ~3× realtime. `setup.sh` skips CUDA libs. |
-| macOS | Apple Silicon (M1-M4) | Integrated (MPS) | ⚠️ CPU-only | `faster-whisper` doesn't support MPS; CT2 runs ARM/NEON kernels. System audio capture requires [BlackHole](https://github.com/ExistentialAudio/BlackHole). |
+| macOS | Apple Silicon (M1-M4) | Integrated (MPS) | ✅ GPU via MLX (opt-in) | `--whisper-backend mlx` + `--diarize-device mps` runs both transcription and diarization on the M-series GPU (unified memory). Default backend stays on CPU/NEON via `faster-whisper`. System audio capture requires [BlackHole](https://github.com/ExistentialAudio/BlackHole). |
 | macOS | Intel | — | ⚠️ Untested | Should work with BlackHole; no end-to-end validation. |
 | Linux | ARM | — | ⚠️ Untested | Compatible in theory; no validation. |
 | Windows | * | * | ❌ Not supported | Use [WSL2](https://docs.microsoft.com/windows/wsl/) with the Linux setup. |
@@ -198,6 +216,11 @@ It prints an actionable summary of:
 - System binaries (`ffmpeg`, `ffplay`, `pactl`).
 - Detected GPU (CUDA + lib versions) or CPU fallback + reason.
 - Presence of `whisperx`, `pyannote.audio`, `faster_whisper` in the active venv.
+- **macOS only**: `mlx-whisper` (for the GPU-accelerated MLX backend) +
+  `torchcodec` + FFmpeg dynamic-library hookup (required by pyannote 4.x on macOS).
+- **Hygiene**: warns if you still have a legacy `.venv-whisperx`
+  alongside the unified `.venv` (since 2026-05-17 everything lives in
+  one venv; a stale second one will silently shadow imports).
 - HF token in env (`HF_TOKEN`).
 - Exact command to fix anything that's missing.
 
@@ -269,7 +292,7 @@ Limitations of the Docker test:
 - It doesn't validate live audio capture (containers don't expose PulseAudio).
 - It doesn't validate macOS (Docker doesn't provide Darwin images). For
   Mac, the recipient runs `./scripts/setup.sh` natively and
-  `python tools/doctor.py`.
+  `.venv/bin/python tools/doctor.py`.
 
 See `docker/Dockerfile.test-cpu` and `Dockerfile.test-gpu` for details.
 
@@ -314,7 +337,9 @@ Fine-grained options:
 | `--cpu` | Shortcut for `--device cpu`. If you also pass `--device`, the explicit one wins. |
 | `--cpu-threads N` | Caps the inference threads for Whisper **and** pyannote. `0` or absent = autodetect (`os.cpu_count()`). |
 | `--model {medium,small,base,tiny}` | Lowering the model size is the lever with the biggest impact on CPU. `medium` gives good multi-language quality; `small` runs comfortably on 8 GB MacBooks. |
-| `--compute-type int8` | Default when device=cpu. `int8_float16` and `float32` also work; `int8` is the sweet spot. |
+| `--compute-type int8` | Default when device=cpu. `int8_float16` and `float32` also work; `int8` is the sweet spot. Ignored by the `mlx` backend (precision is baked into the chosen MLX repo). |
+| `--whisper-backend {auto,faster,mlx}` | Choose the transcription engine. `auto` (default) → `faster-whisper` on every platform, except macOS Apple Silicon with `mlx-whisper` installed → switches to `mlx` automatically. Pin explicitly when you want determinism or to override autodetection. |
+| `--mode {batch,single}` | `batch` (default): live transcription as the meeting runs, split by silence — what you want for any real recording. `single`: skip live decode and transcribe the full audio in one pass at the end — useful when you'd rather not hear text appear during a call, or for ultra-short clips where the live overhead isn't worth it. |
 
 Typical combos:
 
@@ -353,10 +378,13 @@ Performance notes:
 - `cpu_threads` only takes effect when the effective device is CPU. If
   Jarvis detected a GPU, it's silently ignored (only the GPU device is
   logged).
-- On Apple Silicon (M1/M2/M3/M4), CTranslate2 dispatches to the ARM/NEON
-  kernel automatically; you don't need to do anything special. Whisper
-  does NOT use the Mac GPU today (see the "Mac M-series and the GPU"
-  section below).
+- On Apple Silicon (M1/M2/M3/M4), `faster-whisper` / CTranslate2
+  dispatches to the ARM/NEON kernel automatically — nothing to set up
+  for the CPU path. If you want to push transcription onto the
+  **M-series GPU**, opt into the **MLX backend**
+  (`--whisper-backend mlx`, requires `mlx-whisper`); see the
+  "Mac M-series and the GPU" section below for the recommended combo
+  (MLX + pyannote on MPS).
 - If you want to accelerate **only** diarization with your GPU while
   Whisper runs on CPU (Mac-emulation + real-speed case):
   `--cpu --diarize-device cuda --diarize pyannote`. The explicit
@@ -489,18 +517,24 @@ Every session lives in its own folder under `~/Jarvis_Logs/sessions/`:
 
 ```
 ~/Jarvis_Logs/
-├── jarvis_log_YYYY-MM-DD.txt        ← cumulative daily log
+├── jarvis_log_YYYY-MM-DD.txt          ← cumulative daily log
 └── sessions/
-    └── session_YYYYMMDD_HHMMSS/     ← one folder per session
-        ├── session_*.mic.wav          ← microphone master (backup)
-        ├── session_*.others.wav       ← system audio master
-        ├── session_*.txt              ← flat transcript with timestamps
-        ├── session_*.srt              ← subtitles
-        ├── session_*.json             ← source of truth (segments + metadata + bookmarks)
-        ├── session_*.md               ← structured markdown for LLMs
-        ├── session_*.metrics.json     ← quality metrics (see section below)
-        ├── session_*.speakers.toml    ← SPEAKER_XX → real name mapping (optional)
-        └── session_*.json.bak.<ts>    ← defensive backup if --reprocess-whisperx / --reprocess-pyannote was run
+    └── session_YYYYMMDD_HHMMSS/       ← one folder per session
+        ├── session_*.mic.wav            ← microphone master (backup)
+        ├── session_*.others.wav         ← system audio master
+        ├── session_*.txt                ← flat transcript with timestamps
+        ├── session_*.srt                ← subtitles
+        ├── session_*.json               ← source of truth (segments + metadata + bookmarks)
+        ├── session_*.md                 ← structured markdown for LLMs
+        ├── session_*.metrics.json       ← quality metrics (see section below)
+        ├── session_*.speakers.toml      ← SPEAKER_XX → real name mapping (optional)
+        ├── session_*.summary.md         ← LLM narrative (after --summarize, see §5.18)
+        ├── session_*.decisions.json     ← extracted decisions (after --summarize)
+        ├── session_*.action_items.json  ← extracted action items (after --summarize)
+        ├── session_*.topics.json        ← topic labels (after --summarize; used by Obsidian export)
+        ├── session_*.summary.metrics.json ← LLM call cost/tokens/latency (after --summarize)
+        ├── session_*.summary.hash       ← sha256 of transcript for idempotency (after --summarize)
+        └── session_*.json.bak.<ts>      ← defensive backup if --reprocess-whisperx / --reprocess-pyannote was run
 ```
 
 Advantages: every file for a meeting is grouped together
@@ -946,7 +980,7 @@ Examples:
 Jarvis keeps a cross-session catalog of every person you label, so you
 never have to retype the same name twice and you never end up with "Bob"
 and "Robert" being silently treated as two different people downstream
-(RAG queries, summaries, the future Obsidian export).
+(RAG queries, summaries, the Obsidian export).
 
 **The file is created automatically** the first time you accept the
 "Add 'Bob' to your people catalog?" prompt in `--label-speakers`. It
@@ -1160,12 +1194,19 @@ Mutually exclusive with `--reprocess-whisperx` (pass only one). Respects
 - **NVIDIA (Linux/Windows, e.g. 4070)**: ~50× realtime (10 min of audio
   → ~12 s) on CUDA.
 - **Mac Apple Silicon (M1/M2/M3/M4) on CPU**: ~10–20× realtime (10 min
-  → ~30–60 s). It's the conservative default and **the recommended path
-  today** (see the MPS notes below).
-- **Mac Apple Silicon with `--diarize-device mps`** (experimental):
-  ~10× additional speedup when it works, but there's an open bug on
-  M4 + PyTorch 2.11 + pyannote 4.0.4 that crashes during embedding
-  extraction ([pytorch/pytorch#181650](https://github.com/pytorch/pytorch/issues/181650)).
+  → ~30–60 s). Conservative default — works out of the box without any
+  Mac-specific install.
+- **Mac Apple Silicon with `--whisper-backend mlx`** (**recommended on
+  Mac**): transcription runs on the M-series GPU via unified memory.
+  Several × the CPU speedup on `medium`; combine with
+  `--diarize-device mps` to keep diarization on the GPU too. See the
+  "Mac M-series and the GPU" section below for installation and the
+  full opt-in flow.
+- **Mac Apple Silicon with `--diarize-device mps`** (diarization
+  acceleration in isolation): ~10× faster than CPU when it works, but
+  there's an open bug on M4 + PyTorch 2.8 + pyannote 4.0.4 (the
+  versions Jarvis pins in `requirements/base.in`) that crashes during
+  embedding extraction ([pytorch/pytorch#181650](https://github.com/pytorch/pytorch/issues/181650)).
   Jarvis automatically enables `PYTORCH_ENABLE_MPS_FALLBACK=1` and
   **retries on CPU** if inference fails halfway — the session finishes
   but loses the speedup.
@@ -1230,7 +1271,7 @@ Important if you plan to run this on a MacBook:
       precision is baked into the chosen MLX repo and inference runs on the GPU.
     - **pyannote on MPS has a known fallback path**: Jarvis sets
       ``PYTORCH_ENABLE_MPS_FALLBACK=1`` automatically and, if inference
-      fails halfway on a quirky combo (e.g. M4 + torch 2.11 + pyannote
+      fails halfway on a quirky combo (e.g. M4 + torch 2.8 + pyannote
       4.0.4), retries on CPU without losing the session. If you see the
       ``⚠️  pyannote failed on `mps`...`` line, that's the fallback firing —
       the session still finishes, just slower. Pin
@@ -1411,8 +1452,8 @@ When the preset is applied, Jarvis reports it to stdout at startup:
 ## AI layer — provider-agnostic LLM client (`§5.17`)
 
 Once a session is transcribed and the speakers are mapped, the next phase
-is sending the `.md` to an LLM for a summary + decisions + action items
-(coming in §5.18). The infrastructure lives in `jarvis/llm/` and is
+is sending the `.md` to an LLM for a summary + decisions + action items +
+topics (see §5.18 below). The infrastructure lives in `jarvis/llm/` and is
 configured under `[llm]` in `config.toml`.
 
 The MVP is **provider-agnostic by design**: instead of binding to a single
@@ -1644,7 +1685,7 @@ Plus a sub-config dataclass in `jarvis/config.py`, a schema in
 ## Post-session summarization (`§5.18`)
 
 Once a session finishes recording and transcribing, Jarvis sends the
-`.md` transcript to the configured LLM and produces five new files in
+`.md` transcript to the configured LLM and produces six new files in
 the same session folder:
 
 | File | Content |
@@ -1652,6 +1693,7 @@ the same session folder:
 | `<session>.summary.md` | Flowing narrative (200-400 words) in the same language as the transcript |
 | `<session>.decisions.json` | `[{id, text, owner, context, source_ts}]` |
 | `<session>.action_items.json` | `[{id, task, assignee, due, source_ts, source_speaker}]` |
+| `<session>.topics.json` | List of 3-5 short topic strings (`["AWS migration", "Q3 roadmap", …]`) — used by the Obsidian exporter to build `Topics/<name>.md` nodes |
 | `<session>.summary.metrics.json` | `{provider, model, tokens, cost, latency, retries, schema_errors, ...}` |
 | `<session>.summary.hash` | sha256 of the transcript (for idempotency) |
 
@@ -1779,6 +1821,7 @@ ls -la ~/Jarvis_Logs/sessions/session_20260519_093222/
 # session_20260519_093222.summary.md
 # session_20260519_093222.decisions.json
 # session_20260519_093222.action_items.json
+# session_20260519_093222.topics.json
 # session_20260519_093222.summary.metrics.json
 # session_20260519_093222.summary.hash
 
@@ -1848,12 +1891,23 @@ Configure the default vault path in `~/.config/jarvis/config.toml`:
 
 ```toml
 [export.obsidian]
+enabled           = true                # master switch (default: false)
 vault_path        = "~/obsidian_vault"  # absolute or ~-prefixed
-subfolder         = "Jarvis"            # set to "" to write at vault root
+subfolder         = "Jarvis"            # parent under the vault root; "" → write at vault root
+meetings_subdir   = "Meetings"          # one .md per session, all in here
+people_subdir     = "People"            # one .md per canonical person from people.toml
+daily_subdir      = "Daily"             # one .md per date (YYYY-MM-DD.md)
 topics_subdir     = "Topics"            # set to "" to skip per-topic notes
 transcript_mode   = "collapsed"         # "collapsed" | "full" | "summary_only" | "none"
 auto_on_summarize = false               # see "Auto-export on summarize" below
 ```
+
+The four `*_subdir` knobs let you reshape the vault layout to taste —
+e.g. set `meetings_subdir = "Records/Meetings"` to nest them deeper,
+or empty out `topics_subdir` to keep topics in the meeting frontmatter
+only (no standalone topic nodes). `subfolder` wraps all of them; if
+you set `subfolder = ""` the four directories land directly at the
+vault root.
 
 ### Auto-export on summarize
 
@@ -1903,6 +1957,17 @@ from elsewhere in the vault: `[[2026-05-21 Benny catchup#^bk1]]`),
 and the transcript embedded according to `transcript_mode` (folded
 `> [!example]-` callout by default).
 
+**Person names inside free-form text are auto-wikilinked.** Anywhere
+a decision, action item, or bookmark mentions someone the catalog
+knows — even if they weren't in *this* meeting — the exporter rewrites
+the mention as `[[Canonical Name]]`. So "Add a comment to Benny" inside
+an action item becomes `Add a comment to [[Benny]]`, and the same
+text inside the daily note's "Your action items today" bucket links
+too. Matching is case-insensitive, word-boundary-aware (no `Bob`
+match inside `Benny`), and longest-match-wins (`Mary Ann Smith` links
+as one node, not three). Mentions already inside `[[…]]` are left
+alone, so re-running the export is idempotent.
+
 ### Daily stats — at-a-glance day review
 
 Each `Daily/<YYYY-MM-DD>.md` carries a second managed block named
@@ -1919,7 +1984,9 @@ refreshed atomically alongside the `meetings` list on every export:
 - **Action items:** 26 total (3 assigned to you)
 - **Top topics:** [[Topics/NetSuite Integration|NetSuite Integration]] (3) · ...
 
-### Time by person
+### Talk time per person
+
+_Cumulative talk time across the day's meetings — actual minutes spoken, not meeting attendance._
 
 - [[Abdelkarim Ottmar]] — 00:53:37
 - [[Benny]] — 00:41:44
@@ -1932,14 +1999,25 @@ refreshed atomically alongside the `meetings` list on every export:
 <!-- jarvis:managed:end:stats -->
 ```
 
-The "Time by person" bucket is **meeting-duration**, not talk-time —
-we don't yet have per-speaker slices. Read it as "how many minutes
-did you spend in meetings together with this person today". The
-"Your action items today" bucket lists every action whose `assignee`
-resolves to `you` (case-insensitive) and links back to the source
-meeting note so checking it off Obsidian-Tasks-style happens there
-(the Daily block refreshes on every export, so checkbox state in
-the Daily itself wouldn't survive).
+The "Talk time per person" bucket is built by joining the per-session
+diarization output (`speakers[*].talk_time_s` from `<session>.json`)
+with the `<session>.speakers.toml` mapping, then canonicalizing each
+label through `people.toml`. So if the same person appears under
+different aliases ("Bob" in one session, "Benny" in another), their
+talk time merges into a single bucket. Speakers without a `.toml`
+label (raw `SPEAKER_03`) are silently skipped — naming them in a
+daily review is noise. The recorder (`role = "self"`) is never
+listed: you always talk the most, so including yourself would bury
+everyone else's signal.
+
+The "Your action items today" bucket lists every action whose
+`assignee` resolves to `you` (case-insensitive) and links back to the
+source meeting note so checking it off Obsidian-Tasks-style happens
+there (the Daily block refreshes on every export, so checkbox state
+in the Daily itself wouldn't survive). Person names mentioned inside
+the task text are auto-wikilinked the same way as in the source
+meeting note — "Add a comment to Benny" becomes
+"Add a comment to [[Benny]]" here too.
 
 ### Topics — auto-extracted from each meeting
 
@@ -2223,6 +2301,33 @@ explain odd-looking knobs:
    the same vector space, so a Spanish query can retrieve relevant
    chunks from an English meeting.
 
+### Full `[rag]` config reference
+
+Most of the knobs above were mentioned in context; this is the
+exhaustive list (also documented inline in `config.example.toml`).
+Every value below is the default — leave the key commented out to
+inherit it.
+
+| Key | Default | What it does |
+|---|---|---|
+| `enabled` | `true` | Master switch. Off → summarize skips indexing; `--ask` / `--search` / `--reindex` exit with a clear error. |
+| `index_name` | `"meetings"` | Name (and filename) of the LEANN index under `<log_dir>/rag/`. Multi-index support exists but the MVP uses one. |
+| `embedding_model` | `"intfloat/multilingual-e5-large"` | Sentence-transformer used to embed chunks. Changing it requires `--reindex --rebuild` (vectors are incompatible across models). |
+| `graph_degree` | `32` | HNSW graph degree. Bump for >100k chunks. |
+| `complexity` | `64` | HNSW build complexity. Higher = better recall, slower build. |
+| `max_chunk_chars` | `1800` | Hard cap per chunk (~450 tokens at 4 chars/token). |
+| `chunk_overlap_chars` | `150` | Sliding-window overlap between chunks to avoid context cliffs. |
+| `top_k` | `12` | Default chunks fetched per `--ask` / `--search`. Override per-call with `--top-k N`. |
+| `context_format` | `"metadata"` | What metadata travels with each chunk to the LLM. `"metadata"` inlines session_id + date + speakers (~+30 tokens/chunk, lets the LLM cite); `"plain"` sends just the text. |
+| `ask_system_prompt` | `""` | Override for the `--ask` system prompt. Empty = built-in default in `jarvis.pipelines.ask`. |
+| `auto_plan` | `true` | Use the LLM query planner to infer filters before searching. `--no-plan` opts out per-call. |
+| `planner_system_prompt` | `""` | Override for the planner system prompt. Empty = built-in default in `jarvis.pipelines.query_planner`. |
+| `plan_fallback_unfiltered` | `true` | When planned filters return 0 chunks, retry without filters before giving up. `--no-fallback` opts out per-call. |
+| `wide_fallback` | `true` | When even unfiltered chunked retrieval finds nothing, load full session transcripts and let the LLM read them. `--wide` forces this mode. |
+| `wide_max_sessions` | `5` | Max sessions loaded in one wide call. Recent first. |
+| `wide_max_chars` | `200_000` | Cumulative character ceiling across all loaded transcripts (~50k tokens). |
+| `wide_max_chars_per_session` | `80_000` | Per-session ceiling so one 6-hour standup can't monopolize the budget (~20k tokens). |
+
 ### Citing sources
 
 When `--ask` runs, every retrieved chunk gets a one-line header that
@@ -2495,6 +2600,24 @@ machine doesn't matter. Make sure your API key is exported (see
 ./jarvis-cli --init-config              # bootstrap ~/.config/jarvis/config.toml
 ```
 
+### Running tests
+
+The exporter ships with a pytest suite. Tests are fast (~100 ms) and
+hermetic — they only touch `tmp_path` and never read your real
+sessions or vault, so they're safe to run anytime.
+
+```bash
+# Install the dev extras once (adds pytest, nothing else).
+.venv/bin/python -m pip install -r requirements-dev.txt
+
+# Full suite (currently 130 tests covering the Obsidian exporter end-to-end).
+.venv/bin/pytest
+
+# Subsets via markers (see pytest.ini).
+.venv/bin/pytest -m e2e             # only end-to-end exporter tests
+.venv/bin/pytest -m 'not slow'      # skip slow tests when iterating
+```
+
 ### "I just want it to work" presets
 
 ```bash
@@ -2510,6 +2633,9 @@ machine doesn't matter. Make sure your API key is exported (see
 
 ## Roadmap
 
-See [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) for the full plan,
-including the integration with Claude (summaries, historical Q&A via
-embeddings, etc.).
+See [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) for the full plan. The
+big AI items — LLM summaries (`§5.18`), cross-meeting RAG with LEANN
+(`§5.19`), Obsidian knowledge-graph export (`§5.20`), and the MLX
+backend on Apple Silicon (`§7.4`) — are already shipped. The roadmap
+file tracks what's next (e.g. richer query planning, multi-vault
+export, Whisper.cpp + CoreML as a third Mac backend).

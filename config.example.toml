@@ -369,6 +369,19 @@ proper_nouns = [
 # Default: 1800  (30 min)
 # timeout_s = 1800
 
+# How many days to wait between online "is there a new version?" checks against
+# Hugging Face for the pyannote pipelines WhisperX uses. Within the window the
+# runner sets HF_HUB_OFFLINE=1 and reuses whatever is cached under
+# `~/.cache/huggingface/hub/` — zero outbound HTTP. A timestamp per repo is
+# kept in `~/.cache/jarvis/hf_last_check.json` (created automatically the
+# first time you record with `--diarize whisperx`).
+#
+# Trade-off: setting this to 0 forces an HTTPS round-trip on every recording
+# (useful right after a HF model update); setting it to a huge number (e.g.
+# 36500) means "never check again after the first successful download".
+# Default: 30
+# update_check_days = 30
+
 
 # ----------------------------------------------------------------------------
 # [llm] — AI layer (§5.17), provider-agnostic
@@ -594,3 +607,194 @@ proper_nouns = [
 # That edits `metadata.meeting_title` and re-finalizes MD/TXT/SRT.
 # Default: false (preserves current behavior)
 # prompt_title_at_close = true
+
+
+# ----------------------------------------------------------------------------
+# [rag] — Cross-session RAG (§5.19)
+# ----------------------------------------------------------------------------
+# LEANN-backed vector index over every session's transcript + summary.
+# Enables semantic queries like `./jarvis-cli --ask "what did we decide?"`.
+# All knobs below are optional — sensible defaults work out of the box on
+# a brand-new install. `./jarvis-cli --reindex` (re)builds the index.
+
+[rag]
+
+# Master kill switch. When false, `--summarize` skips updating the index
+# and `--ask` / `--search` / `--reindex` exit with a clear error. Useful
+# to temporarily disable RAG without uninstalling LEANN.
+# Default: true
+# enabled = true
+
+# Name of the index. Stored under `<paths.logs>/rag/<name>.leann`.
+# Multiple indexes are possible (e.g. "meetings", "personal-notes")
+# but the MVP uses a single one.
+# Default: "meetings"
+# index_name = "meetings"
+
+# Embedding model. `intfloat/multilingual-e5-large` is the multilingual
+# default (1024 dims, ~2 GB on disk, 100+ languages including Spanish).
+# Alternatives if you care more about speed than recall:
+#   - "intfloat/multilingual-e5-base"  → 768 dims, ~1 GB, faster
+#   - "BAAI/bge-m3"                    → 1024 dims, multilingual + sparse
+#   - "sentence-transformers/all-MiniLM-L6-v2"
+#                                       → 384 dims, English-only, lightning
+#                                         fast, lower recall on Spanish
+# Changing this AFTER you've already indexed sessions requires
+# `--reindex --rebuild` (vectors from a different model are incompatible).
+# Default: "intfloat/multilingual-e5-large"
+# embedding_model = "intfloat/multilingual-e5-large"
+
+# HNSW build parameters. Defaults are sane for < 100k chunks (i.e.
+# years of meetings). Bump only if recall feels poor on large indexes.
+# Default: 32
+# graph_degree = 32
+# Default: 64
+# complexity = 64
+
+# Chunking. Jarvis chunks by structure (markdown sections, conversation
+# turns) rather than fixed character windows — see jarvis/rag/chunker.py.
+# These knobs cap chunks that would otherwise overflow the embedding
+# model's context (~512 tokens for e5-large).
+# Default: 1800
+# max_chunk_chars = 1800
+# Default: 150
+# chunk_overlap_chars = 150
+
+# Default top-K for `--ask` and `--search`. Higher = more context to the
+# LLM but more tokens. 12 is the middle ground for indexes with 500+
+# chunks (a single 1h meeting can hit that). 8 left the LLM short on
+# broad questions like "what did we decide today?".
+# Default: 12
+# top_k = 12
+
+# What to feed the LLM in --ask. "metadata" inlines session_id + date +
+# speakers (helps the LLM cite sources but burns ~30 extra tokens per
+# chunk); "plain" sends just the text.
+# Default: "metadata"
+# context_format = "metadata"
+
+# Override for the --ask system prompt. Empty (default) = use the
+# built-in one in jarvis.pipelines.ask. Useful if you want answers in a
+# specific language or with a specific tone.
+# ask_system_prompt = ""
+
+# Use the LLM to plan retrieval before searching: it reads the question
+# and decides which filters (type / since / until / session_id) and
+# which rewritten query to send to LEANN. Costs ~1 small extra LLM
+# call (~80 in / ~150 out tokens). Without it, you'd have to pass
+# --type / --since manually to get accurate results for queries like
+# "what did we decide today?". Override per-call with --no-plan; explicit
+# CLI filters always win over what the planner suggested.
+# Default: true
+# auto_plan = true
+
+# Override for the planner system prompt. Empty (default) = use the
+# built-in one in jarvis.pipelines.query_planner. Customize this to
+# tune the type-mapping heuristics or temporal phrases for non-Spanish/
+# English users.
+# planner_system_prompt = ""
+
+# Fallback retrieval: when the planned filters produce 0 chunks, retry
+# once WITHOUT filters so the user gets *some* answer rather than "no
+# matches". Honors --no-fallback to opt out.
+# Default: true
+# plan_fallback_unfiltered = true
+
+# Wide mode: instead of retrieving chunks via the vector index, feed
+# the LLM the FULL transcript(s) of the most relevant session(s).
+# Triggers automatically when both planned and unfiltered chunked
+# searches return 0 chunks, OR forced via --wide on the CLI.
+# Default: true
+# wide_fallback = true
+
+# Maximum number of session transcripts the wide loader will fetch in
+# one call. Recent sessions first. 5 covers a working week.
+# Default: 5
+# wide_max_sessions = 5
+
+# Cumulative chars across all loaded transcripts. ~4 chars per token,
+# so 200k chars ≈ 50k tokens — fits comfortably in any modern instruct
+# model's window.
+# Default: 200000
+# wide_max_chars = 200000
+
+# Per-session ceiling. Prevents one 6-hour standup from monopolizing
+# the budget. 80k chars ≈ 20k tokens.
+# Default: 80000
+# wide_max_chars_per_session = 80000
+
+
+# ----------------------------------------------------------------------------
+# [export.obsidian] — Obsidian vault exporter (§5.20)
+# ----------------------------------------------------------------------------
+# Mirror your sessions into an Obsidian vault as a knowledge graph:
+# one meeting note per session, one person note per canonical name in
+# `people.toml`, one daily note per date, and one topic note per
+# LLM-extracted topic. Cross-references are bidirectional via
+# `[[wikilinks]]`. Everything inside `<!-- jarvis:managed:start:X -->`
+# markers is owned by Jarvis (overwritten on every export); everything
+# outside is owned by you (preserved across runs).
+#
+# All paths and filenames are derived from your vault; nothing under
+# `~/Jarvis_Logs` is modified.
+#
+# CLI:
+#   ./jarvis-cli --export-obsidian <session_id>         # single
+#   ./jarvis-cli --export-obsidian-all                  # batch (idempotent)
+#   ./jarvis-cli --export-obsidian-all --since 2026-05-01 --until 2026-05-21
+
+[export.obsidian]
+
+# Master switch. Off by default so users who don't use Obsidian aren't
+# surprised by a new folder appearing under `~/obsidian_vault/Jarvis/`.
+# Default: false
+# enabled = true
+
+# Absolute or ~-prefixed path to your Obsidian vault. REQUIRED when
+# `enabled = true`. The exporter never creates the vault root itself;
+# create the Obsidian vault first, then point this at it.
+# vault_path = "~/obsidian_vault"
+
+# Sub-path under the vault root that owns all Jarvis-generated notes.
+# Lets you keep Jarvis output cleanly separated from your hand-written
+# notes. Set to "" to write at the vault root (NOT recommended — your
+# `Daily/` etc. would collide with Obsidian's own daily-notes plugin).
+# Default: "Jarvis"
+# subfolder = "Jarvis"
+
+# Subdirectory names under `<vault>/<subfolder>/`. Configurable so
+# users with their own organizational scheme (e.g. "01-meetings/")
+# don't have to fight the tool. Defaults match the README's layout
+# examples.
+# meetings_subdir = "Meetings"
+# people_subdir   = "People"
+# daily_subdir    = "Daily"
+
+# One markdown file per topic (`Topics/AWS migration.md`). Each file
+# has a managed block listing every meeting tagged with that topic
+# across the whole backlog. Set to "" to disable topic notes
+# entirely — topics still appear in meeting frontmatter and inline
+# links, just no standalone files.
+# Default: "Topics"
+# topics_subdir = "Topics"
+
+# How to embed the transcript in each meeting note.
+#   "collapsed"     → wrapped in a `> [!example]- Transcript` callout
+#                     that Obsidian shows folded by default. Text is
+#                     there if you click; the graph stays clean.
+#                     RECOMMENDED for most workflows.
+#   "full"          → transcript inline, expanded. Heavy notes; better
+#                     for full-text Obsidian search.
+#   "summary_only"  → transcript NOT included. The original `<id>.md`
+#                     in `~/Jarvis_Logs` is still the source of truth.
+#   "none"          → alias of "summary_only".
+# Default: "collapsed"
+# transcript_mode = "collapsed"
+
+# When true, the end of every successful `--summarize` / `--re-summarize`
+# automatically writes the just-summarized session into the vault. Off
+# by default to avoid surprising users who installed Jarvis without
+# Obsidian. Failures here NEVER fail the summarize — they're logged as
+# warnings with the exact recovery command.
+# Default: false
+# auto_on_summarize = true

@@ -819,6 +819,66 @@ proper_nouns = [
 #   ./jarvis-cli --set-title <session_id> --title "Sprint Retro Q3"
 # Default: false (current behavior).
 # prompt_title_at_close = true
+
+
+[export.obsidian]
+# Mirror your sessions into an Obsidian vault as a knowledge graph
+# (§5.20): one meeting note per session, one person note per canonical
+# name in `people.toml`, one daily note per date, and one topic note per
+# LLM-extracted topic. Cross-references are bidirectional via [[wikilinks]].
+#
+# Everything inside `<!-- jarvis:managed:start:X -->` markers is owned
+# by Jarvis (overwritten on every export); everything outside is owned
+# by you (preserved across runs).
+#
+# CLI:
+#   ./jarvis-cli --export-obsidian <id>
+#   ./jarvis-cli --export-obsidian-all                 (idempotent batch)
+#   ./jarvis-cli --export-obsidian-all --since 2026-05-01
+
+# Master switch. Off by default so users who don't use Obsidian aren't
+# surprised by a new folder appearing under `~/obsidian_vault/Jarvis/`.
+# enabled = true
+
+# Absolute or ~-prefixed path to your Obsidian vault. REQUIRED when
+# `enabled = true`. The exporter never creates the vault root itself —
+# create the Obsidian vault first, then point this at it.
+# vault_path = "~/obsidian_vault"
+
+# Sub-path under the vault root that owns all Jarvis-generated notes.
+# Keeps Jarvis output cleanly separated from hand-written notes. Set to
+# "" to write at the vault root (NOT recommended — `Daily/` etc. would
+# collide with Obsidian's own daily-notes plugin).
+# Default: "Jarvis"
+# subfolder = "Jarvis"
+
+# Subdirectory names under `<vault>/<subfolder>/`. Configurable for
+# users with their own organizational scheme (e.g. "01-meetings/").
+# meetings_subdir = "Meetings"
+# people_subdir   = "People"
+# daily_subdir    = "Daily"
+
+# One markdown file per topic (`Topics/AWS migration.md`). Each file
+# has a managed block listing every meeting tagged with that topic
+# across the whole backlog. Set to "" to disable topic notes — topics
+# still appear in meeting frontmatter and inline links.
+# Default: "Topics"
+# topics_subdir = "Topics"
+
+# How to embed the transcript in each meeting note.
+#   "collapsed"     → folded `> [!example]-` callout (RECOMMENDED).
+#   "full"          → transcript inline, expanded. Heavy notes.
+#   "summary_only"  → transcript NOT included. The original `<id>.md`
+#                     in `~/Jarvis_Logs` is still the source of truth.
+#   "none"          → alias of "summary_only".
+# transcript_mode = "collapsed"
+
+# When true, every successful `--summarize` / `--re-summarize`
+# automatically writes the just-summarized session into the vault.
+# Failures here NEVER fail the summarize — they're logged as warnings
+# with the exact recovery command.
+# Default: false
+# auto_on_summarize = true
 """
 
 

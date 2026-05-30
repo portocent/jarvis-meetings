@@ -56,6 +56,7 @@ assistant/
 │   ├── diarize_whisperx.py   # WhisperX backend (subprocess + run_on_wav)
 │   ├── reprocess.py          # --reprocess-whisperx / --reprocess-pyannote + helpers
 │   ├── label_speakers.py     # interactive TUI for --label-speakers
+│   ├── voiceid.py            # §3.9B voice fingerprinting: VoiceStore + auto-match + --learn-voices
 │   ├── people.py             # ~/.config/jarvis/people.toml catalog + alias resolver
 │   ├── export_obsidian.py    # --export-obsidian / --export-obsidian-all (§5.20)
 │   ├── llm/                  # AI layer (§5.17): provider-agnostic client
@@ -151,6 +152,8 @@ are missing**, but the full list is:
 | List sessions where a person participated | `./jarvis-cli --list-sessions --with ana` |
 | Show the cross-session people catalog | `./jarvis-cli --list-people` |
 | Refresh catalog counters from session data | `./jarvis-cli --recompute-people` |
+| Learn voice fingerprints from labeled sessions | `./jarvis-cli --learn-voices` |
+| List / remove enrolled voice fingerprints | `./jarvis-cli --list-voices` / `--forget-voice <name>` |
 | Migrate old sessions to the per-folder layout | `./jarvis-cli --migrate-sessions` |
 | Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
 | Smoke test the configured LLM provider | `./jarvis-cli --llm-smoke` |
@@ -1082,12 +1085,92 @@ also works: if a future session said "Robbie" and you forgot to mark
 it as an alias, just add `"Robbie"` to `aliases` and re-finalize that
 session.
 
-`voice_id` is reserved — when voice-print matching lands (PR 2b/2c),
-this field will reference a `.npy` file under
-`~/.config/jarvis/voices/` and Jarvis will start suggesting candidates
-by **how the voice sounds**, not just how often you've seen the name.
-Leaving it empty today is the right thing to do; new entries created
-by the TUI initialize it to `""`.
+`voice_id` bridges a catalog person to the voice-print store (see the
+next section). It is set automatically to the person's slug the first
+time you enroll their voice (by labeling a session or running
+`--learn-voices`); new entries start empty (`""`).
+
+### Automatic voice recognition (voice fingerprinting)
+
+Once you've labeled a person a few times, Jarvis can recognize them by
+**how their voice sounds** in new sessions and pre-fill the
+`.speakers.toml` for you — no more naming `SPEAKER_XX` every meeting for
+recurring participants. This is Roadmap §3.9 Block B, implemented in
+[`jarvis/voiceid.py`](jarvis/voiceid.py).
+
+**How it works (independent of backend and device).** Both diarization
+backends (`pyannote` on CUDA/CPU and `whisperx` via subprocess) end up
+producing the same thing at session close: segments tagged with
+`SPEAKER_XX` plus a `<id>.others.wav`. Voice fingerprinting runs *after*
+diarization, on that WAV: it embeds each speaker's audio with a small
+speaker-embedding model and matches the centroid against a per-person
+store. So it doesn't matter whether you're on a GPU box, a Mac, or a
+CPU-only PC, nor which diarizer ran. The embedding model defaults to
+**CPU** (extraction is cheap and we avoid contending with the diarizer
+for VRAM; MPS is flaky on Mac, same caveat as the pyannote backend).
+
+**One-time setup.** The model is `pyannote/embedding` (already part of
+`pyannote.audio`, no new install) — the canonical x-vector / SincNet
+speaker-embedding model (~2.8% EER on VoxCeleb1 with plain cosine
+distance). Accept its terms once on Hugging Face and make sure your
+`HF_TOKEN` is exported (the same token diarization uses):
+
+- Accept the model terms: [pyannote/embedding on Hugging Face](https://huggingface.co/pyannote/embedding)
+- Create / copy a token: [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens), then `export HF_TOKEN=hf_...`
+
+**Seed the store from data you already have** ("learn from existing
+data"):
+
+```bash
+# Scan every session that has a <id>.speakers.toml + <id>.others.wav,
+# embed each named SPEAKER_XX, and build per-person voice centroids.
+./jarvis-cli --learn-voices
+
+# After changing the embedding model (or to start clean), wipe + rebuild:
+./jarvis-cli --learn-voices --rebuild
+```
+
+The store lives in `~/.config/jarvis/voices/`: a `voices.json` manifest
+(model, dim, per-person sample counts) plus one `<slug>.npy` centroid per
+person. Centroids are a running mean of unit vectors, so every new
+session of a person sharpens their fingerprint.
+
+**What happens in new sessions.** After diarization (live or
+`--reprocess-*`), each detected voice is matched against the store:
+
+| Cosine similarity | Action |
+|---|---|
+| `>= threshold` (default **0.80**) | Name is **auto-written** into `<id>.speakers.toml`, annotated `auto (voiceid 0.83) - verify`. |
+| `>= suggest_threshold` (default **0.70**) and `< threshold` | Surfaced as a **prioritized suggestion** in `--label-speakers` (recorded in a `<id>.voiceid.json` sidecar). Not auto-written. |
+| below | Stays `SPEAKER_XX` for manual naming. |
+
+The session `.json` always keeps the raw `SPEAKER_XX` as the source of
+truth — nothing here is destructive, and you can always fix an auto-match
+in `--label-speakers` (which now ranks catalog suggestions by **voice
+similarity** when an embedding is available). Auto-recognition turns on
+by itself once the store has at least one enrolled person; disable it
+with `[diarize.voiceid].enabled = false` or per-run with `--voiceid off`
+(or force it on with `--voiceid on`).
+
+**Incremental learning.** Every time you confirm a name in
+`--label-speakers`, that session's embedding is folded into the person's
+centroid automatically — the system keeps getting better at recognizing
+them without any extra step.
+
+**Manage enrollments:**
+
+```bash
+# List enrolled voices (person, samples, model). Add --json for scripting.
+./jarvis-cli --list-voices
+
+# Remove someone's voice-print (by canonical name, alias, or slug).
+./jarvis-cli --forget-voice "Bob"
+```
+
+Tuning lives under `[diarize.voiceid]` in `config.toml` (`enabled`,
+`model`, `device`, `threshold`, `suggest_threshold`, `hf_token_env`,
+`min_speaker_seconds`, `store_dir`) — see `config.example.toml` for the
+fully commented block.
 
 ### Full reprocess with WhisperX (`--reprocess-whisperx`)
 
@@ -2564,6 +2647,8 @@ These do **not** re-record — they work on the WAVs already in
 | Filter sessions by participant (aliases resolved) | `./jarvis-cli --list-sessions --with ana` | same (no model load) |
 | Inspect the cross-session people catalog | `./jarvis-cli --list-people` | same (no model load) |
 | Recompute people-catalog counters from session data | `./jarvis-cli --recompute-people` | same (no model load) |
+| Learn voice fingerprints from labeled sessions | `./jarvis-cli --learn-voices` | same (embedding model runs on CPU by default) |
+| List / forget enrolled voices | `./jarvis-cli --list-voices` / `--forget-voice <name>` | same (no model load) |
 | Move legacy flat sessions into per-folder layout | `./jarvis-cli --migrate-sessions` | same (no model load) |
 | Export one session to an Obsidian vault | `./jarvis-cli --export-obsidian <id>` | same (no model load) |
 | Export to a scratch / non-default vault | `./jarvis-cli --export-obsidian <id> --vault ~/scratch_vault` | same (no model load) |

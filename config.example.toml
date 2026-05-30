@@ -384,6 +384,83 @@ proper_nouns = [
 
 
 # ----------------------------------------------------------------------------
+# [diarize.voiceid] — Automatic voice fingerprinting (§3.9 Block B)
+# ----------------------------------------------------------------------------
+# Recognizes known people by their VOICE in new sessions and pre-fills
+# <id>.speakers.toml, removing the manual SPEAKER_XX → name step.
+#
+# How it works (independent of the pyannote/whisperx backend and the device):
+# after diarization labels segments with SPEAKER_XX, Jarvis embeds each
+# speaker's audio from <id>.others.wav with a small speaker-embedding model
+# and matches the centroid against a per-person store in
+# ~/.config/jarvis/voices/ (voices.json + one <slug>.npy per person).
+#
+# On a match:
+#   - cosine >= threshold          → the name is auto-written into
+#                                     <id>.speakers.toml (annotated
+#                                     "auto (voiceid 0.83) - verify"). The
+#                                     session JSON keeps the raw SPEAKER_XX as
+#                                     the source of truth; nothing destructive.
+#   - suggest_threshold..threshold → shown as a prioritized suggestion in
+#                                     `--label-speakers` (not auto-written).
+#
+# Auto-recognition turns ON by itself once you have enrolled >= 1 person.
+# Two ways to enroll:
+#   - `./jarvis-cli --learn-voices`  — learn from sessions you ALREADY labeled.
+#   - just label new sessions with `--label-speakers` (each confirmed name
+#     updates that person's voice centroid).
+# Inspect / manage: `--list-voices`, `--forget-voice <name>`.
+# Per-run override: `--voiceid on|off`.
+[diarize.voiceid]
+
+# Master switch. Even when true, matching only happens when the store is
+# non-empty (a fresh install does nothing until you learn/label voices).
+# Default: true
+# enabled = true
+
+# Speaker-embedding model (pyannote.audio). Accept its terms on Hugging Face:
+#   https://huggingface.co/pyannote/embedding
+# Centroids are not comparable across models, so changing this requires
+# rebuilding the store: `./jarvis-cli --learn-voices --rebuild`.
+# Default: "pyannote/embedding"
+# model = "pyannote/embedding"
+
+# Device for embedding extraction. "auto" resolves to CPU (extraction is
+# cheap and we avoid contending with the diarizer for VRAM; MPS is flaky on
+# Mac, same caveat as the pyannote backend). Set "cuda" to force the GPU.
+# Default: "auto"
+# device = "auto"
+
+# Cosine thresholds. The roadmap's single 0.75 is split into a conservative
+# high/medium band: >= threshold auto-writes; >= suggest_threshold suggests.
+# Default: 0.80 / 0.70
+# threshold = 0.80
+# suggest_threshold = 0.70
+
+# Environment variable holding the HF token (same as diarization).
+# Default: "HF_TOKEN"
+# hf_token_env = "HF_TOKEN"
+
+# How many days to wait between online "is there a new version?" checks against
+# Hugging Face for the embedding model. Within the window the loader sets
+# HF_HUB_OFFLINE=1 and reuses the local cache (zero outbound HTTP) — the SAME
+# policy and the SAME `~/.cache/jarvis/hf_last_check.json` timestamp file the
+# WhisperX diarization models use, so the embedding model only phones home about
+# once a month too. 0 = always check.
+# Default: 30
+# update_check_days = 30
+
+# Minimum total seconds a SPEAKER_XX must speak to be fingerprinted. Below
+# this there is too little signal for a reliable voice-print, so the cluster
+# is skipped (it just stays SPEAKER_XX, to be named manually).
+# Default: 3.0
+# min_speaker_seconds = 3.0
+
+# Override the store location. Default: ~/.config/jarvis/voices/
+# store_dir = "~/.config/jarvis/voices"
+
+
+# ----------------------------------------------------------------------------
 # [llm] — AI layer (§5.17), provider-agnostic
 # ----------------------------------------------------------------------------
 # Used by the post-session pipeline (§5.18) and any future agent that needs

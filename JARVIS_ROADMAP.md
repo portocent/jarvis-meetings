@@ -269,23 +269,40 @@ generic `SPEAKER_03`.
       detected over 57 min of audio, WhisperX re-pass at ~33× realtime
       on the RTX 4070). Block A — Pyannote backend is officially closed
 
-**Block B — Automatic voice fingerprinting (Phase E, post-MVP)**
+**Block B — Automatic voice fingerprinting (Phase E, post-MVP)** — **✅ COMPLETED 2026-05-29 (code + self-tests)**
 
-Medium priority: removes the manual step of editing `speakers.yaml` per
-session. Does not block real value because the manual mapping is ~1 min per
-person and is done once (the identity is then kept in a global
-`voices.json`).
+Removes the manual step of naming `SPEAKER_XX` every session: once a person
+has been labeled a few times, their voice is recognized automatically in new
+sessions. Implemented as a **post-diarization layer in `jarvis/voiceid.py`**,
+independent of the diarization backend (pyannote on CUDA/CPU or WhisperX via
+subprocess) and of the device — it embeds the `<id>.others.wav` that every
+backend produces, on CPU by default to avoid VRAM contention (and because
+MPS is flaky on Mac).
 
-- [ ] Extract speaker embeddings with `pyannote/embedding` for each
-      cluster identified in the session
-- [ ] `~/.config/jarvis/voices.json` with centroid embeddings per
-      person + configurable cosine matching threshold
-- [ ] Incremental learning: if the manual mapping from §3.9-A assigned
-      `SPEAKER_00 → María`, add/update María's centroid with the
-      average embedding of that session
-- [ ] Auto-mapping in subsequent sessions: if a cluster matches > 0.75
-      cosine against a known centroid, assign directly; otherwise,
-      keep `SPEAKER_NN` and request manual mapping
+- [x] Extract speaker embeddings with `pyannote/embedding` for each
+      cluster identified in the session (`VoiceEmbedder`, lazy + guarded;
+      duration-weighted centroid over the longest crops per speaker)
+- [x] `~/.config/jarvis/voices/` store with centroid embeddings per person
+      (`voices.json` manifest + one `<slug>.npy` per person) and configurable
+      cosine matching threshold (`[diarize.voiceid]`). Includes a
+      model-consistency guard (`model` + `dim` in the manifest) so centroids
+      from different embedding models are never mixed
+- [x] Incremental learning: confirming `SPEAKER_00 → María` in
+      `--label-speakers` folds that session's embedding into María's centroid
+      (running mean of unit vectors) and sets `Person.voice_id`. The bulk
+      `--learn-voices` command does the same across every already-labeled
+      session ("learn from existing data")
+- [x] Auto-mapping in subsequent sessions: cosine `>= 0.80` auto-writes the
+      name into `<id>.speakers.toml` (annotated `auto (voiceid 0.83) -
+      verify`); `>= 0.70` is surfaced as a prioritized suggestion in
+      `--label-speakers` (via a `<id>.voiceid.json` sidecar). The JSON keeps
+      raw `SPEAKER_XX` as the source of truth — nothing destructive.
+      Auto-recognition activates by itself once the store is non-empty; knob
+      `[diarize.voiceid].enabled` + per-run `--voiceid on|off`. Wired into the
+      live close (both backends) and the offline `--reprocess-*` flows
+- [x] CLI: `--learn-voices [--rebuild]`, `--list-voices [--json]`,
+      `--forget-voice <name|slug>`; `find_candidates()` ranks the catalog by
+      voice similarity in the labeler when an embedding is available
 
 ### 3.10 Embeddings + local vector store (historical Q&A) — **superseded by §5.19**
 
@@ -1277,10 +1294,12 @@ step depends on the previous one):
 **Phase E — transcription improvements** (in parallel with or after
 Phase D depending on usage):
 
-12. **Voice fingerprinting (§3.9 Block B)** — auto-mapping
-    `SPEAKER_NN → known person` by centroid embedding. Removes the
-    manual step of editing `speakers.yaml`. Without this, you manage
-    names by editing that file once per new session with new voices.
+12. **Voice fingerprinting (§3.9 Block B)** — ✅ done 2026-05-29.
+    Auto-mapping `SPEAKER_NN → known person` by centroid embedding
+    (`jarvis/voiceid.py`), backend/device agnostic. `--learn-voices`
+    seeds the store from already-labeled sessions; new sessions
+    auto-fill `speakers.toml` (>=0.80) or suggest (>=0.70). Removes the
+    manual naming step for recurring participants.
 13. **Device hot-swap (§2.6)** — consciously deferred (see Phase A.bis).
 14. **Bidirectional voice (§5.25)** — separate project, optional
     advanced.

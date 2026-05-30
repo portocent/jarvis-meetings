@@ -370,10 +370,23 @@ class Labeler:
         sessions_root: Path,
         session_id: str,
         people_path: Path | None = None,
+        cfg: Any = None,
     ) -> None:
         self.console = console
         self.session_id = session_id
         self.sessions_root = sessions_root
+        # Optional full Config — enables voice fingerprinting (§3.9 Block B):
+        # ranking suggestions by voice similarity and enrolling/updating a
+        # person's voice-print when you confirm a name. All voice features are
+        # best-effort: a missing pyannote / HF token degrades to the classic
+        # frequency-ranked flow without enrollment.
+        self._cfg = cfg
+        self._store: Any = None            # lazily-loaded VoiceStore (or None)
+        self._session_embs: Any = None     # lazily-computed {speaker_id: vec}
+        # Voice-match hints per speaker_id from the startup auto-assign pass:
+        # {sid: (canonical, score, applied)}. `applied` = pre-filled into the
+        # mapping (>= threshold); otherwise it's a medium-confidence suggestion.
+        self._voice_hint: dict[str, tuple[str, float, bool]] = {}
         (
             self.data,
             self.json_path,
@@ -417,6 +430,10 @@ class Labeler:
         # results header. Empty string means "showing default suggestions".
         self._last_suggestions: list[Person] = []
         self._last_match_fields: list[str] = []
+        # Parallel to `_last_suggestions`: cosine voice similarity of each
+        # candidate against the current speaker (None when no embedding /
+        # store). Drives the "Voice" column and the similarity ordering.
+        self._last_voice_scores: list[float | None] = []
         self._active_search_query: str = ""
 
     def run(self) -> None:
@@ -433,6 +450,7 @@ class Labeler:
                 f"You can still assign names blindly if you know the speakers "
                 f"by context.[/]\n"
             )
+        self._auto_prefill_unassigned()
         try:
             self._main_loop()
         except (KeyboardInterrupt, EOFError):
@@ -569,11 +587,7 @@ class Labeler:
         sample_text = " ".join(
             (s.get("text") or "")[:120] for s in top[:3]
         )
-        self._last_suggestions = find_candidates(
-            sp.id, sample_text, self.people, top_n=5
-        )
-        self._last_match_fields = [""] * len(self._last_suggestions)
-        self._active_search_query = ""
+        self._default_suggestions(sp, sample_text)
 
         while True:
             self._show_fragments(sp, top, wav)
@@ -621,11 +635,7 @@ class Labeler:
                 _, _, raw = cmd.partition(" ")
                 query = raw.strip()
                 if not query:
-                    self._last_suggestions = find_candidates(
-                        sp.id, sample_text, self.people, top_n=5
-                    )
-                    self._last_match_fields = [""] * len(self._last_suggestions)
-                    self._active_search_query = ""
+                    self._default_suggestions(sp, sample_text)
                     self.console.print(
                         "[dim]Search cleared — showing default suggestions.[/]"
                     )
@@ -644,8 +654,10 @@ class Labeler:
                         f"suggestions are unchanged.[/]"
                     )
                     continue
-                self._last_suggestions = [p for (p, _) in results]
-                self._last_match_fields = [m for (_, m) in results]
+                persons, fields, scores = self._sort_by_voice(results, sp)
+                self._last_suggestions = persons
+                self._last_match_fields = fields
+                self._last_voice_scores = scores
                 self._active_search_query = query
                 continue
 
@@ -727,6 +739,236 @@ class Labeler:
                 f"[bold]clear[/], [bold]back[/] or [bold]?[/] for help)[/]"
             )
 
+    # ---- Voice fingerprinting (§3.9 Block B) -----
+
+    def _voice_store(self) -> Any:
+        """Lazily load the cross-session voice store (or None when disabled)."""
+        if self._store is not None:
+            return self._store
+        if self._cfg is None:
+            return None
+        try:
+            from .voiceid import VoiceStore, _store_dir
+
+            self._store = VoiceStore(_store_dir(self._cfg)).load()
+        except Exception:
+            self._store = None
+        return self._store
+
+    def _session_embeddings(self) -> dict:
+        """Lazily compute one voice embedding per SPEAKER_XX for this session.
+
+        Heavy (loads the embedding model once) so it runs only the first time
+        it is needed — when you open a speaker or assign a name. Best-effort:
+        returns ``{}`` if pyannote / HF token / others.wav are unavailable.
+        """
+        if self._session_embs is not None:
+            return self._session_embs
+        self._session_embs = {}
+        if self._cfg is None:
+            return self._session_embs
+        try:
+            from .voiceid import VoiceEmbedder, speaker_intervals_from_segments
+
+            vc = self._cfg.diarize.voiceid
+            intervals = speaker_intervals_from_segments(
+                self.data.get("segments", []),
+                role="others",
+                min_seconds=vc.min_speaker_seconds,
+            )
+            if not intervals or self.others_wav is None:
+                return self._session_embs
+            self.console.print(
+                "[dim]  (computing voice-prints for this session — first time "
+                "loads the model)...[/]"
+            )
+            embedder = VoiceEmbedder(vc)
+            self._session_embs = embedder.embed_speakers(self.others_wav, intervals)
+        except Exception as e:
+            self.console.print(f"[dim]  (voice-print unavailable: {e})[/]")
+            self._session_embs = {}
+        return self._session_embs
+
+    def _default_suggestions(self, sp: SpeakerInfo, sample_text: str) -> None:
+        """Refresh `_last_suggestions` for `sp`, voice-ranked when possible."""
+        emb = self._session_embeddings().get(sp.id)
+        store = self._voice_store()
+        self._last_suggestions = find_candidates(
+            sp.id, sample_text, self.people, top_n=5, embedding=emb, store=store
+        )
+        self._last_match_fields = [""] * len(self._last_suggestions)
+        self._last_voice_scores = self._voice_scores_for(
+            self._last_suggestions, emb, store
+        )
+        self._active_search_query = ""
+
+    def _voice_scores_for(
+        self, persons: list[Person], emb: Any, store: Any
+    ) -> list[float | None]:
+        """Cosine similarity of each person's voiceprint vs `emb` (or None)."""
+        if emb is None or store is None or store.is_empty():
+            return [None] * len(persons)
+        from .voiceid import cosine
+
+        scores: list[float | None] = []
+        for p in persons:
+            slug = p.voice_id or p.slug
+            centroid = store.centroid(slug) if slug else None
+            scores.append(cosine(emb, centroid) if centroid is not None else None)
+        return scores
+
+    def _fmt_voice_score(self, score: float | None) -> str:
+        """Render a voice similarity score, colored by the configured bands."""
+        if score is None:
+            return "—"
+        text = f"{score:.2f}"
+        if self._cfg is not None:
+            vcfg = self._cfg.diarize.voiceid
+            if score >= vcfg.threshold:
+                return f"[bold green]{text}[/]"
+            if score >= vcfg.suggest_threshold:
+                return f"[yellow]{text}[/]"
+            return f"[dim]{text}[/]"
+        return text
+
+    def _sort_by_voice(
+        self, results: list[tuple[Person, str]], sp: SpeakerInfo
+    ) -> tuple[list[Person], list[str], list[float | None]]:
+        """Re-order search results by voice similarity (desc) when an embedding
+        is available; otherwise keep the incoming (match-relevance) order.
+        Returns parallel (persons, match_fields, voice_scores)."""
+        emb = self._session_embeddings().get(sp.id)
+        store = self._voice_store()
+        persons = [p for (p, _) in results]
+        fields = [m for (_, m) in results]
+        scores = self._voice_scores_for(persons, emb, store)
+        if not any(s is not None for s in scores):
+            return persons, fields, scores
+        order = sorted(
+            range(len(persons)),
+            key=lambda i: (
+                -(scores[i] if scores[i] is not None else -1.0),
+                -int(persons[i].sample_count or 0),
+                persons[i].canonical.lower(),
+            ),
+        )
+        return (
+            [persons[i] for i in order],
+            [fields[i] for i in order],
+            [scores[i] for i in order],
+        )
+
+    def _auto_prefill_unassigned(self) -> None:
+        """Try to name the still-unassigned speakers by voice fingerprint.
+
+        Runs once when the TUI opens. For every speaker WITHOUT a name yet, it
+        matches the voice against the store and:
+          - cosine >= threshold        → pre-fills the canonical name into the
+            mapping (annotated, persisted to `<id>.speakers.toml`) so you only
+            need to verify it. NOT enrolled — enrollment happens only when you
+            explicitly confirm a name, to avoid reinforcing a wrong guess.
+          - >= suggest_threshold        → kept as a visible suggestion shown
+            when you open that speaker.
+
+        This makes `--label-speakers` self-sufficient: even on sessions that
+        never went through the live/​reprocess auto-match (older recordings,
+        voiceid disabled at close), opening the labeler still recognizes known
+        voices first. Best-effort and silent on any failure.
+        """
+        if self._cfg is None:
+            return
+        unnamed = [sp for sp in self.speakers if not sp.current_name]
+        if not unnamed:
+            return
+        store = self._voice_store()
+        if store is None or store.is_empty():
+            return
+        vcfg = self._cfg.diarize.voiceid
+        try:
+            from .voiceid import VoiceStoreModelMismatch
+
+            try:
+                store.check_model(vcfg.model)
+            except VoiceStoreModelMismatch as e:
+                self.console.print(f"[yellow]⚠️  voiceid: {e}[/]")
+                return
+
+            embs = self._session_embeddings()
+            if not embs:
+                return
+
+            applied: list[tuple[str, str, float]] = []
+            suggested: list[tuple[str, str, float]] = []
+            for sp in unnamed:
+                vec = embs.get(sp.id)
+                if vec is None:
+                    continue
+                slug, score = store.match(vec)
+                if not slug or slug not in self.people:
+                    continue
+                canonical = self.people[slug].canonical
+                if score >= vcfg.threshold:
+                    self.mapping[sp.id] = canonical
+                    sp.current_name = canonical
+                    self._voice_hint[sp.id] = (canonical, score, True)
+                    applied.append((sp.id, canonical, score))
+                elif score >= vcfg.suggest_threshold:
+                    self._voice_hint[sp.id] = (canonical, score, False)
+                    suggested.append((sp.id, canonical, score))
+
+            if applied:
+                write_speakers_toml(
+                    self.toml_path, self.mapping, self.speakers, self.session_id
+                )
+            if applied or suggested:
+                self.console.print("[bold]🔎 Voice fingerprinting:[/]")
+                for sid, name, score in applied:
+                    self.console.print(
+                        f"  [green]✓[/] {sid} → [bold]{name}[/] "
+                        f"(voiceid {score:.2f}) [dim]auto-assigned — verify[/]"
+                    )
+                for sid, name, score in suggested:
+                    self.console.print(
+                        f"  [yellow]~[/] {sid} looks like [bold]{name}[/] "
+                        f"(voiceid {score:.2f}) [dim]— confirm below[/]"
+                    )
+                self.console.print()
+        except Exception as e:  # best-effort; never block labeling
+            self.console.print(f"[dim](voice auto-assign skipped: {e})[/]")
+
+    def _enroll_voice(self, sp: SpeakerInfo, person: Person) -> None:
+        """Fold this session's voice embedding for `sp` into `person`'s centroid."""
+        if self._cfg is None:
+            return
+        vec = self._session_embeddings().get(sp.id)
+        if vec is None:
+            return
+        store = self._voice_store()
+        if store is None:
+            return
+        try:
+            from .voiceid import VoiceStoreModelMismatch
+
+            vc = self._cfg.diarize.voiceid
+            try:
+                store.check_model(vc.model, dim=int(vec.shape[0]))
+            except VoiceStoreModelMismatch as e:
+                self.console.print(f"[yellow]⚠️  voiceid: {e}[/]")
+                return
+            store.enroll(person.slug, vec, model=vc.model)
+            store.save()
+            if not person.voice_id:
+                person.voice_id = person.slug
+                self._people_dirty = True
+                self._flush_people()
+            n = store.entries[person.slug].n_samples
+            self.console.print(
+                f"[dim]  🎙️  voice-print updated for {person.canonical} "
+                f"({n} sample(s)).[/]"
+            )
+        except Exception as e:
+            self.console.print(f"[dim]  (could not update voice-print: {e})[/]")
+
     # ---- Name assignment + catalog persistence -----
 
     def _assign_name(self, sp: SpeakerInfo, raw_name: str, source: str) -> None:
@@ -782,6 +1024,7 @@ class Labeler:
                 person.first_seen = self.session_date
             self._people_dirty = True
             self._flush_people()
+            self._enroll_voice(sp, person)
             return
 
         if source == "catalog":
@@ -803,7 +1046,7 @@ class Labeler:
                 f"{self.people_path}.)[/]"
             )
             return
-        add_or_update_person(
+        new_person = add_or_update_person(
             self.people,
             canonical=canonical,
             session_id=self.session_id,
@@ -814,6 +1057,7 @@ class Labeler:
         self.console.print(
             f"[green]✓ added '[bold]{canonical}[/]' to {self.people_path.name}[/]"
         )
+        self._enroll_voice(sp, new_person)
 
     @staticmethod
     def _derive_session_date(started_at: str, session_id: str = "") -> str:
@@ -875,6 +1119,19 @@ class Labeler:
             self.console.print(f"   [dim]WAV: {wav.name}[/]")
         else:
             self.console.print("   [red]WAV not available — text read-only[/]")
+        hint = self._voice_hint.get(sp.id)
+        if hint is not None:
+            name, score, applied = hint
+            if applied:
+                self.console.print(
+                    f"   [green]🔎 voiceid:[/] auto-assigned [bold]{name}[/] "
+                    f"({score:.2f}) — [dim]`name {name}` to confirm, or rename[/]"
+                )
+            else:
+                self.console.print(
+                    f"   [yellow]🔎 voiceid:[/] sounds like [bold]{name}[/] "
+                    f"({score:.2f}) — [dim]verify before assigning[/]"
+                )
         self.console.print()
 
         table = Table(show_lines=False)
@@ -913,8 +1170,11 @@ class Labeler:
                 show_lines=False,
                 title_style="dim",
             )
+            has_voice = any(s is not None for s in self._last_voice_scores)
             sug.add_column("#", justify="right", style="dim")
             sug.add_column("Canonical", style="green")
+            if has_voice:
+                sug.add_column("Voice", justify="right")
             sug.add_column("Sessions", justify="right", style="cyan")
             sug.add_column("Aliases", style="dim")
             sug.add_column("First seen", style="dim")
@@ -924,9 +1184,15 @@ class Labeler:
                 aliases = ", ".join(p.aliases[:3])
                 if len(p.aliases) > 3:
                     aliases += f", +{len(p.aliases) - 3}"
-                row = [
-                    str(i),
-                    p.canonical,
+                row = [str(i), p.canonical]
+                if has_voice:
+                    score = (
+                        self._last_voice_scores[i - 1]
+                        if i - 1 < len(self._last_voice_scores)
+                        else None
+                    )
+                    row.append(self._fmt_voice_score(score))
+                row += [
                     str(int(p.sample_count or 0)),
                     aliases or "—",
                     p.first_seen or "—",
@@ -935,6 +1201,9 @@ class Labeler:
                     match = self._last_match_fields[i - 1] if i - 1 < len(self._last_match_fields) else ""
                     row.append(match or "—")
                 sug.add_row(*row)
+            if has_voice:
+                sug.caption = "ranked by voice similarity"
+                sug.caption_style = "dim"
             self.console.print(sug)
 
         pick_hint = "[bold]pick <N>[/] · " if self._last_suggestions else ""
@@ -1010,6 +1279,7 @@ def label_speakers_cli(
     sessions_dir: Path,
     session_id: str,
     people_path: Path | None = None,
+    cfg: Any = None,
 ) -> None:
     """Entry point used from `jarvis/cli.py` (--label-speakers flag).
 
@@ -1018,10 +1288,15 @@ def label_speakers_cli(
         session_id: target session identifier.
         people_path: optional override for the people catalog location.
             Defaults to ``jarvis.people.default_people_path()`` (XDG).
+        cfg: optional full ``Config``. When provided, enables voice
+            fingerprinting (§3.9 Block B): voice-ranked suggestions and
+            enrolling/updating a person's voice-print on each confirmed name.
     """
     console = Console()
     try:
-        labeler = Labeler(console, sessions_dir, session_id, people_path=people_path)
+        labeler = Labeler(
+            console, sessions_dir, session_id, people_path=people_path, cfg=cfg
+        )
     except FileNotFoundError as e:
         console.print(f"[red]❌ {e}[/]")
         sys.exit(1)
@@ -1046,18 +1321,25 @@ def _standalone_main() -> None:
 
     sessions_dir = args.sessions_dir
     people_path: Path | None = None
-    if sessions_dir is None:
-        # Load config to resolve sessions_dir + the people catalog location.
+    cfg = None
+    # Always load config so voice fingerprinting is available even when run
+    # standalone (`python -m jarvis.label_speakers`); fall back gracefully.
+    try:
         from .config import Config
         from .configfile import apply_config_data, load_config_file
 
         cfg = Config()
         data, _ = load_config_file(None)
         apply_config_data(cfg, data)
-        sessions_dir = cfg.paths.sessions_dir
+        if sessions_dir is None:
+            sessions_dir = cfg.paths.sessions_dir
         people_path = cfg.paths.resolve_people_file()
+    except Exception:
+        cfg = None
 
-    label_speakers_cli(sessions_dir, args.session_id, people_path=people_path)
+    label_speakers_cli(
+        sessions_dir, args.session_id, people_path=people_path, cfg=cfg
+    )
 
 
 if __name__ == "__main__":

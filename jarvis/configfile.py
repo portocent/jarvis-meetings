@@ -112,6 +112,18 @@ _WHISPERX_KEYS: dict[str, Any] = {
     "update_check_days": int,
 }
 
+_VOICEID_KEYS: dict[str, Any] = {
+    "enabled": bool,
+    "model": str,
+    "device": str,
+    "threshold": float,
+    "suggest_threshold": float,
+    "hf_token_env": str,
+    "update_check_days": int,
+    "store_dir": "path",
+    "min_speaker_seconds": float,
+}
+
 _LLM_KEYS: dict[str, Any] = {
     "provider": str,
     "max_input_tokens": int,
@@ -302,7 +314,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
         else:
             scalar_only = {
                 k: v for k, v in diarize_section.items()
-                if k not in ("pyannote", "whisperx")
+                if k not in ("pyannote", "whisperx", "voiceid")
             }
             _apply_section(
                 cfg.diarize, scalar_only, _DIARIZE_KEYS, "diarize", warnings, overrides=ov
@@ -324,6 +336,16 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
                     whisperx_section,
                     _WHISPERX_KEYS,
                     "diarize.whisperx",
+                    warnings,
+                    overrides=ov,
+                )
+            voiceid_section = diarize_section.get("voiceid")
+            if voiceid_section is not None:
+                _apply_section(
+                    cfg.diarize.voiceid,
+                    voiceid_section,
+                    _VOICEID_KEYS,
+                    "diarize.voiceid",
                     warnings,
                     overrides=ov,
                 )
@@ -626,6 +648,30 @@ proper_nouns = [
                                 # against Hugging Face for pyannote models. Within the window the
                                 # runner sets HF_HUB_OFFLINE=1 and uses ~/.cache/huggingface/ only
                                 # (zero outbound HTTP). 0 = always check (legacy). Big number = never.
+
+[diarize.voiceid]
+# Automatic voice fingerprinting (§3.9 Block B). Recognizes known people by
+# their voice in NEW sessions and pre-fills <id>.speakers.toml, removing the
+# manual SPEAKER_XX → name step. Runs AFTER diarization (independent of the
+# pyannote/whisperx backend and the device): it embeds each speaker from
+# <id>.others.wav and matches against ~/.config/jarvis/voices/.
+#
+# Auto-recognition activates by itself once you have enrolled at least one
+# person. Seed the store with `./jarvis-cli --learn-voices` (from sessions
+# you already labeled) or just label new sessions normally.
+
+# enabled = true                # master switch (matching also needs a non-empty store)
+# model = "pyannote/embedding"  # accept its terms on HF; changing it needs --learn-voices --rebuild
+# device = "auto"               # "auto" = CPU (cheap, avoids VRAM contention; MPS flaky on Mac)
+# threshold = 0.80              # cosine >= this ⇒ auto-write the name (annotated, you verify)
+# suggest_threshold = 0.70      # cosine in [suggest_threshold, threshold) ⇒ suggestion only
+# hf_token_env = "HF_TOKEN"     # same token as diarization
+# update_check_days = 30        # check HF for model updates at most once a month;
+                                # within the window the loader sets HF_HUB_OFFLINE=1
+                                # and uses only the local cache (same policy + same
+                                # ~/.cache/jarvis/hf_last_check.json as whisperx). 0 = always.
+# min_speaker_seconds = 3.0     # skip speakers with less audio (unreliable fingerprint)
+# store_dir = "~/.config/jarvis/voices"   # override the store location
 
 [llm]
 # AI layer (§5.17), PROVIDER-AGNOSTIC. The post-session pipeline (§5.18)

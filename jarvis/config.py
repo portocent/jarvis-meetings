@@ -218,10 +218,70 @@ class WhisperXConfig:
 
 
 @dataclass
+class VoiceIdConfig:
+    """Automatic voice fingerprinting (Roadmap §3.9 Block B).
+
+    Cross-session speaker recognition by voice-print centroids. Runs as a
+    post-diarization layer (independent of the pyannote / whisperx backend
+    and of the device): after diarization labels segments with SPEAKER_XX,
+    this embeds each speaker's audio from `<id>.others.wav` and matches the
+    centroid against a per-person store in `~/.config/jarvis/voices/`.
+
+    Behavior on a match:
+      - score >= `threshold`        → auto-write the name into
+                                       `<id>.speakers.toml` (annotated, the
+                                       user verifies). JSON keeps raw IDs.
+      - `suggest_threshold`..`threshold` → surfaced as a prioritized
+                                       suggestion in `--label-speakers`.
+
+    Auto-recognition activates automatically once the store has >= 1 enrolled
+    person. Set `enabled = false` to turn it off without wiping the store.
+    """
+
+    # Master switch. Even when true, matching only happens if the store is
+    # non-empty (so a fresh install does nothing until you label/learn voices).
+    enabled: bool = True
+
+    # Embedding model (pyannote.audio). Requires accepting its terms on HF
+    # with the same token as diarization. `pyannote/embedding` is the classic
+    # 512-d x-vector model; switching models requires `--learn-voices --rebuild`.
+    model: str = "pyannote/embedding"
+
+    # Device for embedding extraction. "auto" resolves to CPU (cheap, avoids
+    # contending with the diarizer for VRAM; MPS is flaky on Mac). Set
+    # "cuda" explicitly to use the GPU.
+    device: str = "auto"
+
+    # Cosine thresholds. >= threshold ⇒ auto-write; >= suggest_threshold ⇒
+    # suggestion only. The 0.75 default from the roadmap is split into a
+    # high/medium band to keep auto-writes conservative.
+    threshold: float = 0.80
+    suggest_threshold: float = 0.70
+
+    # Env var holding the HF token (same as pyannote/whisperx).
+    hf_token_env: str = "HF_TOKEN"
+
+    # How many days to wait between online "is there a new version?" checks
+    # against Hugging Face for the embedding model. Within the window the
+    # loader sets HF_HUB_OFFLINE=1 and uses only the local cache (zero outbound
+    # HTTP) — same policy and same `~/.cache/jarvis/hf_last_check.json` file as
+    # the WhisperX diarization models. 0 = always check.
+    update_check_days: int = 30
+
+    # Override for the store location. None ⇒ `~/.config/jarvis/voices/`.
+    store_dir: Path | None = None
+
+    # Minimum total seconds of audio a SPEAKER_XX must have to be embedded
+    # (too little signal ⇒ unreliable fingerprint). Such clusters are skipped.
+    min_speaker_seconds: float = 3.0
+
+
+@dataclass
 class DiarizeConfig:
     backend: str = "noop"
     pyannote: PyannoteConfig = field(default_factory=PyannoteConfig)
     whisperx: WhisperXConfig = field(default_factory=WhisperXConfig)
+    voiceid: VoiceIdConfig = field(default_factory=VoiceIdConfig)
 
 
 @dataclass

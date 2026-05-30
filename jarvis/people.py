@@ -492,30 +492,53 @@ def find_candidates(
     sample_text: str,
     people: dict[str, Person],
     top_n: int = 5,
+    *,
+    embedding: Any = None,
+    store: Any = None,
 ) -> list[Person]:
     """Suggest catalog entries to assign to a freshly-detected SPEAKER_XX.
 
-    V1 ranks by ``sample_count`` desc (your most-frequent contacts
-    first), then alphabetical. This is the best heuristic without
-    voice embeddings — once 2b/2c lands, this function will also
-    accept an optional embedding parameter and prefer matches by
-    cosine similarity.
+    Two ranking modes:
+      - **Voice-print** (when ``embedding`` and a non-empty ``store`` are
+        given, §3.9 Block B): people are ranked by cosine similarity of
+        their enrolled centroid against the current speaker's embedding,
+        so the most likely person floats to the top. People without an
+        enrollment fall back to the bottom, ordered by ``sample_count``.
+      - **Frequency** (default / no embedding): ranks by ``sample_count``
+        desc (your most-frequent contacts first), then alphabetical.
 
     Args:
         speaker_id: the raw label being assigned (e.g. ``SPEAKER_01``).
-            Not used today; reserved for future similarity ranking.
-        sample_text: a representative transcript sample. Not used
-            today; reserved for the eventual semantic-match path
-            (e.g. someone introducing themselves: "Soy Bob, ...").
+            Not used for ranking; kept for signature stability / logging.
+        sample_text: a representative transcript sample. Reserved for an
+            eventual semantic-match path (e.g. "Soy Bob, ...").
         people: the catalog as returned by ``load_people``.
         top_n: maximum number of suggestions to return.
+        embedding: optional voice embedding (numpy array) for the speaker
+            being labeled.
+        store: optional ``jarvis.voiceid.VoiceStore`` holding centroids.
 
     Returns:
         A list of Person (highest-priority first), at most `top_n`.
     """
-    del speaker_id, sample_text  # reserved for future voice / semantic ranking
+    del speaker_id, sample_text  # reserved for future semantic ranking
     if not people:
         return []
+
+    if embedding is not None and store is not None and not store.is_empty():
+        from .voiceid import cosine
+
+        scored: list[tuple[float, int, str, Person]] = []
+        for p in people.values():
+            slug = p.voice_id or p.slug
+            centroid = store.centroid(slug) if slug else None
+            score = cosine(embedding, centroid) if centroid is not None else -1.0
+            scored.append(
+                (-float(score), -int(p.sample_count or 0), p.canonical.lower(), p)
+            )
+        scored.sort()
+        return [p for (_, _, _, p) in scored[:max(0, top_n)]]
+
     ranked = sorted(
         people.values(),
         key=lambda p: (-int(p.sample_count or 0), p.canonical.lower()),

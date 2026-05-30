@@ -43,6 +43,33 @@ from .storage import SessionWriter, resolve_session_dir, write_metrics
 from .transcribe import TranscribedSegment
 
 
+def _run_voiceid(
+    cfg: Config,
+    session_dir: Path,
+    session_id: str,
+    profiles: "list[SpeakerProfile]",
+    segments: "list[TranscribedSegment]",
+    printer: Callable[..., None],
+) -> None:
+    """Run voice fingerprinting on a reprocessed session (best-effort).
+
+    Mirrors the live `cli.py` hook so `--reprocess-whisperx` /
+    `--reprocess-pyannote` also auto-fill `<id>.speakers.toml` from the voice
+    store. No-op until the store has at least one enrolled person.
+    """
+    if not cfg.diarize.voiceid.enabled or not profiles:
+        return
+    try:
+        from .voiceid import auto_match_session
+
+        auto_match_session(
+            cfg, session_dir, session_id, profiles,
+            segments=segments, printer=printer,
+        )
+    except Exception as e:  # pragma: no cover - defensive
+        printer(f"⚠️  Voice fingerprinting skipped: {e}")
+
+
 def _resolve_effective_whisperx_runtime(cfg: Config) -> tuple[str, str, str]:
     """Return (model, device, compute_type) that WhisperX will actually use.
 
@@ -322,6 +349,8 @@ def reprocess_session_with_whisperx(
             f"If you want to regenerate it, delete it and run the reprocess again."
         )
 
+    _run_voiceid(cfg, session_dir, session_id, others_profiles, all_segments, printer)
+
     # ----- Reduced metrics (without live capture/transcriber) -----
     # We don't have VAD or RMS metrics from the live run; we write a minimal
     # metrics.json with WhisperX histograms and per-speaker counts so the
@@ -489,6 +518,8 @@ def reprocess_session_with_pyannote(
             f"   ℹ️  `{session_id}.speakers.toml` already exists; not overwritten. "
             f"Delete it and re-run `--reprocess-pyannote` if you need a fresh template."
         )
+
+    _run_voiceid(cfg, session_dir, session_id, profiles, segments, printer)
 
     try:
         transcriber_metrics: dict = {}

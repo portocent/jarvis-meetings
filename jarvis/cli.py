@@ -378,6 +378,41 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--learn-voices", action="store_true",
+        help=(
+            "Standalone mode (§3.9 Block B): build/update the voice "
+            "fingerprint store (`~/.config/jarvis/voices/`) from sessions you "
+            "ALREADY labeled. Scans every session with a `<id>.speakers.toml` "
+            "+ `<id>.others.wav`, embeds each named SPEAKER_XX and folds it "
+            "into that person's centroid. After this, new sessions auto-match "
+            "known voices. Combine with --rebuild to wipe and re-embed (needed "
+            "after changing the embedding model)."
+        ),
+    )
+    p.add_argument(
+        "--list-voices", action="store_true",
+        help=(
+            "Standalone mode: print the enrolled voice fingerprints "
+            "(person, samples, model). Pairs with --json."
+        ),
+    )
+    p.add_argument(
+        "--forget-voice", metavar="NAME",
+        help=(
+            "Standalone mode: remove a person's voice enrollment (the "
+            "`<slug>.npy` + manifest entry + clears Person.voice_id). "
+            "Accepts a canonical name, alias, or slug."
+        ),
+    )
+    p.add_argument(
+        "--voiceid", choices=["on", "off"], default=None,
+        help=(
+            "Per-run override for automatic voice recognition at session "
+            "close. 'on' forces it even if [diarize.voiceid].enabled = false; "
+            "'off' disables it for this run. Default: follow the config."
+        ),
+    )
+    p.add_argument(
         "--json", action="store_true",
         help=(
             "Emit machine-readable JSON instead of the human table. "
@@ -569,7 +604,9 @@ def parse_args() -> argparse.Namespace:
         "--rebuild", action="store_true",
         help=(
             "When used with `--reindex`, deletes the existing index files "
-            "before rebuilding. No effect without `--reindex`."
+            "before rebuilding. When used with `--learn-voices`, wipes the "
+            "voice store before re-embedding (needed after changing the "
+            "embedding model). No effect on its own."
         ),
     )
     p.add_argument(
@@ -1301,6 +1338,184 @@ def main() -> None:
         print(f"Saved to {people_path}.")
         sys.exit(0)
 
+    # --learn-voices: build/update the voice fingerprint store from sessions
+    # that already have a speakers.toml mapping + others.wav. This is the
+    # "learn from existing data" path of §3.9 Block B.
+    if args.learn_voices:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .people import load_people, save_people
+        from .voiceid import VoiceStoreModelMismatch, learn_from_sessions
+
+        people_path = cfg.paths.resolve_people_file()
+        people = load_people(people_path)
+        if not people:
+            print(f"(no entries in {people_path}; nothing to learn from)")
+            print(
+                "Tip: label at least one session first with "
+                "`./jarvis-cli --label-speakers <id>` so there are names to "
+                "attach voices to."
+            )
+            sys.exit(0)
+
+        print(
+            f"🎙️  Learning voice fingerprints from sessions under "
+            f"{cfg.paths.sessions_dir}"
+            + (" (rebuild)" if args.rebuild else "")
+            + " ..."
+        )
+        try:
+            store, stats = learn_from_sessions(
+                cfg, rebuild=args.rebuild, people=people
+            )
+        except VoiceStoreModelMismatch as e:
+            print(f"❌ {e}")
+            sys.exit(2)
+        store.save()
+        # Persist the `voice_id` bookkeeping set on the people catalog.
+        save_people(people, people_path)
+        print()
+        print(
+            f"Scanned {stats.sessions_scanned} session(s); used "
+            f"{stats.sessions_used}. Enrolled {stats.people_enrolled} "
+            f"person(s) from {stats.embeddings_added} voice sample(s)."
+        )
+        skipped = (
+            stats.skipped_no_mapping
+            + stats.skipped_no_wav
+            + stats.skipped_no_match
+        )
+        if skipped:
+            print(
+                f"Skipped: {stats.skipped_no_mapping} without a speakers.toml, "
+                f"{stats.skipped_no_wav} without usable audio, "
+                f"{stats.skipped_no_match} name(s) not in the catalog."
+            )
+        print(f"Voice store: {store.dir}")
+        sys.exit(0)
+
+    # --list-voices: read-only dump of the enrolled voice fingerprints.
+    if args.list_voices:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .people import load_people
+        from .voiceid import VoiceStore, _store_dir
+
+        store = VoiceStore(_store_dir(cfg)).load()
+        people = load_people(cfg.paths.resolve_people_file())
+
+        if args.json:
+            import json as _json
+
+            payload = {
+                "store_dir": str(store.dir),
+                "model": store.model,
+                "dim": store.dim,
+                "people": [
+                    {
+                        "slug": slug,
+                        "canonical": (
+                            people[slug].canonical if slug in people else slug
+                        ),
+                        "n_samples": e.n_samples,
+                        "first_enrolled": e.first_enrolled,
+                        "updated": e.updated,
+                    }
+                    for slug, e in store.entries.items()
+                ],
+            }
+            print(_json.dumps(payload, ensure_ascii=False, indent=2))
+            sys.exit(0)
+
+        if store.is_empty():
+            print(f"(no voice fingerprints in {store.dir})")
+            print(
+                "Tip: run `./jarvis-cli --learn-voices` to enroll from labeled "
+                "sessions, or label new sessions with `--label-speakers`."
+            )
+            sys.exit(0)
+
+        print(f"Voice store: {store.dir}")
+        print(f"Embedding model: {store.model or '?'} (dim {store.dim or '?'})")
+        ordered = sorted(
+            store.entries.values(), key=lambda e: -e.n_samples
+        )
+        name_w = max(
+            len("Person"),
+            max(
+                len(people[e.slug].canonical if e.slug in people else e.slug)
+                for e in ordered
+            ),
+        )
+        header = (
+            f"{'Person':<{name_w}}  {'Samples':>7}  "
+            f"{'First':<10}  {'Updated':<10}"
+        )
+        print(header)
+        print("-" * len(header))
+        for e in ordered:
+            name = people[e.slug].canonical if e.slug in people else e.slug
+            print(
+                f"{name:<{name_w}}  {e.n_samples:>7}  "
+                f"{e.first_enrolled or '—':<10}  {e.updated or '—':<10}"
+            )
+        print()
+        print(f"{len(ordered)} voice(s) enrolled.")
+        sys.exit(0)
+
+    # --forget-voice: drop a person's voice enrollment.
+    if args.forget_voice:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .people import load_people, resolve_canonical, save_people
+        from .voiceid import VoiceStore, _store_dir
+
+        store = VoiceStore(_store_dir(cfg)).load()
+        people_path = cfg.paths.resolve_people_file()
+        people = load_people(people_path)
+
+        # Resolve the target slug: try a catalog name/alias first, then a
+        # literal slug already present in the store.
+        _, person = resolve_canonical(args.forget_voice, people)
+        target_slug = None
+        if person is not None and person.slug in store.entries:
+            target_slug = person.slug
+        elif args.forget_voice in store.entries:
+            target_slug = args.forget_voice
+        if target_slug is None:
+            print(
+                f"❌ No voice enrollment found for '{args.forget_voice}'. "
+                f"See `./jarvis-cli --list-voices`."
+            )
+            sys.exit(1)
+
+        store.forget(target_slug)
+        store.save()
+        # Clear the bookkeeping bridge on the catalog if present.
+        if target_slug in people and people[target_slug].voice_id:
+            people[target_slug].voice_id = ""
+            save_people(people, people_path)
+        print(f"✓ Removed voice enrollment for '{target_slug}'.")
+        sys.exit(0)
+
     # --re-finalize runs before loading audio/model: it only needs the
     # config to resolve sessions_dir.
     if args.re_finalize:
@@ -1879,6 +2094,7 @@ def main() -> None:
             cfg.paths.sessions_dir,
             args.label_speakers,
             people_path=cfg.paths.resolve_people_file(),
+            cfg=cfg,
         )
         sys.exit(0)
 
@@ -2417,6 +2633,32 @@ def main() -> None:
                             f"  or edit the .toml by hand and run:\n"
                             f"    ./jarvis-cli --re-finalize {session_id}"
                         )
+
+                # Voice fingerprinting (§3.9 Block B): match the just-detected
+                # SPEAKER_XX against the cross-session voice store and pre-fill
+                # `<id>.speakers.toml`. Backend/device agnostic: it embeds the
+                # `others.wav` produced by whichever diarizer (pyannote/whisperx)
+                # just ran. No-op until the store has at least one enrolled
+                # person. Per-run override via `--voiceid on|off`.
+                voiceid_on = cfg.diarize.voiceid.enabled
+                if getattr(args, "voiceid", None) == "on":
+                    voiceid_on = True
+                elif getattr(args, "voiceid", None) == "off":
+                    voiceid_on = False
+                if voiceid_on and writer.speakers:
+                    try:
+                        from .voiceid import auto_match_session
+
+                        auto_match_session(
+                            cfg,
+                            session_dir,
+                            session_id,
+                            writer.speakers,
+                            segments=writer.segments,
+                            printer=printer,
+                        )
+                    except Exception as e:
+                        printer(f"⚠️  Voice fingerprinting skipped: {e}")
         except Exception as e:
             printer(f"⚠️  Diarization failed (continuing without it): {e}")
 

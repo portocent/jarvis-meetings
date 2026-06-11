@@ -55,6 +55,7 @@ from .config import Config
 from .people import (
     Person,
     default_people_path,
+    is_unknown_label,
     load_people,
     resolve_canonical,
 )
@@ -570,6 +571,12 @@ def _resolve_participants(
         name = (raw_name or "").strip()
         if not name:
             continue
+        # Drop the Unknown sentinel: it means "the diarizer mixed several
+        # voices and the user couldn't identify them", so it is neither a
+        # real participant nor a catalog entry. Letting it through would
+        # create a `[[Unknown]]` wikilink and a People note for it.
+        if is_unknown_label(name):
+            continue
         if name.lower() == "you":
             key = "__self__"
             if key not in seen:
@@ -800,6 +807,11 @@ def _wikilink_name(name: str, lookup: dict[str, Participant]) -> str:
     key = raw.lower()
     if key == "you":
         return "**You**"
+    # The Unknown sentinel never wikilinks, regardless of whether a stale
+    # catalog or lookup happens to contain an entry for it. Treat it like
+    # an unresolvable raw name so the transcript shows plain **Unknown**.
+    if is_unknown_label(raw):
+        return "**Unknown**"
     p = lookup.get(key)
     if p is not None:
         return _wikilink(p)

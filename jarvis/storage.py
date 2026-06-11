@@ -36,7 +36,12 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
-from .diarize import SPEAKERS_TOML_SUFFIX, SpeakerProfile
+from .diarize import (
+    DIARIZER_UNKNOWN_ID,
+    SPEAKERS_TOML_SUFFIX,
+    SpeakerProfile,
+    is_diarizer_unknown_id,
+)
 from .transcribe import TranscribedSegment
 
 
@@ -566,21 +571,38 @@ def re_finalize_session(
     ]
 
     mapping = _load_speakers_mapping(session_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}")
+    # The diarizer's `SPEAKER_UNKNOWN` (words pyannote could not attribute)
+    # is semantically equivalent to a user-marked Unknown — both mean
+    # "we don't know who this is". Promote it to the human-readable
+    # ``Unknown`` label whenever the user did NOT override it via the
+    # speakers.toml so the MD shows a clean ``**Unknown**`` instead of the
+    # raw internal id. A real name in the mapping always wins.
+    from .people import UNKNOWN_LABEL
+
     if mapping:
         for seg in segments:
             if seg.speaker_id and seg.speaker_id in mapping:
                 seg.speaker_id = mapping[seg.speaker_id]
+            elif is_diarizer_unknown_id(seg.speaker_id):
+                seg.speaker_id = UNKNOWN_LABEL
+    else:
+        for seg in segments:
+            if is_diarizer_unknown_id(seg.speaker_id):
+                seg.speaker_id = UNKNOWN_LABEL
 
     # Apply the cross-session people catalog AFTER the per-session mapping.
     # This canonicalizes aliases (e.g. "Robert" → "Bob" if your catalog
     # marks Robert as an alias of Bob). Safe to call when the catalog is
     # missing — `load_people` returns an empty dict and we no-op.
-    from .people import load_people, resolve_canonical
+    # The Unknown sentinel is excluded from canonicalization on purpose
+    # — even if a user happens to have a catalog entry named "Unknown",
+    # we don't want to fold the misclustered-speaker marker into it.
+    from .people import is_unknown_label, load_people, resolve_canonical
     people = load_people(people_path)
     if people:
         canonical_cache: dict[str, str] = {}
         for seg in segments:
-            if not seg.speaker_id:
+            if not seg.speaker_id or is_unknown_label(seg.speaker_id):
                 continue
             cached = canonical_cache.get(seg.speaker_id)
             if cached is None:
@@ -594,10 +616,24 @@ def re_finalize_session(
     for sp in speakers_raw:
         raw_id = sp.get("id", "")
         display_id = mapping.get(raw_id, raw_id)
+        # Promote diarizer-implicit unknowns the same way segments are
+        # promoted above so the per-speaker stats table in the MD shows
+        # ``Unknown`` rather than ``SPEAKER_UNKNOWN``.
+        if (
+            is_diarizer_unknown_id(display_id)
+            and not mapping.get(raw_id)
+        ):
+            display_id = UNKNOWN_LABEL
         # If the per-session mapping resolved to a real name (display_id !=
         # raw_id), and the catalog has it as an alias of someone, prefer
         # the catalog canonical so MD/TXT see a single spelling everywhere.
-        if people and display_id and display_id != raw_id:
+        # Unknown is a sentinel and never goes through the catalog.
+        if (
+            people
+            and display_id
+            and display_id != raw_id
+            and not is_unknown_label(display_id)
+        ):
             canon, _ = resolve_canonical(display_id, people)
             display_id = canon
         speakers.append(
@@ -827,12 +863,20 @@ def _build_session_entry(
         # Late import: people.resolve_canonical only needed when a catalog
         # is in play. Avoids a hard dep on `jarvis.people` at module import
         # time, which keeps the storage module importable in isolation
-        # (handy for tests).
+        # (handy for tests). `is_unknown_label` is also late-imported here
+        # for the same reason — keeps the import cycle minimal.
+        from .people import is_unknown_label
         if people:
             from .people import resolve_canonical
         for name in raw_mapping.values():
             name = (name or "").strip()
             if not name:
+                continue
+            # The Unknown sentinel is NOT a participant — the user marked
+            # a misclustered SPEAKER_XX as unidentifiable, so listing it
+            # in `--list-sessions` (or downstream attendee summaries)
+            # would be misleading.
+            if is_unknown_label(name):
                 continue
             if people:
                 name, _ = resolve_canonical(name, people)

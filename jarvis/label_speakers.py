@@ -38,11 +38,14 @@ from rich.console import Console
 from rich.prompt import Prompt
 from rich.table import Table
 
+from .diarize import DIARIZER_UNKNOWN_ID, is_diarizer_unknown_id
 from .people import (
+    UNKNOWN_LABEL,
     Person,
     add_or_update_person,
     default_people_path,
     find_candidates,
+    is_unknown_label,
     load_people,
     resolve_canonical,
     save_people,
@@ -142,6 +145,34 @@ class SpeakerInfo:
     current_name: str = ""               # existing mapping in speakers.toml
 
 
+def _is_speaker_effectively_unknown(sp: SpeakerInfo) -> bool:
+    """True when the row should be displayed and counted as Unknown.
+
+    Two distinct origins converge on the same visual + semantic state:
+
+      1. **Explicit user marking** — the user ran the `unknown` command on
+         this row, so ``sp.current_name == UNKNOWN_LABEL`` was persisted to
+         ``<session>.speakers.toml``. They reviewed the cluster and
+         decided it cannot be identified (typically a misclustered SPEAKER_XX
+         containing voices from several people).
+
+      2. **Diarizer-implicit unknown** — ``sp.id == "SPEAKER_UNKNOWN"`` AND
+         the user has not (yet) given it a real name. The diarizer itself
+         flagged this cluster as "couldn't attribute a speaker"; treating
+         it as anything other than Unknown would force the user to mark it
+         manually for no reason. The `current_name` stays empty so the user
+         can still override (`name <X>`) without having to first `clear`.
+
+    Real names always win — a manually named SPEAKER_UNKNOWN is rendered
+    green like any other resolved row.
+    """
+    if sp.current_name and is_unknown_label(sp.current_name):
+        return True
+    if not sp.current_name and is_diarizer_unknown_id(sp.id):
+        return True
+    return False
+
+
 # ---------- Session state loading ----------
 
 
@@ -189,7 +220,7 @@ def aggregate_speakers(
         role = seg.get("speaker", "others")
         if role == "you":
             continue  # the mic is not labeled
-        sid = seg.get("speaker_id") or "SPEAKER_UNKNOWN"
+        sid = seg.get("speaker_id") or DIARIZER_UNKNOWN_ID
         if sid not in by_id:
             by_id[sid] = SpeakerInfo(
                 id=sid,
@@ -493,13 +524,24 @@ class Labeler:
             )
 
     def _show_speaker_table(self) -> None:
-        named = sum(1 for sp in self.speakers if sp.current_name)
-        pending = len(self.speakers) - named
-        # Progress color: green if all assigned, yellow if partial,
-        # gray if none.
-        if named == len(self.speakers):
-            progress_style = "bold green"
-        elif named > 0:
+        # Three buckets: real names (green), Unknown (yellow, either
+        # user-marked OR the diarizer's `SPEAKER_UNKNOWN` cluster left
+        # untouched — both are semantically "we don't know who this is"),
+        # and pending. The line below the table breaks the Unknown count
+        # out so the user sees how many rows are explicitly resolved vs
+        # still actionable.
+        named = sum(
+            1 for sp in self.speakers
+            if sp.current_name and not is_unknown_label(sp.current_name)
+        )
+        unknown_count = sum(
+            1 for sp in self.speakers if _is_speaker_effectively_unknown(sp)
+        )
+        reviewed = named + unknown_count
+        pending = len(self.speakers) - reviewed
+        if reviewed == len(self.speakers):
+            progress_style = "bold green" if unknown_count == 0 else "bold yellow"
+        elif reviewed > 0:
             progress_style = "bold yellow"
         else:
             progress_style = "dim"
@@ -529,9 +571,28 @@ class Labeler:
                 if not sample and sp.segments:
                     sample = sp.segments[0].get("text", "")[:60]
 
-            # Conditional styling: assigned rows in green + check, pending
-            # rows in normal white with sample in dim gray.
-            if sp.current_name:
+            # Conditional styling: real names in green + check, Unknown
+            # rows in yellow + `?` so it's visually obvious they were
+            # reviewed but left unresolved on purpose, and pending rows
+            # in normal white with sample in dim gray. The "Unknown" bucket
+            # covers both flavors — explicit (`unknown` command) and the
+            # diarizer's own `SPEAKER_UNKNOWN` cluster — so the user does
+            # not need to manually re-mark a row pyannote already gave up on.
+            if _is_speaker_effectively_unknown(sp):
+                check = "[yellow]?[/]"
+                speaker_cell = f"[yellow]{sp.id}[/]"
+                # Annotate diarizer-implicit unknowns so the user knows
+                # they don't HAVE to do anything — the row is auto-handled.
+                if not sp.current_name:
+                    estado_cell = "[bold yellow]→ Unknown[/] [dim](diarizer)[/]"
+                else:
+                    estado_cell = "[bold yellow]→ Unknown[/]"
+                sample_cell = f"[dim yellow]{sample}[/]"
+                n_cell = f"[yellow]{i}[/]"
+                talk_cell = f"[dim yellow]{_fmt_time(sp.talk_time_s)}[/]"
+                segs_cell = f"[dim yellow]{sp.n_segments}[/]"
+                words_cell = f"[dim yellow]{sp.word_count}[/]"
+            elif sp.current_name:
                 check = "[green]✓[/]"
                 speaker_cell = f"[green]{sp.id}[/]"
                 estado_cell = f"[bold green]→ {sp.current_name}[/]"
@@ -561,17 +622,28 @@ class Labeler:
             )
         self.console.print()
         self.console.print(table)
-        # Progress summary below the table.
-        if named > 0 and pending > 0:
+        # Progress summary below the table. Surface the Unknown bucket
+        # explicitly so the user can tell "I haven't reviewed this row yet"
+        # apart from "I reviewed it and gave up identifying it".
+        parts: list[str] = []
+        if named:
+            parts.append(f"[bold green]{named} named[/]")
+        if unknown_count:
+            parts.append(f"[bold yellow]{unknown_count} unknown[/]")
+        if pending:
+            parts.append(f"[bold]{pending} pending[/]")
+        if reviewed == len(self.speakers) and unknown_count == 0:
             self.console.print(
-                f"\n[{progress_style}]{named} assigned[/], "
-                f"[bold]{pending} pending[/]."
-            )
-        elif named == len(self.speakers):
-            self.console.print(
-                f"\n[bold green]✓ All speakers are named.[/]  "
+                "\n[bold green]✓ All speakers are named.[/]  "
                 "[dim]Exit with [bold]q[/] to apply the mapping.[/]"
             )
+        elif reviewed == len(self.speakers):
+            self.console.print(
+                f"\n{', '.join(parts)}.  "
+                "[dim]No pending rows. Exit with [bold]q[/] to apply.[/]"
+            )
+        elif parts:
+            self.console.print("\n" + ", ".join(parts) + ".")
         self.console.print(
             "[dim]Commands:[/] [bold]<N>[/] select speaker · "
             "[bold]q[/] quit · [bold]?[/] help"
@@ -620,6 +692,8 @@ class Labeler:
                     '  [cyan]name <name>[/]    assign a real name to the speaker (e.g. `name Juan`)\n'
                     f"{pick_line}"
                     f"{search_line}"
+                    "  [cyan]unknown[/]        mark as Unknown — diarizer mixed several voices\n"
+                    "                  (no catalog entry, no voice-print enrollment)\n"
                     "  [cyan]clear[/]          remove the current mapping\n"
                     "  [cyan]b[/], [cyan]back[/]        return to the list without changes\n"
                     "  [cyan]s[/], [cyan]skip[/]        same (alias)\n"
@@ -704,7 +778,24 @@ class Labeler:
                 write_speakers_toml(
                     self.toml_path, self.mapping, self.speakers, self.session_id
                 )
-                self.console.print(f"[yellow]✗ {sp.id} → mapping cleared.[/]")
+                # Clearing SPEAKER_UNKNOWN doesn't return it to "pending"
+                # — the diarizer already declared it unidentifiable, so the
+                # row stays as Unknown (diarizer-implicit). Make that
+                # explicit in the message so the user understands the
+                # post-state.
+                if is_diarizer_unknown_id(sp.id):
+                    self.console.print(
+                        f"[yellow]✗ {sp.id} → mapping cleared. "
+                        f"Row stays as [bold]Unknown[/] (diarizer default).[/]"
+                    )
+                else:
+                    self.console.print(
+                        f"[yellow]✗ {sp.id} → mapping cleared.[/]"
+                    )
+                return
+
+            if cmd_lower in ("unknown", "unk"):
+                self._mark_unknown(sp)
                 return
 
             if cmd_lower.isdigit():
@@ -791,7 +882,16 @@ class Labeler:
 
     def _default_suggestions(self, sp: SpeakerInfo, sample_text: str) -> None:
         """Refresh `_last_suggestions` for `sp`, voice-ranked when possible."""
-        emb = self._session_embeddings().get(sp.id)
+        # Refuse to voice-rank against the diarizer's `SPEAKER_UNKNOWN`
+        # cluster — its centroid is built from words pyannote could not
+        # attribute, so similarity scores would steer the user toward
+        # arbitrary catalog entries. Fall back to text + frequency
+        # ranking; the user identifies via the playback fragments.
+        emb = (
+            None
+            if is_diarizer_unknown_id(sp.id)
+            else self._session_embeddings().get(sp.id)
+        )
         store = self._voice_store()
         self._last_suggestions = find_candidates(
             sp.id, sample_text, self.people, top_n=5, embedding=emb, store=store
@@ -836,8 +936,16 @@ class Labeler:
     ) -> tuple[list[Person], list[str], list[float | None]]:
         """Re-order search results by voice similarity (desc) when an embedding
         is available; otherwise keep the incoming (match-relevance) order.
-        Returns parallel (persons, match_fields, voice_scores)."""
-        emb = self._session_embeddings().get(sp.id)
+        Returns parallel (persons, match_fields, voice_scores).
+
+        SPEAKER_UNKNOWN gets no voice ranking — see `_default_suggestions`
+        for the rationale (its centroid is unreliable by definition).
+        """
+        emb = (
+            None
+            if is_diarizer_unknown_id(sp.id)
+            else self._session_embeddings().get(sp.id)
+        )
         store = self._voice_store()
         persons = [p for (p, _) in results]
         fields = [m for (_, m) in results]
@@ -900,6 +1008,16 @@ class Labeler:
             applied: list[tuple[str, str, float]] = []
             suggested: list[tuple[str, str, float]] = []
             for sp in unnamed:
+                # The diarizer's `SPEAKER_UNKNOWN` is the cluster of
+                # words/segments pyannote couldn't attribute — frequently
+                # a mix of overlapping voices and low-SNR fragments.
+                # Voice-matching it would fold a noisy centroid into
+                # whichever person passed the threshold first, silently
+                # poisoning the voice store. Treat the row as already
+                # Unknown (the display layer does so via
+                # `_is_speaker_effectively_unknown`) and skip it here.
+                if is_diarizer_unknown_id(sp.id):
+                    continue
                 vec = embs.get(sp.id)
                 if vec is None:
                     continue
@@ -971,6 +1089,38 @@ class Labeler:
 
     # ---- Name assignment + catalog persistence -----
 
+    def _mark_unknown(self, sp: SpeakerInfo) -> None:
+        """Mark `sp` as Unknown — diarizer mixed several voices into one cluster.
+
+        Use case: the user opens a SPEAKER_XX, plays several top fragments,
+        and realizes the previews come from different people (a known
+        failure mode of pyannote when overlapping speech / very short turns
+        confuse the embedding clustering). Naming such a cluster with any
+        single real person would be wrong, and — more dangerously — it
+        would fold a multi-speaker centroid into that person's voiceprint,
+        degrading every future auto-match.
+
+        This command:
+          - Writes the ``UNKNOWN_LABEL`` sentinel to ``<id>.speakers.toml``.
+            The session is now considered "reviewed" for that speaker
+            (auto-prefill won't override it on the next open).
+          - Skips the people catalog entirely (no `add_or_update_person`,
+            no `sample_count` bump). Unknown is not a person.
+          - Skips voice enrollment. `_enroll_voice` is NOT called.
+          - Drops any pending voiceid hint for the row so the next render
+            doesn't keep advertising a guess the user just rejected.
+        """
+        self.mapping[sp.id] = UNKNOWN_LABEL
+        sp.current_name = UNKNOWN_LABEL
+        self._voice_hint.pop(sp.id, None)
+        write_speakers_toml(
+            self.toml_path, self.mapping, self.speakers, self.session_id
+        )
+        self.console.print(
+            f"[yellow]? {sp.id} → marked as [bold]Unknown[/] "
+            f"(mixed/unidentifiable). Catalog and voice-print left untouched.[/]"
+        )
+
     def _assign_name(self, sp: SpeakerInfo, raw_name: str, source: str) -> None:
         """Single entry point for assigning a name to a speaker.
 
@@ -989,7 +1139,19 @@ class Labeler:
             - If the name is new and the user accepts, adds an entry to
               the catalog and writes `people.toml`.
         """
+        # Typing `name Unknown` (or having an alias resolve to it) must
+        # never reach the "add to catalog?" prompt — Unknown is a sentinel,
+        # not a person. Reroute to the dedicated mark-unknown flow so the
+        # behavior matches the explicit `unknown` command exactly.
+        if is_unknown_label(raw_name):
+            self._mark_unknown(sp)
+            return
+
         canonical, person = resolve_canonical(raw_name, self.people)
+
+        if is_unknown_label(canonical):
+            self._mark_unknown(sp)
+            return
 
         # Catalog picks always bypass the "did you mean..." prompt — the
         # user just clicked a row. Manual entries that already match an
@@ -1101,7 +1263,20 @@ class Labeler:
         wav: Path | None,
     ) -> None:
         self.console.print()
-        if sp.current_name:
+        if _is_speaker_effectively_unknown(sp):
+            # Speaker treated as Unknown — either explicitly marked by the
+            # user (`unknown` command) or the diarizer's own SPEAKER_UNKNOWN
+            # cluster left untouched. Yellow header so it stands out from
+            # both pending and named rows. The user is likely revisiting
+            # because they want to override (`name X`) or, if it was
+            # previously named, `clear` it back to Unknown.
+            extra = " [dim](diarizer)[/]" if not sp.current_name else ""
+            header = (
+                f"🎤 [bold yellow]{sp.id}[/]  [bold yellow]→ Unknown[/]{extra}  "
+                f"[dim]({sp.n_segments} segs, {_fmt_time(sp.talk_time_s)} talk, "
+                f"{sp.word_count} words)[/]"
+            )
+        elif sp.current_name:
             # Already-labeled speaker: green header so the user knows they
             # are revisiting it (may want to rename or just verify).
             header = (
@@ -1211,8 +1386,8 @@ class Labeler:
         self.console.print(
             "\n[dim]Commands:[/] [bold]<N>[/] play · "
             f"{pick_hint}{search_hint}"
-            "[bold]name <X>[/] assign · [bold]clear[/] remove · "
-            "[bold]back[/] return · [bold]?[/] help"
+            "[bold]name <X>[/] assign · [bold]unknown[/] mark unidentifiable · "
+            "[bold]clear[/] remove · [bold]back[/] return · [bold]?[/] help"
         )
 
     def _on_quit(self) -> None:

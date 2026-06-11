@@ -39,7 +39,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .diarize import Diarizer, SpeakerProfile, write_speakers_template
+from .diarize import (
+    DIARIZER_UNKNOWN_ID,
+    Diarizer,
+    SpeakerProfile,
+    write_speakers_template,
+)
 
 if TYPE_CHECKING:
     from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
@@ -438,10 +443,11 @@ class WhisperXDiarizer(Diarizer):
         return (p.num_speakers, p.min_speakers, p.max_speakers)
 
     # Stable label for segments where pyannote could not assign a speaker
-    # (very short overlaps, borderline audio, etc.). Appears as one more
-    # "voice" in the speakers.toml; the user can ignore it or map it to a
-    # real name if manual inspection identifies who it was.
-    UNKNOWN_SPEAKER_ID = "SPEAKER_UNKNOWN"
+    # (very short overlaps, borderline audio, etc.). Re-exports the shared
+    # constant from `diarize` so the rest of this module reads naturally
+    # (`cls.UNKNOWN_SPEAKER_ID`) while consumers across the codebase
+    # depend on a single source of truth (`DIARIZER_UNKNOWN_ID`).
+    UNKNOWN_SPEAKER_ID = DIARIZER_UNKNOWN_ID
 
     @classmethod
     def _segments_from_payload(

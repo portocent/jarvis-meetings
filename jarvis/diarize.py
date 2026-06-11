@@ -43,6 +43,21 @@ if TYPE_CHECKING:
 # backend.
 SPEAKERS_TOML_SUFFIX = ".speakers.toml"
 
+# Stable speaker_id assigned to words/segments where the diarizer (pyannote
+# or WhisperX) could not attribute a speaker — typically very short overlaps
+# or borderline-VAD audio. Defined here so every consumer (label TUI,
+# storage re-finalize, exporters) can recognize it without importing a
+# specific backend. The TUI and the re-finalize path treat this id as
+# semantically equivalent to the `Unknown` sentinel from `people.py`: both
+# mean "we don't know who this is", they only differ in who decided so —
+# the diarizer for `SPEAKER_UNKNOWN`, the user for explicit `Unknown`.
+DIARIZER_UNKNOWN_ID = "SPEAKER_UNKNOWN"
+
+
+def is_diarizer_unknown_id(speaker_id: str | None) -> bool:
+    """True when `speaker_id` is the diarizer's "couldn't attribute" cluster."""
+    return speaker_id == DIARIZER_UNKNOWN_ID
+
 
 def write_speakers_template(
     session_dir: Path,

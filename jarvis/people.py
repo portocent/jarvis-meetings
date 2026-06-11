@@ -65,6 +65,21 @@ from typing import Any
 
 PEOPLE_FILENAME = "people.toml"
 
+# Sentinel name written to `<session>.speakers.toml` when the user reviews a
+# `SPEAKER_XX` and decides it cannot be identified — typically because the
+# diarizer collapsed several distinct voices into one cluster, so naming it
+# with any single person's name would be wrong AND would poison the voice
+# fingerprinting store on enrollment. The labeler's `unknown` command writes
+# this exact string; downstream consumers (storage participants list,
+# Obsidian export, `voiceid.learn_from_sessions`) check for it via
+# `is_unknown_label()` and skip catalog / voiceprint operations.
+UNKNOWN_LABEL = "Unknown"
+
+
+def is_unknown_label(name: str | None) -> bool:
+    """True when `name` is the Unknown sentinel (case-insensitive)."""
+    return (name or "").strip().casefold() == UNKNOWN_LABEL.casefold()
+
 
 def default_people_path() -> Path:
     """Canonical location, honoring ``XDG_CONFIG_HOME`` and ``APPDATA``.

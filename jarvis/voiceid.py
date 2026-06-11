@@ -1096,7 +1096,7 @@ def learn_from_sessions(
     (``voice_id`` bookkeeping) is left to the caller so the CLI controls
     confirmation / dry-run semantics.
     """
-    from .people import load_people, resolve_canonical
+    from .people import is_unknown_label, load_people, resolve_canonical
     from .storage import (
         _SESSION_ID_RE,
         _load_speakers_mapping,
@@ -1166,6 +1166,15 @@ def learn_from_sessions(
         used = False
         for sid, name in mapping.items():
             if sid not in embeddings:
+                continue
+            # Skip Unknown sentinel: by definition it marks a misclustered
+            # SPEAKER_XX (multiple voices folded into one). Enrolling that
+            # embedding would inject noise into whichever person's
+            # centroid resolved from the name — the worst outcome we can
+            # have for cross-session voice matching. The user already
+            # opted out of identifying it; respect that.
+            if is_unknown_label(name):
+                stats.skipped_no_match += 1
                 continue
             canonical, person = resolve_canonical(name, people)
             if person is None:

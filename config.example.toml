@@ -662,6 +662,40 @@ proper_nouns = [
 
 
 # ----------------------------------------------------------------------------
+# [summarize.architecture] — second-pass architecture brief
+# ----------------------------------------------------------------------------
+# After the normal summary, run a focused architecture analysis and write
+# `<session>.architecture.md` plus `<session>.architecture.json`. The brief
+# highlights architecture topics, risks/trade-offs, decisions and pending
+# decisions, open questions, and concrete architecture tasks. Inferred
+# (architect-level) items are clearly marked `evidence: inferred`.
+#
+# COST NOTE: this is a SECOND LLM call whose input is the full transcript
+# PLUS the summary artifacts, so it roughly doubles (or more) the tokens of
+# a summarize run. It is best-effort: if it fails or finds no
+# architecture-relevant content, the primary summary is still written.
+# Backfill older sessions without touching their summaries with
+# `./jarvis-cli --architecture <session_id>` (or `--architecture-all`).
+#
+# [summarize.architecture]
+
+# Run the architecture pass after each summary.
+# Default: true
+# enabled = true
+
+# Max tokens for the architecture response. 0 = inherit the effective
+# summarize output cap (`[summarize].max_output_tokens`, then `[llm]`).
+# Default: 0 (inherit)
+# max_output_tokens = 0
+
+# Override the architecture system prompt template. Empty = use the
+# built-in default (jarvis/pipelines/summarize.py::DEFAULT_ARCHITECTURE_SYSTEM_PROMPT).
+# Supports `{language}` and `{separator}` placeholders.
+# Default: "" (built-in)
+# system_prompt = ""
+
+
+# ----------------------------------------------------------------------------
 # [ui] — interactive UX knobs (prompts, status bar)
 # ----------------------------------------------------------------------------
 [ui]

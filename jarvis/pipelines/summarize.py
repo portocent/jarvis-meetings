@@ -513,33 +513,64 @@ def summarize_session(
     arch_retries = 0
     arch_schema_errors: list[str] = []
     if cfg.summarize.architecture.enabled:
+        # The architecture pass is a SECONDARY artifact: it must never sink
+        # the (already generated and paid-for) primary summary. We therefore
+        # run it best-effort — any failure (schema retries exhausted, rate
+        # limit, transport error, …) is logged and we continue to write the
+        # summary, mirroring how RAG indexing / Obsidian export degrade.
         arch_max_out = cfg.summarize.architecture.max_output_tokens or max_out
-        printer(f"🏛️  Analyzing architecture for {session_id} ...")
-        (
-            architecture_md,
-            architecture_payload,
-            arch_response,
-            arch_retries,
-            arch_schema_errors,
-        ) = _generate_architecture_brief(
-            client,
-            cfg=cfg,
-            language=language,
-            transcript_md=transcript_md,
-            summary_md=summary_md,
-            payload=payload,
-            max_output_tokens=arch_max_out,
-            max_retries=cfg.summarize.max_retries,
-            printer=printer,
-        )
-        if not _architecture_payload_has_content(architecture_payload):
-            _remove_architecture_outputs(session_dir, session_id)
-            architecture_md = ""
-            architecture_payload = None
+        # Guardrail: the architecture input is the full transcript PLUS the
+        # summary artifacts, so it can be larger than the summary call.
+        # Estimate (~4 chars/token) and skip if it would blow past max_in.
+        arch_est_tokens = (
+            len(transcript_md)
+            + len(summary_md)
+            + sum(len(d.text or "") for d in payload.decisions)
+            + sum(len(a.task or "") for a in payload.action_items)
+        ) // 4
+        if arch_est_tokens > max_in:
             printer(
                 f"   • architecture: skipped for {session_id} "
-                f"(no architecture-relevant content detected)"
+                f"(estimated {arch_est_tokens:,} input tokens exceeds "
+                f"max_input_tokens={max_in:,})"
             )
+        else:
+            printer(f"🏛️  Analyzing architecture for {session_id} ...")
+            try:
+                (
+                    architecture_md,
+                    architecture_payload,
+                    arch_response,
+                    arch_retries,
+                    arch_schema_errors,
+                ) = _generate_architecture_brief(
+                    client,
+                    cfg=cfg,
+                    language=language,
+                    transcript_md=transcript_md,
+                    summary_md=summary_md,
+                    payload=payload,
+                    max_output_tokens=arch_max_out,
+                    max_retries=cfg.summarize.max_retries,
+                    printer=printer,
+                )
+            except (SummarizeError, LLMError) as e:
+                architecture_md = ""
+                architecture_payload = None
+                arch_response = None
+                printer(
+                    f"⚠️  Architecture pass failed for {session_id} "
+                    f"(summary is unaffected): {e}"
+                )
+            else:
+                if not _architecture_payload_has_content(architecture_payload):
+                    _remove_architecture_outputs(session_dir, session_id)
+                    architecture_md = ""
+                    architecture_payload = None
+                    printer(
+                        f"   • architecture: skipped for {session_id} "
+                        f"(no architecture-relevant content detected)"
+                    )
 
     metrics = SummaryMetrics(
         provider=cfg.llm.provider,
@@ -586,12 +617,15 @@ def summarize_session(
         architecture_payload=architecture_payload,
     )
 
+    # Report the COMBINED summary + architecture cost (metrics already
+    # aggregates both passes) so the printed total matches metrics.json.
+    arch_suffix = " (incl. architecture)" if arch_response is not None else ""
     printer(
-        f"✓ Summary written for {session_id}: "
-        f"{response.input_tokens} in / {response.output_tokens} out, "
-        f"{response.latency_ms:.0f} ms"
-        + (f", ${response.cost_usd:.4f}" if response.cost_usd else "")
-        + (f", {retries} retry/ies" if retries else "")
+        f"✓ Summary written for {session_id}{arch_suffix}: "
+        f"{metrics.input_tokens} in / {metrics.output_tokens} out, "
+        f"{metrics.latency_ms:.0f} ms"
+        + (f", ${metrics.cost_usd:.4f}" if metrics.cost_usd else "")
+        + (f", {metrics.retries} retry/ies" if metrics.retries else "")
     )
     for kind, path in outputs.items():
         printer(f"   • {kind}: {path}")

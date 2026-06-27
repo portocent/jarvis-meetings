@@ -457,7 +457,10 @@ def parse_args() -> argparse.Namespace:
             "`<session>.architecture.md` and `<session>.architecture.json` "
             "for SESSION_ID. Reads the existing transcript/summary artifacts "
             "as context but does not rewrite summaries, decisions, action "
-            "items, topics, hashes, RAG, or Obsidian notes."
+            "items, topics, hashes, RAG, or Obsidian notes. Use this to add "
+            "or refresh architecture artifacts: --summarize won't regenerate "
+            "them for an already-summarized session (its hash matches and the "
+            "run is skipped)."
         ),
     )
     p.add_argument(
@@ -465,7 +468,9 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Standalone mode: run --architecture for every session under "
             "`paths.sessions_dir`. Useful to backfill architecture artifacts "
-            "for older sessions without modifying existing summaries or exports."
+            "for older sessions without modifying existing summaries or exports. "
+            "Sessions that already have `<session>.architecture.json` are "
+            "skipped (no LLM call); pass --force to regenerate them."
         ),
     )
     p.add_argument(
@@ -640,7 +645,11 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--force", action="store_true",
-        help="Allow --init-config to overwrite an existing config.",
+        help=(
+            "Force overwrite/regeneration. With --init-config: overwrite an "
+            "existing config. With --architecture-all: regenerate sessions "
+            "that already have architecture artifacts instead of skipping them."
+        ),
     )
     p.add_argument(
         "--no-confirm", action="store_true",
@@ -1834,6 +1843,14 @@ def main() -> None:
             SummarizeError,
             summarize_architecture_session,
         )
+        from .storage import resolve_session_dir
+
+        def _has_architecture(session_id: str) -> bool:
+            try:
+                sdir = resolve_session_dir(cfg.paths.sessions_dir, session_id)
+            except Exception:
+                return False
+            return (sdir / f"{session_id}.architecture.json").exists()
 
         def _run_architecture(session_id: str) -> str:
             try:
@@ -1876,9 +1893,20 @@ def main() -> None:
 
         ok_count = 0
         skipped_count = 0
+        exists_count = 0
         fail_count = 0
         try:
             for entry in entries:
+                # Skip sessions that already have architecture artifacts so
+                # re-running the backfill doesn't re-spend tokens. Pass
+                # --force to regenerate them.
+                if not args.force and _has_architecture(entry.session_id):
+                    exists_count += 1
+                    print(
+                        f"   ⏭️  {entry.session_id}: architecture already "
+                        f"exists (use --force to regenerate)"
+                    )
+                    continue
                 status = _run_architecture(entry.session_id)
                 if status == "ok":
                     ok_count += 1
@@ -1890,7 +1918,8 @@ def main() -> None:
             sys.exit(2)
         print(
             f"✓ Architecture backfill complete: {ok_count} succeeded, "
-            f"{skipped_count} skipped, {fail_count} failed."
+            f"{exists_count} already present, {skipped_count} skipped "
+            f"(no arch content), {fail_count} failed."
         )
         sys.exit(0 if fail_count == 0 else 3)
 

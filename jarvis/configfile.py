@@ -167,6 +167,7 @@ _EXPORT_OBSIDIAN_KEYS: dict[str, Any] = {
     "people_subdir": str,
     "daily_subdir": str,
     "topics_subdir": str,
+    "architecture_subdir": str,
     "transcript_mode": str,
     "auto_on_summarize": bool,
 }
@@ -944,6 +945,14 @@ proper_nouns = [
 # still appear in meeting frontmatter and inline links.
 # Default: "Topics"
 # topics_subdir = "Topics"
+
+# Standalone architecture notes, written ONLY by --export-architecture /
+# --export-architecture-all. Each `Architecture/<date title> (Architecture).md`
+# links back to its meeting note via a wikilink and is never touched by the
+# regular meeting export, so it is safe alongside an already-organized vault
+# (no duplication / reorganization). Set to "" to disable.
+# Default: "Architecture"
+# architecture_subdir = "Architecture"
 
 # How to embed the transcript in each meeting note.
 #   "collapsed"     → folded `> [!example]-` callout (RECOMMENDED).

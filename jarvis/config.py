@@ -633,6 +633,13 @@ class ObsidianExportConfig:
     # topic. Set to "" to disable topic note creation; the topics will
     # still appear in meeting note frontmatter and inline links.
     topics_subdir: str = "Topics"
+    # Standalone architecture notes (`Architecture/<date title> (Architecture).md`),
+    # written ONLY by `--export-architecture` / `--export-architecture-all`.
+    # Each note links back to its meeting note via a wikilink and is never
+    # touched by the regular meeting export, so it is safe to use alongside
+    # an already-organized vault (no duplication / reorganization). Set to ""
+    # to disable.
+    architecture_subdir: str = "Architecture"
 
     # How to embed the transcript in each meeting note:
     #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout

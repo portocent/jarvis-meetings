@@ -241,6 +241,28 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--export-architecture", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: write ONLY a standalone architecture note for "
+            "SESSION_ID into `<vault>/<subfolder>/Architecture/`. The note "
+            "links back to the meeting note via a wikilink and NEVER creates "
+            "or rewrites the meeting / people / daily / topic notes, so it is "
+            "safe to use alongside an already-organized vault (no duplication "
+            "or reorganization). Skipped (no file) when the session has no "
+            "architecture content — generate it first with `--architecture`."
+        ),
+    )
+    p.add_argument(
+        "--export-architecture-all", action="store_true",
+        help=(
+            "Standalone mode: run --export-architecture for every session "
+            "under `paths.sessions_dir`. Honors `--since` / `--until` / "
+            "`--limit` and `--vault PATH`. Sessions without architecture "
+            "content are skipped. Only writes standalone Architecture notes; "
+            "existing meeting notes are left untouched."
+        ),
+    )
+    p.add_argument(
         "--reprocess-whisperx", metavar="SESSION_ID",
         help=(
             "Standalone mode: re-transcribe `<session>.mic.wav` + "
@@ -1721,6 +1743,85 @@ def main() -> None:
             for sid, err in batch.failures:
                 print(f"      ✗ {sid}: {err}")
         sys.exit(0 if not batch.failures else 3)
+
+    # --export-architecture / --export-architecture-all: write standalone
+    # architecture notes that link back to the meeting note. Additive and
+    # non-destructive: never touches meeting/people/daily/topic notes, so it
+    # is safe alongside a hand-organized vault.
+    if args.export_architecture or args.export_architecture_all:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .export_obsidian import (
+            ObsidianExportError,
+            export_architecture_to_obsidian,
+        )
+
+        def _run_export_architecture(session_id: str) -> str:
+            try:
+                result = export_architecture_to_obsidian(
+                    cfg, session_id, vault_override=args.vault
+                )
+            except FileNotFoundError as e:
+                print(f"❌ {session_id}: {e}")
+                return "failed"
+            except ObsidianExportError as e:
+                print(f"❌ {session_id}: Architecture export: {e}")
+                return "failed"
+            if result.skipped:
+                return "skipped"
+            print(f"   ✓ {session_id} → {result.path}")
+            return "ok"
+
+        if args.export_architecture:
+            status = _run_export_architecture(args.export_architecture)
+            if status == "skipped":
+                print(
+                    f"↷ {args.export_architecture}: no architecture content "
+                    f"(generate it with --architecture). Nothing written."
+                )
+            sys.exit(0 if status in {"ok", "skipped"} else 3)
+
+        from .storage import list_sessions
+
+        people_path = cfg.paths.resolve_people_file()
+        entries = list_sessions(
+            cfg.paths.sessions_dir,
+            since=args.since or "",
+            until=args.until or "",
+            people_path=people_path,
+        )
+        if args.limit and args.limit > 0:
+            entries = entries[: args.limit]
+        if not entries:
+            print(f"⚠️  No sessions found under {cfg.paths.sessions_dir}")
+            sys.exit(0)
+
+        print(
+            f"🏛️  Exporting standalone architecture notes for "
+            f"{len(entries)} session(s)..."
+        )
+        ok_count = 0
+        skipped_count = 0
+        fail_count = 0
+        for entry in entries:
+            status = _run_export_architecture(entry.session_id)
+            if status == "ok":
+                ok_count += 1
+            elif status == "skipped":
+                skipped_count += 1
+            else:
+                fail_count += 1
+        print(
+            f"✓ Architecture export complete: {ok_count} written, "
+            f"{skipped_count} skipped (no arch content), {fail_count} failed."
+        )
+        sys.exit(0 if fail_count == 0 else 3)
 
     # --set-title <id> [--title "..."]: rename an existing session by editing
     # `metadata.meeting_title` in the JSON and regenerating the derived

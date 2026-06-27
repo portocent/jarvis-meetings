@@ -5,7 +5,10 @@ from pathlib import Path
 from typing import Callable
 
 from jarvis.config import Config
-from jarvis.export_obsidian import export_session_to_obsidian
+from jarvis.export_obsidian import (
+    export_architecture_to_obsidian,
+    export_session_to_obsidian,
+)
 from jarvis.llm.mock import MockLLMClient
 from jarvis.pipelines.summarize import (
     JSON_SEPARATOR,
@@ -343,3 +346,80 @@ def test_obsidian_export_renders_architecture_section(
     assert "[priority:: high]" in body
     assert "evidence: inferred" in body
     assert "Who owns the event schema lifecycle?" in body
+
+
+def test_export_architecture_writes_standalone_note_without_touching_meeting(
+    tmp_path: Path,
+    base_config: Config,
+    session_factory: Callable[..., Path],
+) -> None:
+    session_id = "session_20260521_140028"
+    session_factory(
+        session_id=session_id,
+        meeting_title="Sprint Planning",
+        speakers_toml={"SPEAKER_01": "Bob"},
+        architecture_md="# Architecture Brief\n\nFallback text.",
+        architecture={
+            "architecture_topics": [
+                {
+                    "id": "at1",
+                    "title": "Event-driven ingestion",
+                    "summary": "Bob raised the service boundary impact.",
+                    "evidence": "explicit",
+                    "source_ts": "00:02:10",
+                }
+            ],
+            "architecture_decisions": [],
+            "architecture_tasks": [],
+            "risks": [],
+            "open_questions": [],
+        },
+    )
+    people_path = tmp_path / "people.toml"
+    people_path.write_text("", encoding="utf-8")
+
+    result = export_architecture_to_obsidian(
+        base_config,
+        session_id,
+        people_path=people_path,
+    )
+
+    assert result.skipped is False
+    assert result.path is not None
+    assert result.path.parent.name == "Architecture"
+    assert result.path.name == "2026-05-21 Sprint Planning (Architecture).md"
+
+    note = result.path.read_text(encoding="utf-8")
+    assert "type: architecture" in note
+    assert "# Architecture — Sprint Planning" in note
+    # Links back to the meeting note (compatible with the existing vault).
+    assert "[[2026-05-21 Sprint Planning]]" in note
+    assert "### Architecture Topics" in note
+
+    # The meeting note is NOT created by this command (non-destructive).
+    meetings_dir = result.path.parent.parent / "Meetings"
+    assert not (meetings_dir / "2026-05-21 Sprint Planning.md").exists()
+
+
+def test_export_architecture_skips_when_no_architecture_content(
+    tmp_path: Path,
+    base_config: Config,
+    session_factory: Callable[..., Path],
+) -> None:
+    session_id = "session_20260521_140028"
+    session_factory(
+        session_id=session_id,
+        meeting_title="Status Sync",
+        speakers_toml={"SPEAKER_01": "Bob"},
+    )
+    people_path = tmp_path / "people.toml"
+    people_path.write_text("", encoding="utf-8")
+
+    result = export_architecture_to_obsidian(
+        base_config,
+        session_id,
+        people_path=people_path,
+    )
+
+    assert result.skipped is True
+    assert result.path is None

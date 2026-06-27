@@ -91,6 +91,9 @@ class ExportPaths:
     # meeting frontmatter + inline `**Topics:**` line; only the
     # standalone `Topics/<Name>.md` notes are skipped.
     topics_dir: Path           # e.g. /home/me/obsidian_vault/Jarvis/Topics
+    # Empty Path("") means standalone architecture notes are disabled
+    # (`architecture_subdir = ""`). Only written by --export-architecture.
+    architecture_dir: Path = Path()  # e.g. …/Jarvis/Architecture
 
 
 def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths:
@@ -122,6 +125,11 @@ def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths
     topics_dir = (
         jarvis_root / obs.topics_subdir if obs.topics_subdir else Path("")
     )
+    architecture_dir = (
+        jarvis_root / obs.architecture_subdir
+        if obs.architecture_subdir
+        else Path("")
+    )
     return ExportPaths(
         vault_root=vault_root,
         jarvis_root=jarvis_root,
@@ -129,6 +137,7 @@ def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths
         people_dir=people_dir,
         daily_dir=daily_dir,
         topics_dir=topics_dir,
+        architecture_dir=architecture_dir,
     )
 
 
@@ -943,6 +952,16 @@ def _meeting_filename(inputs: SessionInputs) -> str:
     return f"{date} (untitled - {short_id}).md"
 
 
+def _architecture_filename(inputs: SessionInputs) -> str:
+    """Filename for the standalone architecture note.
+
+    Mirrors `_meeting_filename` but adds a ` (Architecture)` suffix so it
+    gets its OWN unique Obsidian basename (no wikilink collision with the
+    meeting note) and lives in its own folder.
+    """
+    return _meeting_filename(inputs)[: -len(".md")] + " (Architecture).md"
+
+
 def _render_frontmatter(
     inputs: SessionInputs,
     participants: list[Participant],
@@ -1378,6 +1397,57 @@ def _render_meeting_note(
         _embed_transcript(transcript_linked, transcript_mode),
     ]
     return "\n".join(p for p in pieces if p)
+
+
+def _render_architecture_note(
+    inputs: SessionInputs,
+    participants: list[Participant],
+    people_catalog: dict[str, Person] | None = None,
+) -> str:
+    """Compose a STANDALONE architecture note that links to its meeting.
+
+    Returns "" when the session has no architecture content, so the caller
+    can skip writing a file. The note never touches / duplicates the meeting
+    note: it only references it via a `[[wikilink]]`.
+    """
+    body_lookup = (
+        _extended_name_lookup(participants, people_catalog)
+        if people_catalog is not None
+        else _name_to_participant_index(participants)
+    )
+
+    section = _render_architecture_section(
+        inputs.architecture,
+        inputs.architecture_md,
+        body_lookup,
+    )
+    if not section.strip():
+        return ""
+
+    title = (inputs.meta.get("meeting_title") or "").strip() or "(untitled meeting)"
+    meeting_ref = _meeting_filename(inputs)[: -len(".md")]
+    meeting_wikilink = f"[[{_safe_wikilink_text(meeting_ref)}]]"
+
+    pieces: list[str] = [
+        _render_architecture_frontmatter(inputs, meeting_ref),
+        f"# Architecture — {title}\n",
+        f"> [!info] Source meeting\n> {meeting_wikilink}\n",
+        section,
+    ]
+    return "\n".join(p for p in pieces if p)
+
+
+def _render_architecture_frontmatter(inputs: SessionInputs, meeting_ref: str) -> str:
+    date = _date_from_session_id(inputs.session_id) or ""
+    lines = ["---", "type: architecture"]
+    lines.append(f"session_id: {inputs.session_id}")
+    if date:
+        lines.append(f"date: {date}")
+    lines.append(f'meeting: "[[{_safe_wikilink_text(meeting_ref)}]]"')
+    lines.append("tags:")
+    lines.append("  - architecture")
+    lines.append("---\n")
+    return "\n".join(lines)
 
 
 # ---------- People note upsert ----------
@@ -2203,6 +2273,97 @@ def export_session_to_obsidian(
     return result
 
 
+@dataclass
+class ArchitectureExportResult:
+    """Outcome of a standalone architecture-note export for one session."""
+
+    session_id: str
+    path: Path | None = None     # written note (None when skipped)
+    skipped: bool = False        # True when no architecture content exists
+    vault_root: Path = Path()
+
+
+def export_architecture_to_obsidian(
+    cfg: Config,
+    session_id: str,
+    *,
+    sessions_root: Path | None = None,
+    vault_override: str | None = None,
+    people_path: Path | None = None,
+    paths_override: ExportPaths | None = None,
+) -> ArchitectureExportResult:
+    """Export ONLY a standalone architecture note for one session.
+
+    This is intentionally additive and non-destructive: it writes a single
+    `Architecture/<date title> (Architecture).md` that links back to the
+    meeting note via a wikilink. It NEVER creates or rewrites the meeting,
+    people, daily, or topic notes, so it is safe to run against a vault you
+    have already organized by hand (no duplication / reorganization).
+
+    Returns a result with ``skipped=True`` (and writes nothing) when the
+    session has no architecture artifacts / no architecture content.
+
+    Raises:
+        ObsidianExportError: exporter disabled, vault path missing, the
+            architecture subdir is disabled, or a filesystem write fails.
+        FileNotFoundError: when the session does not exist on disk.
+    """
+    if not cfg.export.obsidian.enabled:
+        raise ObsidianExportError(
+            "Obsidian export is disabled "
+            "(`[export.obsidian].enabled = false`). Set it to true to use "
+            "`--export-architecture`."
+        )
+
+    sessions_root = sessions_root or cfg.paths.sessions_dir
+    session_dir = resolve_session_dir(sessions_root, session_id, must_exist=True)
+    paths = paths_override or resolve_paths(cfg, vault_override=vault_override)
+
+    if not str(paths.architecture_dir):
+        raise ObsidianExportError(
+            "Standalone architecture notes are disabled "
+            "(`[export.obsidian].architecture_subdir = \"\"`). Set a folder "
+            "name to use `--export-architecture`."
+        )
+
+    resolved_people_path = people_path or default_people_path()
+    people_catalog = load_people(resolved_people_path)
+    inputs = _load_session_inputs(session_dir, session_id)
+    participants = _resolve_participants(inputs.speakers_map, people_catalog)
+
+    note_body = _render_architecture_note(inputs, participants, people_catalog)
+    if not note_body.strip():
+        return ArchitectureExportResult(
+            session_id=session_id,
+            path=None,
+            skipped=True,
+            vault_root=paths.vault_root,
+        )
+
+    try:
+        paths.architecture_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not create architecture directory "
+            f"{paths.architecture_dir}: {e}"
+        ) from e
+
+    note_path = paths.architecture_dir / _architecture_filename(inputs)
+    try:
+        note_path.write_text(note_body, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write architecture note to {note_path}: {e}"
+        ) from e
+
+    return ArchitectureExportResult(
+        session_id=session_id,
+        path=note_path,
+        skipped=False,
+        vault_root=paths.vault_root,
+    )
+
+
 # ---------- Batch export ----------
 
 
@@ -2334,11 +2495,13 @@ def export_sessions_to_obsidian(
 
 
 __all__ = [
+    "ArchitectureExportResult",
     "BatchExportResult",
     "ExportPaths",
     "ExportResult",
     "MeetingRef",
     "ObsidianExportError",
+    "export_architecture_to_obsidian",
     "export_session_to_obsidian",
     "export_sessions_to_obsidian",
     "resolve_paths",

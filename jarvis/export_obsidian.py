@@ -435,6 +435,8 @@ class SessionInputs:
     summary_text: str = ""
     decisions: list[dict[str, Any]] = field(default_factory=list)
     action_items: list[dict[str, Any]] = field(default_factory=list)
+    architecture_md: str = ""
+    architecture: dict[str, Any] = field(default_factory=dict)
     bookmarks: list[dict[str, Any]] = field(default_factory=list)
     topics: list[str] = field(default_factory=list)              # raw strings, post-LLM
     md_path: Path | None = None                                  # for transcript extraction
@@ -480,6 +482,18 @@ def _load_session_inputs(session_dir: Path, session_id: str) -> SessionInputs:
     actions_path = session_dir / f"{session_id}.action_items.json"
     inputs.action_items = _load_json_list(actions_path)
 
+    architecture_md_path = session_dir / f"{session_id}.architecture.md"
+    if architecture_md_path.exists():
+        try:
+            inputs.architecture_md = architecture_md_path.read_text(
+                encoding="utf-8"
+            ).strip()
+        except OSError:
+            pass
+
+    architecture_json_path = session_dir / f"{session_id}.architecture.json"
+    inputs.architecture = _load_json_object(architecture_json_path)
+
     speakers_path = session_dir / f"{session_id}.speakers.toml"
     inputs.speakers_map = _load_speakers_toml(speakers_path)
 
@@ -502,6 +516,18 @@ def _load_json_list(path: Path) -> list[dict[str, Any]]:
     if not isinstance(data, list):
         return []
     return [d for d in data if isinstance(d, dict)]
+
+
+def _load_json_object(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return data
 
 
 def _load_speakers_toml(path: Path) -> dict[str, str]:
@@ -1148,6 +1174,142 @@ def _render_action_items(
     return "\n".join(parts)
 
 
+def _render_architecture_section(
+    architecture: dict[str, Any],
+    architecture_md: str,
+    lookup: dict[str, Participant],
+) -> str:
+    """Render the architecture second-pass output into stable Obsidian markdown."""
+    if not architecture:
+        return architecture_md.strip() + "\n" if architecture_md.strip() else ""
+
+    parts = ["## Architecture", ""]
+
+    topics = _dict_items(architecture.get("architecture_topics"))
+    if topics:
+        parts.extend(["### Architecture Topics", ""])
+        for item in topics:
+            title = str(item.get("title") or "").strip()
+            summary = str(item.get("summary") or "").strip()
+            if not title and not summary:
+                continue
+            bits = [f"- **{item.get('id') or '?'}**"]
+            if title:
+                bits.append(f"— {_wikilink_names_in_text(title, lookup)}")
+            if summary:
+                bits.append(f"— {_wikilink_names_in_text(summary, lookup)}")
+            _append_architecture_metadata(bits, item, lookup)
+            parts.append(" ".join(bits))
+        parts.append("")
+
+    decisions = _dict_items(architecture.get("architecture_decisions"))
+    if decisions:
+        parts.extend(["### Decisions And Pending Decisions", ""])
+        for item in decisions:
+            text = str(item.get("text") or "").strip()
+            if not text:
+                continue
+            bits = [
+                f"- **{item.get('id') or '?'}**",
+                f"— {_wikilink_names_in_text(text, lookup)}",
+            ]
+            status = str(item.get("status") or "").strip()
+            if status:
+                bits.append(f"— status: {status}")
+            rationale = str(item.get("rationale") or "").strip()
+            if rationale:
+                bits.append(f"— {_wikilink_names_in_text(rationale, lookup)}")
+            _append_architecture_metadata(bits, item, lookup)
+            parts.append(" ".join(bits))
+        parts.append("")
+
+    risks = _dict_items(architecture.get("risks"))
+    if risks:
+        parts.extend(["### Risks And Trade-offs", ""])
+        for item in risks:
+            risk = str(item.get("risk") or "").strip()
+            if not risk:
+                continue
+            bits = [
+                f"- **{item.get('id') or '?'}**",
+                f"— {_wikilink_names_in_text(risk, lookup)}",
+            ]
+            impact = str(item.get("impact") or "").strip()
+            if impact:
+                bits.append(f"— impact: {_wikilink_names_in_text(impact, lookup)}")
+            mitigation = str(item.get("mitigation") or "").strip()
+            if mitigation:
+                bits.append(
+                    f"— mitigation: {_wikilink_names_in_text(mitigation, lookup)}"
+                )
+            _append_architecture_metadata(bits, item, lookup)
+            parts.append(" ".join(bits))
+        parts.append("")
+
+    tasks = _dict_items(architecture.get("architecture_tasks"))
+    if tasks:
+        parts.extend(["### Architecture Tasks", ""])
+        for item in tasks:
+            task = str(item.get("task") or "").strip()
+            if not task:
+                continue
+            bits = [f"- [ ] {_wikilink_names_in_text(task, lookup)}"]
+            priority = str(item.get("priority") or "").strip()
+            if priority:
+                bits.append(f"[priority:: {priority}]")
+            due = str(item.get("due") or "").strip()
+            if due:
+                bits.append(f"[due:: {due}]")
+            rationale = str(item.get("rationale") or "").strip()
+            if rationale:
+                bits.append(f"— {_wikilink_names_in_text(rationale, lookup)}")
+            _append_architecture_metadata(bits, item, lookup)
+            parts.append(" ".join(bits))
+        parts.append("")
+
+    questions = _dict_items(architecture.get("open_questions"))
+    if questions:
+        parts.extend(["### Open Questions", ""])
+        for item in questions:
+            question = str(item.get("question") or "").strip()
+            if not question:
+                continue
+            bits = [
+                f"- **{item.get('id') or '?'}**",
+                f"— {_wikilink_names_in_text(question, lookup)}",
+            ]
+            why = str(item.get("why_it_matters") or "").strip()
+            if why:
+                bits.append(f"— {_wikilink_names_in_text(why, lookup)}")
+            _append_architecture_metadata(bits, item, lookup)
+            parts.append(" ".join(bits))
+        parts.append("")
+
+    return "\n".join(parts).rstrip() + "\n"
+
+
+def _dict_items(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _append_architecture_metadata(
+    bits: list[str],
+    item: dict[str, Any],
+    lookup: dict[str, Participant],
+) -> None:
+    evidence = str(item.get("evidence") or "").strip()
+    if evidence:
+        bits.append(f"— evidence: {evidence}")
+    owner = str(item.get("owner") or "").strip()
+    if owner:
+        bits.append(f"— owner: {_wikilink_name(owner, lookup)}")
+    ts = str(item.get("source_ts") or "").strip()
+    if ts:
+        bits.append(f"`[{ts}]`")
+
+
 def _render_participants_section(participants: list[Participant]) -> str:
     if not participants:
         return ""
@@ -1207,6 +1369,11 @@ def _render_meeting_note(
         _render_participants_section(participants),
         _render_decisions(inputs.decisions, body_lookup),
         _render_action_items(inputs.action_items, body_lookup),
+        _render_architecture_section(
+            inputs.architecture,
+            inputs.architecture_md,
+            body_lookup,
+        ),
         _render_bookmarks(inputs.bookmarks, body_lookup),
         _embed_transcript(transcript_linked, transcript_mode),
     ]

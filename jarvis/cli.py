@@ -451,6 +451,24 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--architecture", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: generate or regenerate only "
+            "`<session>.architecture.md` and `<session>.architecture.json` "
+            "for SESSION_ID. Reads the existing transcript/summary artifacts "
+            "as context but does not rewrite summaries, decisions, action "
+            "items, topics, hashes, RAG, or Obsidian notes."
+        ),
+    )
+    p.add_argument(
+        "--architecture-all", action="store_true",
+        help=(
+            "Standalone mode: run --architecture for every session under "
+            "`paths.sessions_dir`. Useful to backfill architecture artifacts "
+            "for older sessions without modifying existing summaries or exports."
+        ),
+    )
+    p.add_argument(
         "--no-summarize", action="store_true",
         help=(
             "Skip the auto-trigger of the summarize pipeline at session "
@@ -1785,6 +1803,96 @@ def main() -> None:
             "title into the RAG index."
         )
         sys.exit(0)
+
+    # --architecture / --architecture-all: architecture-only backfill.
+    # Writes only <session>.architecture.md + .architecture.json. It reads
+    # existing summary artifacts as context but does NOT rewrite summary,
+    # decisions, action items, topics, metrics/hash, RAG, or Obsidian notes.
+    if args.architecture or args.architecture_all:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        if args.llm_preset:
+            try:
+                _apply_llm_preset(cfg, args.llm_preset)
+            except KeyError as e:
+                print(f"❌ {e.args[0] if e.args else e}")
+                sys.exit(2)
+
+        from .llm import (
+            LLMAuthError,
+            LLMConfigError,
+            LLMError,
+            LLMRateLimitError,
+            LLMTransportError,
+        )
+        from .pipelines.summarize import (
+            SummarizeError,
+            summarize_architecture_session,
+        )
+
+        def _run_architecture(session_id: str) -> str:
+            try:
+                result = summarize_architecture_session(cfg, session_id)
+                return "skipped" if result.skipped else "ok"
+            except FileNotFoundError as e:
+                print(f"❌ {session_id}: {e}")
+            except SummarizeError as e:
+                print(f"❌ {session_id}: Architecture: {e}")
+            except LLMAuthError as e:
+                print(f"❌ Auth: {e}")
+                raise
+            except LLMConfigError as e:
+                print(f"❌ Config: {e}")
+                raise
+            except LLMRateLimitError as e:
+                print(f"⚠️  {session_id}: Rate limited: {e}")
+            except LLMTransportError as e:
+                print(f"⚠️  {session_id}: Transport: {e}")
+            except LLMError as e:
+                print(f"❌ {session_id}: LLM error: {e}")
+            return "failed"
+
+        if args.architecture:
+            try:
+                status = _run_architecture(args.architecture)
+            except (LLMAuthError, LLMConfigError):
+                sys.exit(2)
+            sys.exit(0 if status in {"ok", "skipped"} else 3)
+
+        from .storage import list_sessions
+
+        entries = list_sessions(
+            cfg.paths.sessions_dir,
+            people_path=cfg.paths.resolve_people_file(),
+        )
+        if not entries:
+            print(f"⚠️  No sessions found under {cfg.paths.sessions_dir}")
+            sys.exit(0)
+
+        ok_count = 0
+        skipped_count = 0
+        fail_count = 0
+        try:
+            for entry in entries:
+                status = _run_architecture(entry.session_id)
+                if status == "ok":
+                    ok_count += 1
+                elif status == "skipped":
+                    skipped_count += 1
+                else:
+                    fail_count += 1
+        except (LLMAuthError, LLMConfigError):
+            sys.exit(2)
+        print(
+            f"✓ Architecture backfill complete: {ok_count} succeeded, "
+            f"{skipped_count} skipped, {fail_count} failed."
+        )
+        sys.exit(0 if fail_count == 0 else 3)
 
     # --summarize / --re-summarize: standalone post-session pipeline (§5.18).
     # Reads <session>.md + <session>.json, sends them through the configured

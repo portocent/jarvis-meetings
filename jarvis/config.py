@@ -359,6 +359,23 @@ class LLMConfig:
 
 
 @dataclass
+class ArchitectureSummarizeConfig:
+    """Second-pass architecture analysis generated after the main summary."""
+
+    # Run a focused architecture pass after the normal summary. Enabled by
+    # default because the artifact is part of the user's summary workflow.
+    enabled: bool = True
+
+    # Max tokens for the architecture response. 0 = inherit the effective
+    # summarize output cap.
+    max_output_tokens: int = 0
+
+    # Override for the architecture system prompt template. Empty = use the
+    # built-in default in `jarvis.pipelines.summarize`.
+    system_prompt: str = ""
+
+
+@dataclass
 class SummarizeConfig:
     """Post-session summarize pipeline (§5.18).
 
@@ -368,6 +385,7 @@ class SummarizeConfig:
       - `<session>.summary.md`           — flowing narrative
       - `<session>.decisions.json`       — structured list
       - `<session>.action_items.json`    — structured list
+      - `<session>.architecture.md/json` — architecture-focused second pass
       - `<session>.summary.metrics.json` — tokens, cost, latency, retries
       - `<session>.summary.hash`         — sha256 of transcript for idempotency
 
@@ -410,6 +428,10 @@ class SummarizeConfig:
     # default in `jarvis.pipelines.summarize`. The string supports the
     # `{language}` placeholder.
     system_prompt: str = ""
+
+    architecture: ArchitectureSummarizeConfig = field(
+        default_factory=ArchitectureSummarizeConfig
+    )
 
 
 @dataclass

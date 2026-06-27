@@ -7,6 +7,8 @@ a JSON schema, and writes back to the same session folder:
     <session>.summary.md             ← flowing narrative (200-400 words)
     <session>.decisions.json         ← [{id, text, owner, context, source_ts}]
     <session>.action_items.json      ← [{id, task, assignee, due, source_ts, source_speaker}]
+    <session>.architecture.md        ← architecture-focused brief
+    <session>.architecture.json      ← architecture topics / decisions / tasks
     <session>.summary.metrics.json   ← {provider, model, tokens, cost, latency, retries}
     <session>.summary.hash           ← sha256(transcript) for idempotency
 
@@ -29,7 +31,7 @@ import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -82,6 +84,60 @@ class _Payload(BaseModel):
     topics: list[str] = Field(default_factory=list)
 
 
+class _ArchitectureTopic(BaseModel):
+    id: str
+    title: str
+    summary: str
+    evidence: Literal["explicit", "inferred"]
+    source_ts: str | None = None
+
+
+class _ArchitectureDecision(BaseModel):
+    id: str
+    text: str
+    status: Literal["decided", "proposed", "pending"]
+    evidence: Literal["explicit", "inferred"]
+    rationale: str | None = None
+    owner: str | None = None
+    source_ts: str | None = None
+
+
+class _ArchitectureTask(BaseModel):
+    id: str
+    task: str
+    priority: Literal["high", "medium", "low"]
+    rationale: str
+    evidence: Literal["explicit", "inferred"]
+    owner: str | None = None
+    due: str | None = None
+    source_ts: str | None = None
+
+
+class _ArchitectureRisk(BaseModel):
+    id: str
+    risk: str
+    impact: str
+    mitigation: str | None = None
+    evidence: Literal["explicit", "inferred"]
+    source_ts: str | None = None
+
+
+class _ArchitectureQuestion(BaseModel):
+    id: str
+    question: str
+    why_it_matters: str
+    evidence: Literal["explicit", "inferred"]
+    source_ts: str | None = None
+
+
+class _ArchitecturePayload(BaseModel):
+    architecture_topics: list[_ArchitectureTopic] = Field(default_factory=list)
+    architecture_decisions: list[_ArchitectureDecision] = Field(default_factory=list)
+    architecture_tasks: list[_ArchitectureTask] = Field(default_factory=list)
+    risks: list[_ArchitectureRisk] = Field(default_factory=list)
+    open_questions: list[_ArchitectureQuestion] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Result + custom exceptions
 # ---------------------------------------------------------------------------
@@ -112,6 +168,19 @@ class SummaryResult:
     metrics: SummaryMetrics
     outputs: dict[str, Path]  # kind → path written
     topics: list[str] = field(default_factory=list)
+    architecture_md: str = ""
+    architecture: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ArchitectureResult:
+    architecture_md: str
+    architecture: dict[str, Any]
+    outputs: dict[str, Path]
+    response: Response
+    retries: int = 0
+    schema_errors: list[str] = field(default_factory=list)
+    skipped: bool = False
 
 
 class SummarizeError(Exception):
@@ -202,6 +271,126 @@ EXISTING TOPICS (re-use these when relevant; one per line):
 
 _USER_PROMPT_TEMPLATE = """Meeting transcript follows. Produce the summary and the JSON as instructed.
 
+{transcript_md}"""
+
+
+DEFAULT_ARCHITECTURE_SYSTEM_PROMPT = """You are a senior software architect reviewing a meeting transcript for architecture-relevant content.
+
+Output language: {language}.
+
+Your job:
+- Detect architecture topics, risks, trade-offs, decisions, pending decisions, and concrete architecture tasks.
+- Include both explicit meeting content and useful architect-level inferences.
+- NEVER present inferred recommendations as decisions that were already made.
+- Mark every item with "evidence": "explicit" or "inferred".
+- Prefer source timestamps when the transcript provides them; otherwise use null.
+- Speaker names should match the transcript when an owner is known.
+- If the meeting does not contain meaningful architecture-relevant content,
+  return ALL JSON arrays empty. Do NOT invent architecture work from generic
+  project management, scheduling, status updates, bug triage, or low-level
+  implementation details unless they materially affect system design,
+  cross-service contracts, non-functional requirements, technology choices,
+  integration boundaries, data flows, security, scalability, reliability,
+  deployment architecture, or long-term technical debt.
+
+OUTPUT FORMAT (STRICT — follow exactly):
+
+1. First, a markdown architecture brief in {language}. Use these sections when relevant:
+   # Architecture Brief
+   ## Architecture Topics
+   ## Decisions And Pending Decisions
+   ## Risks And Trade-offs
+   ## Architecture Tasks
+   ## Open Questions
+
+2. Then, on its own line, the literal separator:
+{separator}
+
+3. Then, ONE JSON object — and nothing else after it — with this exact shape:
+
+{{
+  "architecture_topics": [
+    {{
+      "id": "at1",
+      "title": "Short architecture topic title (in {language})",
+      "summary": "Why this is architecturally relevant (in {language})",
+      "evidence": "explicit OR inferred",
+      "source_ts": "Timestamp HH:MM:SS OR null"
+    }}
+  ],
+  "architecture_decisions": [
+    {{
+      "id": "ad1",
+      "text": "Decision made or decision candidate (in {language})",
+      "status": "decided OR proposed OR pending",
+      "evidence": "explicit OR inferred",
+      "rationale": "Context or trade-off behind it (in {language}) OR null",
+      "owner": "Speaker name OR null",
+      "source_ts": "Timestamp HH:MM:SS OR null"
+    }}
+  ],
+  "architecture_tasks": [
+    {{
+      "id": "aa1",
+      "task": "Concrete task for the architect or architecture track (in {language})",
+      "priority": "high OR medium OR low",
+      "rationale": "Why this task matters (in {language})",
+      "evidence": "explicit OR inferred",
+      "owner": "Speaker name OR null",
+      "due": "Explicit due date if mentioned OR null",
+      "source_ts": "Timestamp HH:MM:SS OR null"
+    }}
+  ],
+  "risks": [
+    {{
+      "id": "ar1",
+      "risk": "Architecture risk, constraint, or technical debt (in {language})",
+      "impact": "Expected impact if ignored (in {language})",
+      "mitigation": "Potential mitigation (in {language}) OR null",
+      "evidence": "explicit OR inferred",
+      "source_ts": "Timestamp HH:MM:SS OR null"
+    }}
+  ],
+  "open_questions": [
+    {{
+      "id": "aq1",
+      "question": "Question the architect should resolve (in {language})",
+      "why_it_matters": "Why it affects architecture or delivery (in {language})",
+      "evidence": "explicit OR inferred",
+      "source_ts": "Timestamp HH:MM:SS OR null"
+    }}
+  ]
+}}
+
+RULES:
+- The markdown brief AND JSON values must be in {language}.
+- If a category has no relevant items, return an empty list for it.
+- If there is no meaningful architecture-relevant content, return empty lists
+  for EVERY category. A short markdown note saying no architecture content was
+  detected is acceptable before the separator.
+- Use sequential ids with prefixes: at, ad, aa, ar, aq.
+- Do NOT wrap the JSON in ```code fences```.
+- Do NOT add text after the JSON object.
+"""
+
+
+_ARCHITECTURE_USER_PROMPT_TEMPLATE = """Analyze this meeting for architecture-relevant content.
+
+Use the transcript as the source of truth. The existing summary artifacts are context only.
+
+EXISTING SUMMARY:
+{summary_md}
+
+EXISTING DECISIONS JSON:
+{decisions_json}
+
+EXISTING ACTION ITEMS JSON:
+{actions_json}
+
+EXISTING TOPICS JSON:
+{topics_json}
+
+MEETING TRANSCRIPT:
 {transcript_md}"""
 
 
@@ -318,32 +507,125 @@ def summarize_session(
         printer=printer,
     )
 
+    architecture_md = ""
+    architecture_payload: _ArchitecturePayload | None = None
+    arch_response: Response | None = None
+    arch_retries = 0
+    arch_schema_errors: list[str] = []
+    if cfg.summarize.architecture.enabled:
+        # The architecture pass is a SECONDARY artifact: it must never sink
+        # the (already generated and paid-for) primary summary. We therefore
+        # run it best-effort — any failure (schema retries exhausted, rate
+        # limit, transport error, …) is logged and we continue to write the
+        # summary, mirroring how RAG indexing / Obsidian export degrade.
+        arch_max_out = cfg.summarize.architecture.max_output_tokens or max_out
+        # Guardrail: the architecture input is the full transcript PLUS the
+        # summary artifacts, so it can be larger than the summary call.
+        # Estimate (~4 chars/token) and skip if it would blow past max_in.
+        arch_est_tokens = (
+            len(transcript_md)
+            + len(summary_md)
+            + sum(len(d.text or "") for d in payload.decisions)
+            + sum(len(a.task or "") for a in payload.action_items)
+        ) // 4
+        if arch_est_tokens > max_in:
+            printer(
+                f"   • architecture: skipped for {session_id} "
+                f"(estimated {arch_est_tokens:,} input tokens exceeds "
+                f"max_input_tokens={max_in:,})"
+            )
+        else:
+            printer(f"🏛️  Analyzing architecture for {session_id} ...")
+            try:
+                (
+                    architecture_md,
+                    architecture_payload,
+                    arch_response,
+                    arch_retries,
+                    arch_schema_errors,
+                ) = _generate_architecture_brief(
+                    client,
+                    cfg=cfg,
+                    language=language,
+                    transcript_md=transcript_md,
+                    summary_md=summary_md,
+                    payload=payload,
+                    max_output_tokens=arch_max_out,
+                    max_retries=cfg.summarize.max_retries,
+                    printer=printer,
+                )
+            except (SummarizeError, LLMError) as e:
+                architecture_md = ""
+                architecture_payload = None
+                arch_response = None
+                printer(
+                    f"⚠️  Architecture pass failed for {session_id} "
+                    f"(summary is unaffected): {e}"
+                )
+            else:
+                if not _architecture_payload_has_content(architecture_payload):
+                    _remove_architecture_outputs(session_dir, session_id)
+                    architecture_md = ""
+                    architecture_payload = None
+                    printer(
+                        f"   • architecture: skipped for {session_id} "
+                        f"(no architecture-relevant content detected)"
+                    )
+
     metrics = SummaryMetrics(
         provider=cfg.llm.provider,
         model=response.model,
-        input_tokens=response.input_tokens,
-        output_tokens=response.output_tokens,
-        cache_read_tokens=response.cache_read_tokens,
-        cache_creation_tokens=response.cache_creation_tokens,
-        cost_usd=response.cost_usd,
-        latency_ms=response.latency_ms,
-        retries=retries,
-        schema_errors=schema_errors,
+        input_tokens=(
+            response.input_tokens
+            + (arch_response.input_tokens if arch_response else 0)
+        ),
+        output_tokens=(
+            response.output_tokens
+            + (arch_response.output_tokens if arch_response else 0)
+        ),
+        cache_read_tokens=(
+            response.cache_read_tokens
+            + (arch_response.cache_read_tokens if arch_response else 0)
+        ),
+        cache_creation_tokens=(
+            response.cache_creation_tokens
+            + (arch_response.cache_creation_tokens if arch_response else 0)
+        ),
+        cost_usd=_sum_optional_costs(
+            response.cost_usd,
+            arch_response.cost_usd if arch_response else None,
+        ),
+        latency_ms=(
+            response.latency_ms
+            + (arch_response.latency_ms if arch_response else 0.0)
+        ),
+        retries=retries + arch_retries,
+        schema_errors=schema_errors + arch_schema_errors,
         transcript_chars=len(transcript_md),
         transcript_sha256=transcript_hash,
         timestamp=time.time(),
     )
 
     outputs = _write_outputs(
-        session_dir, session_id, summary_md, payload, metrics, transcript_hash
+        session_dir,
+        session_id,
+        summary_md,
+        payload,
+        metrics,
+        transcript_hash,
+        architecture_md=architecture_md,
+        architecture_payload=architecture_payload,
     )
 
+    # Report the COMBINED summary + architecture cost (metrics already
+    # aggregates both passes) so the printed total matches metrics.json.
+    arch_suffix = " (incl. architecture)" if arch_response is not None else ""
     printer(
-        f"✓ Summary written for {session_id}: "
-        f"{response.input_tokens} in / {response.output_tokens} out, "
-        f"{response.latency_ms:.0f} ms"
-        + (f", ${response.cost_usd:.4f}" if response.cost_usd else "")
-        + (f", {retries} retry/ies" if retries else "")
+        f"✓ Summary written for {session_id}{arch_suffix}: "
+        f"{metrics.input_tokens} in / {metrics.output_tokens} out, "
+        f"{metrics.latency_ms:.0f} ms"
+        + (f", ${metrics.cost_usd:.4f}" if metrics.cost_usd else "")
+        + (f", {metrics.retries} retry/ies" if metrics.retries else "")
     )
     for kind, path in outputs.items():
         printer(f"   • {kind}: {path}")
@@ -358,6 +640,116 @@ def summarize_session(
         metrics=metrics,
         outputs=outputs,
         topics=list(payload.topics),
+        architecture_md=architecture_md,
+        architecture=architecture_payload.model_dump() if architecture_payload else {},
+    )
+
+
+def summarize_architecture_session(
+    cfg: Config,
+    session_id: str,
+    *,
+    client: LLMClient | None = None,
+    printer: Callable[[str], None] = print,
+) -> ArchitectureResult:
+    """Generate only `<session>.architecture.md/json` for an existing session.
+
+    This is intentionally independent from `summarize_session()` idempotency:
+    it never rewrites the existing summary, decisions, action items, topics,
+    metrics, hash, RAG index, or Obsidian notes. It is meant for backfilling
+    architecture artifacts across older sessions.
+    """
+    session_dir = resolve_session_dir(cfg.paths.sessions_dir, session_id)
+    transcript_path = session_dir / f"{session_id}.md"
+    metadata_path = session_dir / f"{session_id}.json"
+
+    if not transcript_path.exists():
+        raise FileNotFoundError(
+            f"Transcript not found at {transcript_path}. "
+            f"Has the session been finalized?"
+        )
+
+    transcript_md = transcript_path.read_text(encoding="utf-8")
+    language = cfg.summarize.language
+    if language.strip().lower() == "auto":
+        language = _detect_language(metadata_path) or "the transcript language"
+
+    max_in = cfg.summarize.max_input_tokens or cfg.llm.max_input_tokens
+    max_out = (
+        cfg.summarize.architecture.max_output_tokens
+        or cfg.summarize.max_output_tokens
+        or cfg.llm.max_output_tokens
+    )
+
+    est_tokens = len(transcript_md) // 4
+    if est_tokens > max_in:
+        raise SummarizeError(
+            f"Transcript estimated at {est_tokens:,} tokens, which exceeds "
+            f"max_input_tokens={max_in:,}. Split the session or raise the "
+            f"summarize max input token limit before generating architecture."
+        )
+
+    summary_md = _load_optional_text(session_dir / f"{session_id}.summary.md")
+    payload = _load_existing_payload(session_dir, session_id)
+
+    client = client or make_client(cfg)
+    printer(
+        f"🏛️  Generating architecture artifacts for {session_id} "
+        f"(≈{est_tokens:,} input tokens, lang={language}) ..."
+    )
+    architecture_md, architecture_payload, response, retries, schema_errors = (
+        _generate_architecture_brief(
+            client,
+            cfg=cfg,
+            language=language,
+            transcript_md=transcript_md,
+            summary_md=summary_md,
+            payload=payload,
+            max_output_tokens=max_out,
+            max_retries=cfg.summarize.max_retries,
+            printer=printer,
+        )
+    )
+    if not _architecture_payload_has_content(architecture_payload):
+        _remove_architecture_outputs(session_dir, session_id)
+        printer(
+            f"↷ Architecture skipped for {session_id}: "
+            f"no architecture-relevant content detected. No files written."
+        )
+        return ArchitectureResult(
+            architecture_md="",
+            architecture={},
+            outputs={},
+            response=response,
+            retries=retries,
+            schema_errors=schema_errors,
+            skipped=True,
+        )
+
+    outputs = _write_architecture_outputs(
+        session_dir,
+        session_id,
+        architecture_md,
+        architecture_payload,
+    )
+
+    printer(
+        f"✓ Architecture written for {session_id}: "
+        f"{response.input_tokens} in / {response.output_tokens} out, "
+        f"{response.latency_ms:.0f} ms"
+        + (f", ${response.cost_usd:.4f}" if response.cost_usd else "")
+        + (f", {retries} retry/ies" if retries else "")
+    )
+    for kind, path in outputs.items():
+        printer(f"   • {kind}: {path}")
+
+    return ArchitectureResult(
+        architecture_md=architecture_md,
+        architecture=architecture_payload.model_dump(),
+        outputs=outputs,
+        response=response,
+        retries=retries,
+        schema_errors=schema_errors,
     )
 
 
@@ -578,6 +970,147 @@ def _detect_language(metadata_path: Path) -> str | None:
     return canonical.get(str(lang).strip().lower(), str(lang))
 
 
+def _sum_optional_costs(*costs: float | None) -> float | None:
+    present = [c for c in costs if c is not None]
+    if not present:
+        return None
+    return sum(present)
+
+
+def _load_optional_text(path: Path) -> str:
+    if not path.exists():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _load_existing_payload(session_dir: Path, session_id: str) -> _Payload:
+    """Load existing summary structured artifacts without rewriting them."""
+    decisions: list[_Decision] = []
+    for item in _load_json_dict_list(session_dir / f"{session_id}.decisions.json"):
+        try:
+            decisions.append(_Decision.model_validate(item))
+        except ValidationError:
+            continue
+    actions: list[_ActionItem] = []
+    for item in _load_json_dict_list(session_dir / f"{session_id}.action_items.json"):
+        try:
+            actions.append(_ActionItem.model_validate(item))
+        except ValidationError:
+            continue
+    topics = _load_json_string_list(session_dir / f"{session_id}.topics.json")
+    return _Payload(decisions=decisions, action_items=actions, topics=topics)
+
+
+def _load_json_dict_list(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _load_json_string_list(path: Path) -> list[str]:
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        text = str(item or "").strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def _generate_architecture_brief(
+    client: LLMClient,
+    *,
+    cfg: Config,
+    language: str,
+    transcript_md: str,
+    summary_md: str,
+    payload: _Payload,
+    max_output_tokens: int,
+    max_retries: int,
+    printer: Callable[[str], None],
+) -> tuple[str, _ArchitecturePayload, Response, int, list[str]]:
+    """Run the architecture-focused second pass over a summarized session."""
+    system_prompt = (
+        cfg.summarize.architecture.system_prompt
+        or DEFAULT_ARCHITECTURE_SYSTEM_PROMPT
+    ).format(
+        language=language,
+        separator=JSON_SEPARATOR,
+    )
+    user_prompt = _ARCHITECTURE_USER_PROMPT_TEMPLATE.format(
+        summary_md=summary_md,
+        decisions_json=json.dumps(
+            [d.model_dump() for d in payload.decisions],
+            ensure_ascii=False,
+            indent=2,
+        ),
+        actions_json=json.dumps(
+            [a.model_dump() for a in payload.action_items],
+            ensure_ascii=False,
+            indent=2,
+        ),
+        topics_json=json.dumps(list(payload.topics), ensure_ascii=False, indent=2),
+        transcript_md=transcript_md,
+    )
+
+    errors: list[str] = []
+    prompt = user_prompt
+    last_response: Response | None = None
+    last_error: str | None = None
+
+    for attempt in range(max_retries + 1):
+        if attempt > 0:
+            printer(
+                f"   ↻ Retry {attempt}/{max_retries} after architecture schema error..."
+            )
+            prompt = (
+                f"{user_prompt}\n\n"
+                f"--- IMPORTANT ---\n"
+                f"Your previous architecture response was invalid. "
+                f"Error: {last_error}\n"
+                f"Return ONLY the markdown architecture brief, then the "
+                f"literal separator `{JSON_SEPARATOR}` on its own line, "
+                f"then a single valid JSON object with the schema described "
+                f"in the system prompt. Do NOT include anything else."
+            )
+
+        last_response = _complete_with_transient_backoff(
+            client,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            max_output_tokens=max_output_tokens,
+            printer=printer,
+        )
+
+        try:
+            brief, arch_payload = _parse_architecture_response(last_response.text)
+            return brief, arch_payload, last_response, attempt, errors
+        except (SummarySchemaError, ValidationError) as e:
+            last_error = str(e)[:400]
+            errors.append(last_error)
+
+    raise SummarySchemaError(
+        f"LLM architecture response failed schema validation after "
+        f"{max_retries + 1} attempt(s). Last error: {last_error}"
+    )
+
+
 def _call_with_retries(
     client: LLMClient,
     *,
@@ -756,6 +1289,50 @@ def _parse_response(text: str) -> tuple[str, _Payload]:
     return summary, payload
 
 
+def _parse_architecture_response(text: str) -> tuple[str, _ArchitecturePayload]:
+    """Split an architecture brief response and validate its JSON tail."""
+    if JSON_SEPARATOR not in text:
+        raise SummarySchemaError(
+            f"Architecture response missing the `{JSON_SEPARATOR}` separator line. "
+            f"Got {len(text)} chars; first 200 chars: {text[:200]!r}"
+        )
+    brief, json_str = text.split(JSON_SEPARATOR, 1)
+    brief = brief.strip()
+    if not brief:
+        raise SummarySchemaError(
+            "Architecture brief (before the separator) is empty."
+        )
+
+    json_str = _CODE_FENCE_RE.sub("", json_str).strip()
+    if not json_str:
+        raise SummarySchemaError("Architecture JSON payload is empty.")
+
+    try:
+        raw = json.loads(json_str)
+    except json.JSONDecodeError as e:
+        raise SummarySchemaError(f"Architecture JSON decode error: {e}") from e
+
+    if not isinstance(raw, dict):
+        raise SummarySchemaError(
+            f"Architecture JSON payload must be an object, got {type(raw).__name__}."
+        )
+
+    payload = _ArchitecturePayload.model_validate(raw)
+    return brief, payload
+
+
+def _architecture_payload_has_content(payload: _ArchitecturePayload) -> bool:
+    return any(
+        (
+            payload.architecture_topics,
+            payload.architecture_decisions,
+            payload.architecture_tasks,
+            payload.risks,
+            payload.open_questions,
+        )
+    )
+
+
 def _write_outputs(
     session_dir: Path,
     session_id: str,
@@ -763,6 +1340,9 @@ def _write_outputs(
     payload: _Payload,
     metrics: SummaryMetrics,
     transcript_hash: str,
+    *,
+    architecture_md: str = "",
+    architecture_payload: _ArchitecturePayload | None = None,
 ) -> dict[str, Path]:
     """Persist all derived files atomically (write to tmp + rename)."""
     base = session_dir / session_id
@@ -799,6 +1379,15 @@ def _write_outputs(
         topics_path,
         json.dumps(list(payload.topics), indent=2, ensure_ascii=False) + "\n",
     )
+    if architecture_payload is not None:
+        architecture_outputs = _write_architecture_outputs(
+            session_dir,
+            session_id,
+            architecture_md,
+            architecture_payload,
+        )
+    else:
+        architecture_outputs = {}
     _atomic_write_text(
         metrics_path,
         json.dumps(asdict(metrics), indent=2, ensure_ascii=False) + "\n",
@@ -810,9 +1399,47 @@ def _write_outputs(
         "decisions": decisions_path,
         "action_items": actions_path,
         "topics": topics_path,
+        **architecture_outputs,
         "metrics": metrics_path,
         "hash": hash_path,
     }
+
+
+def _write_architecture_outputs(
+    session_dir: Path,
+    session_id: str,
+    architecture_md: str,
+    architecture_payload: _ArchitecturePayload,
+) -> dict[str, Path]:
+    base = session_dir / session_id
+    architecture_md_path = base.with_name(f"{session_id}.architecture.md")
+    architecture_json_path = base.with_name(f"{session_id}.architecture.json")
+
+    _atomic_write_text(architecture_md_path, architecture_md.rstrip() + "\n")
+    _atomic_write_text(
+        architecture_json_path,
+        json.dumps(
+            architecture_payload.model_dump(),
+            indent=2,
+            ensure_ascii=False,
+        ) + "\n",
+    )
+    return {
+        "architecture": architecture_md_path,
+        "architecture_json": architecture_json_path,
+    }
+
+
+def _remove_architecture_outputs(session_dir: Path, session_id: str) -> None:
+    base = session_dir / session_id
+    for path in (
+        base.with_name(f"{session_id}.architecture.md"),
+        base.with_name(f"{session_id}.architecture.json"),
+    ):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -823,11 +1450,14 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 __all__ = [
+    "DEFAULT_ARCHITECTURE_SYSTEM_PROMPT",
     "DEFAULT_SYSTEM_PROMPT",
     "JSON_SEPARATOR",
     "SummarizeError",
+    "ArchitectureResult",
     "SummaryMetrics",
     "SummaryResult",
     "SummarySchemaError",
+    "summarize_architecture_session",
     "summarize_session",
 ]

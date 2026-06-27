@@ -172,6 +172,8 @@ def session_factory(base_config: Config) -> Callable[..., Path]:
         summary: str | None = "A short test summary.",
         decisions: list[dict[str, Any]] | None = None,
         action_items: list[dict[str, Any]] | None = None,
+        architecture_md: str | None = None,
+        architecture: dict[str, Any] | None = None,
         topics: list[str] | None = None,
         bookmarks: list[dict[str, Any]] | None = None,
         transcript_md: str | None = None,
@@ -219,6 +221,16 @@ def session_factory(base_config: Config) -> Callable[..., Path]:
         if action_items is not None:
             (sdir / f"{session_id}.action_items.json").write_text(
                 json.dumps(action_items, indent=2), encoding="utf-8"
+            )
+
+        if architecture_md is not None:
+            (sdir / f"{session_id}.architecture.md").write_text(
+                architecture_md, encoding="utf-8"
+            )
+
+        if architecture is not None:
+            (sdir / f"{session_id}.architecture.json").write_text(
+                json.dumps(architecture, indent=2), encoding="utf-8"
             )
 
         if topics is not None:

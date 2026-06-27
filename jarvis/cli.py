@@ -246,6 +246,28 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--export-architecture", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: write ONLY a standalone architecture note for "
+            "SESSION_ID into `<vault>/<subfolder>/Architecture/`. The note "
+            "links back to the meeting note via a wikilink and NEVER creates "
+            "or rewrites the meeting / people / daily / topic notes, so it is "
+            "safe to use alongside an already-organized vault (no duplication "
+            "or reorganization). Skipped (no file) when the session has no "
+            "architecture content — generate it first with `--architecture`."
+        ),
+    )
+    p.add_argument(
+        "--export-architecture-all", action="store_true",
+        help=(
+            "Standalone mode: run --export-architecture for every session "
+            "under `paths.sessions_dir`. Honors `--since` / `--until` / "
+            "`--limit` and `--vault PATH`. Sessions without architecture "
+            "content are skipped. Only writes standalone Architecture notes; "
+            "existing meeting notes are left untouched."
+        ),
+    )
+    p.add_argument(
         "--reprocess-whisperx", metavar="SESSION_ID",
         help=(
             "Standalone mode: re-transcribe `<session>.mic.wav` + "
@@ -456,6 +478,29 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--architecture", metavar="SESSION_ID",
+        help=(
+            "Standalone mode: generate or regenerate only "
+            "`<session>.architecture.md` and `<session>.architecture.json` "
+            "for SESSION_ID. Reads the existing transcript/summary artifacts "
+            "as context but does not rewrite summaries, decisions, action "
+            "items, topics, hashes, RAG, or Obsidian notes. Use this to add "
+            "or refresh architecture artifacts: --summarize won't regenerate "
+            "them for an already-summarized session (its hash matches and the "
+            "run is skipped)."
+        ),
+    )
+    p.add_argument(
+        "--architecture-all", action="store_true",
+        help=(
+            "Standalone mode: run --architecture for every session under "
+            "`paths.sessions_dir`. Useful to backfill architecture artifacts "
+            "for older sessions without modifying existing summaries or exports. "
+            "Sessions that already have `<session>.architecture.json` are "
+            "skipped (no LLM call); pass --force to regenerate them."
+        ),
+    )
+    p.add_argument(
         "--no-summarize", action="store_true",
         help=(
             "Skip the auto-trigger of the summarize pipeline at session "
@@ -627,7 +672,11 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--force", action="store_true",
-        help="Allow --init-config to overwrite an existing config.",
+        help=(
+            "Force overwrite/regeneration. With --init-config: overwrite an "
+            "existing config. With --architecture-all: regenerate sessions "
+            "that already have architecture artifacts instead of skipping them."
+        ),
     )
     p.add_argument(
         "--no-confirm", action="store_true",
@@ -1700,6 +1749,85 @@ def main() -> None:
                 print(f"      ✗ {sid}: {err}")
         sys.exit(0 if not batch.failures else 3)
 
+    # --export-architecture / --export-architecture-all: write standalone
+    # architecture notes that link back to the meeting note. Additive and
+    # non-destructive: never touches meeting/people/daily/topic notes, so it
+    # is safe alongside a hand-organized vault.
+    if args.export_architecture or args.export_architecture_all:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+
+        from .export_obsidian import (
+            ObsidianExportError,
+            export_architecture_to_obsidian,
+        )
+
+        def _run_export_architecture(session_id: str) -> str:
+            try:
+                result = export_architecture_to_obsidian(
+                    cfg, session_id, vault_override=args.vault
+                )
+            except FileNotFoundError as e:
+                print(f"❌ {session_id}: {e}")
+                return "failed"
+            except ObsidianExportError as e:
+                print(f"❌ {session_id}: Architecture export: {e}")
+                return "failed"
+            if result.skipped:
+                return "skipped"
+            print(f"   ✓ {session_id} → {result.path}")
+            return "ok"
+
+        if args.export_architecture:
+            status = _run_export_architecture(args.export_architecture)
+            if status == "skipped":
+                print(
+                    f"↷ {args.export_architecture}: no architecture content "
+                    f"(generate it with --architecture). Nothing written."
+                )
+            sys.exit(0 if status in {"ok", "skipped"} else 3)
+
+        from .storage import list_sessions
+
+        people_path = cfg.paths.resolve_people_file()
+        entries = list_sessions(
+            cfg.paths.sessions_dir,
+            since=args.since or "",
+            until=args.until or "",
+            people_path=people_path,
+        )
+        if args.limit and args.limit > 0:
+            entries = entries[: args.limit]
+        if not entries:
+            print(f"⚠️  No sessions found under {cfg.paths.sessions_dir}")
+            sys.exit(0)
+
+        print(
+            f"🏛️  Exporting standalone architecture notes for "
+            f"{len(entries)} session(s)..."
+        )
+        ok_count = 0
+        skipped_count = 0
+        fail_count = 0
+        for entry in entries:
+            status = _run_export_architecture(entry.session_id)
+            if status == "ok":
+                ok_count += 1
+            elif status == "skipped":
+                skipped_count += 1
+            else:
+                fail_count += 1
+        print(
+            f"✓ Architecture export complete: {ok_count} written, "
+            f"{skipped_count} skipped (no arch content), {fail_count} failed."
+        )
+        sys.exit(0 if fail_count == 0 else 3)
+
     # --set-title <id> [--title "..."]: rename an existing session by editing
     # `metadata.meeting_title` in the JSON and regenerating the derived
     # outputs (MD/TXT/SRT) via re_finalize_session(). Designed for the
@@ -1790,6 +1918,116 @@ def main() -> None:
             "title into the RAG index."
         )
         sys.exit(0)
+
+    # --architecture / --architecture-all: architecture-only backfill.
+    # Writes only <session>.architecture.md + .architecture.json. It reads
+    # existing summary artifacts as context but does NOT rewrite summary,
+    # decisions, action items, topics, metrics/hash, RAG, or Obsidian notes.
+    if args.architecture or args.architecture_all:
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        if args.llm_preset:
+            try:
+                _apply_llm_preset(cfg, args.llm_preset)
+            except KeyError as e:
+                print(f"❌ {e.args[0] if e.args else e}")
+                sys.exit(2)
+
+        from .llm import (
+            LLMAuthError,
+            LLMConfigError,
+            LLMError,
+            LLMRateLimitError,
+            LLMTransportError,
+        )
+        from .pipelines.summarize import (
+            SummarizeError,
+            summarize_architecture_session,
+        )
+        from .storage import resolve_session_dir
+
+        def _has_architecture(session_id: str) -> bool:
+            try:
+                sdir = resolve_session_dir(cfg.paths.sessions_dir, session_id)
+            except Exception:
+                return False
+            return (sdir / f"{session_id}.architecture.json").exists()
+
+        def _run_architecture(session_id: str) -> str:
+            try:
+                result = summarize_architecture_session(cfg, session_id)
+                return "skipped" if result.skipped else "ok"
+            except FileNotFoundError as e:
+                print(f"❌ {session_id}: {e}")
+            except SummarizeError as e:
+                print(f"❌ {session_id}: Architecture: {e}")
+            except LLMAuthError as e:
+                print(f"❌ Auth: {e}")
+                raise
+            except LLMConfigError as e:
+                print(f"❌ Config: {e}")
+                raise
+            except LLMRateLimitError as e:
+                print(f"⚠️  {session_id}: Rate limited: {e}")
+            except LLMTransportError as e:
+                print(f"⚠️  {session_id}: Transport: {e}")
+            except LLMError as e:
+                print(f"❌ {session_id}: LLM error: {e}")
+            return "failed"
+
+        if args.architecture:
+            try:
+                status = _run_architecture(args.architecture)
+            except (LLMAuthError, LLMConfigError):
+                sys.exit(2)
+            sys.exit(0 if status in {"ok", "skipped"} else 3)
+
+        from .storage import list_sessions
+
+        entries = list_sessions(
+            cfg.paths.sessions_dir,
+            people_path=cfg.paths.resolve_people_file(),
+        )
+        if not entries:
+            print(f"⚠️  No sessions found under {cfg.paths.sessions_dir}")
+            sys.exit(0)
+
+        ok_count = 0
+        skipped_count = 0
+        exists_count = 0
+        fail_count = 0
+        try:
+            for entry in entries:
+                # Skip sessions that already have architecture artifacts so
+                # re-running the backfill doesn't re-spend tokens. Pass
+                # --force to regenerate them.
+                if not args.force and _has_architecture(entry.session_id):
+                    exists_count += 1
+                    print(
+                        f"   ⏭️  {entry.session_id}: architecture already "
+                        f"exists (use --force to regenerate)"
+                    )
+                    continue
+                status = _run_architecture(entry.session_id)
+                if status == "ok":
+                    ok_count += 1
+                elif status == "skipped":
+                    skipped_count += 1
+                else:
+                    fail_count += 1
+        except (LLMAuthError, LLMConfigError):
+            sys.exit(2)
+        print(
+            f"✓ Architecture backfill complete: {ok_count} succeeded, "
+            f"{exists_count} already present, {skipped_count} skipped "
+            f"(no arch content), {fail_count} failed."
+        )
+        sys.exit(0 if fail_count == 0 else 3)
 
     # --summarize / --re-summarize: standalone post-session pipeline (§5.18).
     # Reads <session>.md + <session>.json, sends them through the configured

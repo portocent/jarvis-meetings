@@ -149,6 +149,12 @@ _SUMMARIZE_KEYS: dict[str, Any] = {
     "system_prompt": str,
 }
 
+_SUMMARIZE_ARCHITECTURE_KEYS: dict[str, Any] = {
+    "enabled": bool,
+    "max_output_tokens": int,
+    "system_prompt": str,
+}
+
 _UI_KEYS: dict[str, Any] = {
     "prompt_title_at_close": bool,
 }
@@ -161,6 +167,7 @@ _EXPORT_OBSIDIAN_KEYS: dict[str, Any] = {
     "people_subdir": str,
     "daily_subdir": str,
     "topics_subdir": str,
+    "architecture_subdir": str,
     "transcript_mode": str,
     "auto_on_summarize": bool,
 }
@@ -380,14 +387,31 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
 
     summarize_section = data.get("summarize")
     if summarize_section is not None:
-        _apply_section(
-            cfg.summarize,
-            summarize_section,
-            _SUMMARIZE_KEYS,
-            "summarize",
-            warnings,
-            overrides=ov,
-        )
+        if not isinstance(summarize_section, dict):
+            warnings.append("`[summarize]` must be a table; ignoring")
+        else:
+            scalar_only = {
+                k: v for k, v in summarize_section.items()
+                if k != "architecture"
+            }
+            _apply_section(
+                cfg.summarize,
+                scalar_only,
+                _SUMMARIZE_KEYS,
+                "summarize",
+                warnings,
+                overrides=ov,
+            )
+            architecture_section = summarize_section.get("architecture")
+            if architecture_section is not None:
+                _apply_section(
+                    cfg.summarize.architecture,
+                    architecture_section,
+                    _SUMMARIZE_ARCHITECTURE_KEYS,
+                    "summarize.architecture",
+                    warnings,
+                    overrides=ov,
+                )
 
     rag_section = data.get("rag")
     if rag_section is not None:
@@ -752,6 +776,17 @@ proper_nouns = [
 # JSON payload (next attempt includes the error message for correction).
 # max_retries = 2
 
+# Architecture-focused second pass. It runs after the normal summary
+# and writes `<session>.architecture.md` plus `<session>.architecture.json`.
+# The brief highlights architecture topics, risks, decisions, pending
+# questions, and specific architecture tasks, including useful inferred
+# work clearly marked as inferred.
+#
+# [summarize.architecture]
+# enabled = true
+# max_output_tokens = 0
+# system_prompt = ""
+
 
 [rag]
 # Cross-session semantic search (§5.19). Uses LEANN — a graph-based
@@ -910,6 +945,14 @@ proper_nouns = [
 # still appear in meeting frontmatter and inline links.
 # Default: "Topics"
 # topics_subdir = "Topics"
+
+# Standalone architecture notes, written ONLY by --export-architecture /
+# --export-architecture-all. Each `Architecture/<date title> (Architecture).md`
+# links back to its meeting note via a wikilink and is never touched by the
+# regular meeting export, so it is safe alongside an already-organized vault
+# (no duplication / reorganization). Set to "" to disable.
+# Default: "Architecture"
+# architecture_subdir = "Architecture"
 
 # How to embed the transcript in each meeting note.
 #   "collapsed"     → folded `> [!example]-` callout (RECOMMENDED).

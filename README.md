@@ -535,6 +535,8 @@ Every session lives in its own folder under `~/Jarvis_Logs/sessions/`:
         ├── session_*.decisions.json     ← extracted decisions (after --summarize)
         ├── session_*.action_items.json  ← extracted action items (after --summarize)
         ├── session_*.topics.json        ← topic labels (after --summarize; used by Obsidian export)
+        ├── session_*.architecture.md    ← architecture brief (after --summarize / --architecture; only if arch-relevant)
+        ├── session_*.architecture.json  ← architecture topics/decisions/risks/tasks/questions (same condition)
         ├── session_*.summary.metrics.json ← LLM call cost/tokens/latency (after --summarize)
         ├── session_*.summary.hash       ← sha256 of transcript for idempotency (after --summarize)
         └── session_*.json.bak.<ts>      ← defensive backup if --reprocess-whisperx / --reprocess-pyannote was run
@@ -1777,8 +1779,17 @@ the same session folder:
 | `<session>.decisions.json` | `[{id, text, owner, context, source_ts}]` |
 | `<session>.action_items.json` | `[{id, task, assignee, due, source_ts, source_speaker}]` |
 | `<session>.topics.json` | List of 3-5 short topic strings (`["AWS migration", "Q3 roadmap", …]`) — used by the Obsidian exporter to build `Topics/<name>.md` nodes |
-| `<session>.summary.metrics.json` | `{provider, model, tokens, cost, latency, retries, schema_errors, ...}` |
+| `<session>.architecture.md` | Architecture-focused brief (topics, risks/trade-offs, decisions, open questions, tasks). Written only when the meeting has architecture-relevant content. See `[summarize.architecture]` |
+| `<session>.architecture.json` | `{architecture_topics, architecture_decisions, architecture_tasks, risks, open_questions}` — each item tagged `evidence: explicit\|inferred` |
+| `<session>.summary.metrics.json` | `{provider, model, tokens, cost, latency, retries, schema_errors, ...}` (combined summary + architecture pass) |
 | `<session>.summary.hash` | sha256 of the transcript (for idempotency) |
+
+> The architecture pass is a **second LLM call** that runs after the summary
+> (enabled by default via `[summarize.architecture]`). It is best-effort — a
+> failure or "no architecture content" never blocks the primary summary. It
+> roughly doubles the tokens of a summarize run. Backfill older sessions with
+> `./jarvis-cli --architecture <id>` or `--architecture-all` without touching
+> their existing summaries.
 
 ### Trigger modes (default: manual)
 

@@ -45,6 +45,11 @@ from .detect import (
 )
 from .bookmarks import BookmarkListener
 from .capture import DualCapture
+from .recording_state import (
+    mark_processing,
+    mark_recording_start,
+    mark_recording_stop,
+)
 from .diarize import make_diarizer
 from .display import StatusDisplay
 from .transcribe import Transcriber
@@ -2417,6 +2422,7 @@ def main() -> None:
         sys.exit(1)
 
     state_stats["capture"] = capture
+    mark_recording_start(session_id, mode=args.mode)
     print(f"🎚️  Mode:   {args.mode.upper()}")
     print(f"🌐 Language: {cfg.whisper.language}")
     streams = []
@@ -2490,6 +2496,9 @@ def main() -> None:
         while state["running"] and capture.is_alive():
             time.sleep(0.5)
     finally:
+        # Capture is done; switch the Waybar indicator to "processing" while
+        # we transcribe/diarize, then clear it at the very end of this block.
+        mark_processing()
         bookmarks_listener.stop()
         display.stop()
         capture.stop()
@@ -2803,6 +2812,7 @@ def main() -> None:
                 )
             except LLMError as e:
                 printer(f"⚠️  Skip summarize: {e}")
+        mark_recording_stop()
         print("✅ Jarvis offline.")
 
 

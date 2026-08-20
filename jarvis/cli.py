@@ -5,8 +5,9 @@ Flow:
   2. (If interactive) ask for language with default `es`.
   3. Configure CUDA libs (no-op on macOS/Windows or without GPU).
   4. Detect audio devices + active window + source app.
-  5. Start Transcriber (loads the model) + DualCapture (two ffmpeg).
-  6. Wait for Ctrl+C, clean shutdown, drain queue, write outputs.
+  5. Start DualCapture (two ffmpeg). Live Transcriber is skipped when
+     `--mode single` + `--diarize whisperx` (GPU stays idle until close).
+  6. Wait for Ctrl+C, then WhisperX (or live drain + diarize) writes outputs.
 """
 
 from __future__ import annotations
@@ -70,7 +71,13 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--mode", choices=["batch", "single"], default="batch",
-        help="batch: live chunks split by silence (default). single: transcribe at the end.",
+        help=(
+            "batch: live chunks split by silence (default). "
+            "single: record only, then transcribe at close. Combined with "
+            "--diarize whisperx, skips the live Whisper model entirely and "
+            "lets WhisperX produce the transcript once (language comes from "
+            "--lang / config, not live auto-detect)."
+        ),
     )
     p.add_argument("--title", help="Meeting title (metadata).")
     p.add_argument(
@@ -741,7 +748,20 @@ _WHISPERX_AUTOTUNE_TRIGGERS = {
 }
 
 
-def _apply_whisperx_autotune(cfg: Config, printer) -> None:
+def _skip_live_whisper(args: argparse.Namespace, cfg: Config) -> bool:
+    """True when live Whisper would only be throwaway work for WhisperX.
+
+    `--mode single` records master WAVs without VAD chunks. `--diarize whisperx`
+    then re-transcribes those WAVs at close and *replaces* every live segment.
+    Loading faster-whisper during the session (or for a one-shot pass over the
+    masters) only burns VRAM; language for WhisperX comes from `--lang` / config.
+    """
+    return args.mode == "single" and cfg.diarize.backend == "whisperx"
+
+
+def _apply_whisperx_autotune(
+    cfg: Config, printer, *, skip_live: bool = False
+) -> None:
     """Apply the `live snappy` preset when backend=whisperx AND the user did not override.
 
     Rationale: with WhisperX the final `.md` is regenerated at close
@@ -749,6 +769,10 @@ def _apply_whisperx_autotune(cfg: Config, printer) -> None:
     to be "good enough" for on-screen feedback. We drop to `medium` +
     aggressive VAD for 3× responsiveness without affecting the quality
     of the final output.
+
+    When ``skip_live`` is set (``--mode single`` + WhisperX), the live
+    model never loads, so we skip the medium/VAD drops and only ensure
+    the close re-pass stays on large-v3.
 
     Respects any user override (config.toml or CLI flags):
     if you passed `--model large-v3` with `--diarize whisperx`, it is
@@ -760,20 +784,21 @@ def _apply_whisperx_autotune(cfg: Config, printer) -> None:
     ov = cfg.user_overrides
     applied: list[str] = []
 
-    if ("whisper.model_size" not in ov
-            and cfg.whisper.model_size == _WHISPERX_AUTOTUNE_TRIGGERS["whisper.model_size"]):
-        cfg.whisper.model_size = "medium"
-        applied.append("whisper.model_size: large-v3 → medium")
+    if not skip_live:
+        if ("whisper.model_size" not in ov
+                and cfg.whisper.model_size == _WHISPERX_AUTOTUNE_TRIGGERS["whisper.model_size"]):
+            cfg.whisper.model_size = "medium"
+            applied.append("whisper.model_size: large-v3 → medium")
 
-    if ("audio.min_silence_ms" not in ov
-            and cfg.audio.min_silence_ms == _WHISPERX_AUTOTUNE_TRIGGERS["audio.min_silence_ms"]):
-        cfg.audio.min_silence_ms = 400
-        applied.append("audio.min_silence_ms: 700 → 400")
+        if ("audio.min_silence_ms" not in ov
+                and cfg.audio.min_silence_ms == _WHISPERX_AUTOTUNE_TRIGGERS["audio.min_silence_ms"]):
+            cfg.audio.min_silence_ms = 400
+            applied.append("audio.min_silence_ms: 700 → 400")
 
-    if ("audio.max_chunk_ms" not in ov
-            and cfg.audio.max_chunk_ms == _WHISPERX_AUTOTUNE_TRIGGERS["audio.max_chunk_ms"]):
-        cfg.audio.max_chunk_ms = 10000
-        applied.append("audio.max_chunk_ms: 30000 → 10000")
+        if ("audio.max_chunk_ms" not in ov
+                and cfg.audio.max_chunk_ms == _WHISPERX_AUTOTUNE_TRIGGERS["audio.max_chunk_ms"]):
+            cfg.audio.max_chunk_ms = 10000
+            applied.append("audio.max_chunk_ms: 30000 → 10000")
 
     # Make sure the re-pass uses large-v3 even if live dropped to medium.
     # If `whisperx.model = "auto"` (default), it inherits
@@ -786,7 +811,10 @@ def _apply_whisperx_autotune(cfg: Config, printer) -> None:
         applied.append("diarize.whisperx.model: auto → large-v3 (full-quality re-pass)")
 
     if applied:
-        printer("⚡ WhisperX auto-tune: 'live snappy' preset (re-pass at close restores quality).")
+        if skip_live:
+            printer("⚡ WhisperX: no live model; close re-pass uses large-v3.")
+        else:
+            printer("⚡ WhisperX auto-tune: 'live snappy' preset (re-pass at close restores quality).")
         for a in applied:
             printer(f"   • {a}")
         printer(
@@ -2507,11 +2535,14 @@ def main() -> None:
 
     _apply_args(cfg, args)
 
+    skip_live = _skip_live_whisper(args, cfg)
+
     # Auto-tune for WhisperX: if backend=whisperx AND the user did not
     # override live params → drop to the medium model + aggressive VAD for
     # responsiveness, backed by a large-v3 re-pass at close. Runs AFTER
-    # apply_config_data + _apply_args so we know all overrides.
-    _apply_whisperx_autotune(cfg, print)
+    # apply_config_data + _apply_args so we know all overrides. Skipped
+    # live drops when skip_live (single + whisperx): no live model loads.
+    _apply_whisperx_autotune(cfg, print, skip_live=skip_live)
 
     if not args.no_confirm and not args.lang:
         cfg.whisper.language = _ask_language(cfg.whisper.language)
@@ -2599,7 +2630,9 @@ def main() -> None:
     writer = SessionWriter(
         session_dir, session_id, cfg.paths.log_dir, printer=printer
     )
-    transcriber = Transcriber(cfg.whisper, writer.add_segment, printer=printer)
+    transcriber = None
+    if not skip_live:
+        transcriber = Transcriber(cfg.whisper, writer.add_segment, printer=printer)
     state_stats["writer"] = writer
     state_stats["transcriber"] = transcriber
 
@@ -2629,8 +2662,8 @@ def main() -> None:
         session_dir=session_dir,
         session_id=session_id,
         temp_dir=cfg.paths.temp_dir,
-        on_chunk=transcriber.submit,
-        chunking=(args.mode == "batch"),
+        on_chunk=transcriber.submit if transcriber is not None else (lambda _chunk: None),
+        chunking=(args.mode == "batch" and not skip_live),
         enable_mic=enable_mic,
         enable_system=enable_system,
     )
@@ -2646,22 +2679,28 @@ def main() -> None:
 
     signal.signal(signal.SIGINT, handler)
 
-    transcriber.start()
+    if transcriber is not None:
+        transcriber.start()
     state_stats["started_monotonic"] = time.monotonic()
     try:
         capture.start()
     except FileNotFoundError:
         print("❌ ffmpeg not found in PATH. Install it and retry.")
-        transcriber.shutdown(timeout=5)
+        if transcriber is not None:
+            transcriber.shutdown(timeout=5)
         sys.exit(1)
     except RuntimeError as e:
         print(f"❌ {e}")
-        transcriber.shutdown(timeout=5)
+        if transcriber is not None:
+            transcriber.shutdown(timeout=5)
         sys.exit(1)
 
     state_stats["capture"] = capture
     mark_recording_start(session_id, mode=args.mode)
-    print(f"🎚️  Mode:   {args.mode.upper()}")
+    if skip_live:
+        print("🎚️  Mode:   SINGLE (record only; WhisperX transcribes at close)")
+    else:
+        print(f"🎚️  Mode:   {args.mode.upper()}")
     print(f"🌐 Language: {cfg.whisper.language}")
     streams = []
     if enable_mic:
@@ -2742,24 +2781,29 @@ def main() -> None:
         capture.stop()
         duration = time.monotonic() - state_stats["started_monotonic"]
 
-        # Single mode: transcribe the masters now.
-        if args.mode == "single":
-            ts = datetime.datetime.now().strftime("%H:%M:%S")
-            for speaker, path in capture.masters.items():
-                if path.exists() and path.stat().st_size > 44:
-                    printer(f"💾 Transcribing master ({speaker}): {path.name}")
-                    transcriber.submit(_make_master_chunk(path, speaker, ts))
+        # Single mode without WhisperX: transcribe the masters now.
+        # With WhisperX, skip this pass — the diarizer re-transcribes both
+        # WAVs and replaces every segment, so a live model would only waste GPU.
+        if transcriber is not None:
+            if args.mode == "single":
+                ts = datetime.datetime.now().strftime("%H:%M:%S")
+                for speaker, path in capture.masters.items():
+                    if path.exists() and path.stat().st_size > 44:
+                        printer(f"💾 Transcribing master ({speaker}): {path.name}")
+                        transcriber.submit(_make_master_chunk(path, speaker, ts))
 
-        if not transcriber.queue.empty():
-            printer(f"⏳ Processing {transcriber.queue.qsize()} remaining fragment(s)...")
-        transcriber.wait_drain()
-        transcriber.shutdown()
+            if not transcriber.queue.empty():
+                printer(f"⏳ Processing {transcriber.queue.qsize()} remaining fragment(s)...")
+            transcriber.wait_drain()
+            transcriber.shutdown()
 
         writer.set_metadata(
             ended_at=datetime.datetime.now().isoformat(timespec="seconds"),
             duration_s=duration,
-            device=transcriber.device,
-            compute_type=transcriber.compute_type,
+            device=transcriber.device if transcriber is not None else device_preview,
+            compute_type=(
+                transcriber.compute_type if transcriber is not None else ctype_preview
+            ),
             diarize_backend=cfg.diarize.backend,
         )
 
@@ -2792,7 +2836,7 @@ def main() -> None:
                 # own. Critical for WhisperX on CUDA: live large-v3 (~3 GB) +
                 # WhisperX large-v3 (~6 GB) + pyannote (~1 GB) does not fit
                 # on a 4070 (12 GB) if we don't unload first.
-                if cfg.diarize.backend in ("whisperx", "pyannote"):
+                if transcriber is not None and cfg.diarize.backend in ("whisperx", "pyannote"):
                     freed = transcriber.unload()
                     if freed.get("freed_mb", 0) > 50:
                         printer(
@@ -2801,7 +2845,9 @@ def main() -> None:
                         )
 
                 if cfg.diarize.backend == "whisperx":
-                    # Determine language: majority of the live corpus, fallback to config.
+                    # Language: majority of the live corpus if we transcribed
+                    # during the session; otherwise --lang / config (jarvis-record
+                    # always passes --lang en). `auto` with no live segments → en.
                     lang_counts = Counter(s.lang for s in writer.segments if s.lang)
                     if lang_counts:
                         lang, _ = lang_counts.most_common(1)[0]
@@ -2967,7 +3013,9 @@ def main() -> None:
                 path=session_dir / f"{session_id}.metrics.json",
                 segments=writer.segments,
                 capture_metrics=capture.metrics(),
-                transcriber_metrics=transcriber.metrics(),
+                transcriber_metrics=(
+                    transcriber.metrics() if transcriber is not None else {}
+                ),
                 session_id=session_id,
                 duration_s=duration,
             )

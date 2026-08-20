@@ -2702,6 +2702,10 @@ def main() -> None:
     else:
         print(f"🎚️  Mode:   {args.mode.upper()}")
     print(f"🌐 Language: {cfg.whisper.language}")
+    # Only when pre-set via --title: it also means the closing title prompt
+    # is suppressed, so showing it here is the one chance to catch a wrong one.
+    if args.title:
+        print(f"📝 Title:    {args.title}")
     streams = []
     if enable_mic:
         streams.append("mic (you)")

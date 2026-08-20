@@ -2552,6 +2552,41 @@ The full reference for every field is in `config.example.toml`.
 
 ### macOS
 
+#### One-command setup (recommended)
+
+If you just want the same "one shortcut records a meeting" flow you get on
+Linux (record → label speakers → summarize → export to Obsidian), run:
+
+```bash
+./scripts/setup-macos.sh
+```
+
+It installs the Homebrew audio stack (`ffmpeg`, keg-only `ffmpeg@7`,
+`blackhole-2ch`, `uv`), creates the `.venv`, installs `mlx-whisper` on Apple
+Silicon, detects your mic + BlackHole avfoundation indices (written to
+`~/.config/jarvis/macos-devices.env`), drops a secrets template at
+`~/.config/jarvis/env`, symlinks the launcher to `~/.local/bin/jarvis-record`,
+opens **Audio MIDI Setup** to walk you through the one-time Multi-Output
+Device, and prints copy-paste hotkey config for **skhd**, **Shortcuts.app**,
+or **Raycast**.
+
+The launcher (`scripts/jarvis-record-macos`) is the Mac twin of the Linux
+`~/.local/bin/jarvis-record`: bind it to a global hotkey and it opens a
+terminal (Ghostty if installed, else Terminal.app), records with pre-set
+flags (Ctrl+C to stop), then runs labeling + summary + Obsidian export. It
+picks `--whisper-backend mlx` on Apple Silicon and `--cpu` on Intel, and
+falls back to `--no-system` automatically if BlackHole isn't present.
+
+> **System audio routing:** BlackHole only "hears" what macOS sends to it.
+> Create a **Multi-Output Device** (your speakers/headphones **+** BlackHole
+> 2ch) in Audio MIDI Setup and select it as the system output during calls,
+> so you both hear and capture the other participants. The installer opens
+> Audio MIDI Setup and guides you through this.
+
+The rest of this section documents the manual/underlying details.
+
+#### Manual setup
+
 You need a virtual loopback device (BlackHole 2ch, Loopback, etc.) and to
 route the system audio to it (multi-output in Audio MIDI Setup).
 

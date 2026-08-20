@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# jarvis-record-macos — keybinding launcher for a Jarvis recording session on macOS.
+#
+# It is the Mac twin of the Linux ~/.local/bin/jarvis-record: bind it to a
+# global hotkey (skhd / Shortcuts.app / Raycast) and it will
+#   1. open a terminal window (Ghostty if installed, else Terminal.app),
+#   2. record with pre-set flags (Ctrl+C to stop),
+#   3. run speaker-labeling → summary → Obsidian export on a clean finish,
+#   4. keep the window open until you press a key.
+#
+# Two roles selected by $JARVIS_RECORD_INNER:
+#   outer (default): spawns the terminal window and re-execs itself inside.
+#   inner (=1):      runs ./jarvis-cli and the post-recording pipeline.
+#
+# Device selection: unlike Linux (PipeWire monitor), macOS captures system
+# audio through BlackHole. We read JARVIS_MIC / JARVIS_MONITOR from
+# ~/.config/jarvis/macos-devices.env (written by scripts/setup-macos.sh) and,
+# if unset, re-detect the avfoundation indices by name at runtime. Secrets
+# (HF_TOKEN, API keys) come from ~/.config/jarvis/env.
+#
+# Edit the JARVIS_CMD / flag block below to change language, model, etc.
+
+set -uo pipefail
+
+# ---------- Resolve repo root (follow symlink from ~/.local/bin) ----------
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "$SOURCE" ]; do
+    DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+JARVIS_CLI="$REPO_ROOT/jarvis-cli"
+
+CONFIG_DIR="$HOME/.config/jarvis"
+SECRETS_ENV="$CONFIG_DIR/env"
+DEVICES_ENV="$CONFIG_DIR/macos-devices.env"
+
+# ---------- macOS notification (osascript is always available) ----------
+notify() {
+    osascript -e "display notification \"$2\" with title \"$1\"" >/dev/null 2>&1 || true
+}
+
+# ---------- avfoundation device detection (by name, robust to index drift) --
+avf_parse_audio() {
+    ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 || true
+}
+
+detect_devices() {
+    # Only fill in what the env files didn't already provide.
+    if [[ -n "${JARVIS_MIC:-}" && -n "${JARVIS_MONITOR:-}" ]]; then
+        return
+    fi
+    local table
+    table="$(avf_parse_audio | awk '
+        /AVFoundation audio devices:/ { a=1; next }
+        /AVFoundation video devices:/ { a=0 }
+        a && /\] \[[0-9]+\]/ {
+            idx=$0; sub(/.*\] \[/, "", idx); sub(/\].*/, "", idx)
+            name=$0; sub(/.*\] \[[0-9]+\] /, "", name)
+            print idx "\t" name
+        }')"
+    [[ -z "$table" ]] && return
+
+    if [[ -z "${JARVIS_MONITOR:-}" ]]; then
+        local bh
+        bh="$(printf '%s\n' "$table" | awk -F'\t' 'tolower($2) ~ /blackhole/ { print $1; exit }')"
+        [[ -n "$bh" ]] && export JARVIS_MONITOR=":$bh"
+    fi
+    if [[ -z "${JARVIS_MIC:-}" ]]; then
+        local mic
+        mic="$(printf '%s\n' "$table" | awk -F'\t' 'tolower($2) ~ /microphone/ { print $1; exit }')"
+        [[ -z "$mic" ]] && mic="$(printf '%s\n' "$table" | awk -F'\t' 'tolower($2) !~ /blackhole/ { print $1; exit }')"
+        [[ -n "$mic" ]] && export JARVIS_MIC=":$mic"
+    fi
+}
+
+# ---------- Session dir helpers (mirror the Linux launcher) ----------
+_resolve_sessions_dir() {
+    local cfg="$CONFIG_DIR/config.toml"
+    local sd="" ld=""
+    if [[ -f "$cfg" ]]; then
+        sd="$(grep -E '^[[:space:]]*sessions_dir[[:space:]]*=' "$cfg" 2>/dev/null \
+              | head -1 | sed -E 's/^[^=]*=[[:space:]]*"?([^"#]*)"?.*/\1/' \
+              | sed -E 's/[[:space:]]+$//')"
+        ld="$(grep -E '^[[:space:]]*log_dir[[:space:]]*=' "$cfg" 2>/dev/null \
+              | head -1 | sed -E 's/^[^=]*=[[:space:]]*"?([^"#]*)"?.*/\1/' \
+              | sed -E 's/[[:space:]]+$//')"
+    fi
+    local dir=""
+    if   [[ -n "$sd" ]]; then dir="$sd"
+    elif [[ -n "$ld" ]]; then dir="$ld/sessions"
+    else dir="$HOME/Jarvis_Logs/sessions"
+    fi
+    printf '%s' "${dir/#\~/$HOME}"
+}
+
+_latest_session_id() {
+    local dir; dir="$(_resolve_sessions_dir)"
+    [[ -d "$dir" ]] || return 0
+    local p
+    p="$(ls -1d "$dir"/session_* 2>/dev/null | sort | tail -1)" || return 0
+    [[ -n "$p" ]] && basename "$p"
+}
+
+# ==========================================================================
+# INNER ROLE — runs inside the spawned terminal window.
+# ==========================================================================
+if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
+    # Load secrets + device overrides (Ghostty's `-e` does NOT source ~/.zshrc,
+    # so we source explicitly to make this terminal-agnostic).
+    # shellcheck disable=SC1090
+    [[ -f "$SECRETS_ENV" ]] && set -a && . "$SECRETS_ENV" && set +a
+    # shellcheck disable=SC1090
+    [[ -f "$DEVICES_ENV" ]] && set -a && . "$DEVICES_ENV" && set +a
+    detect_devices
+
+    # Transcription backend by architecture:
+    #   Apple Silicon → MLX on the M-series GPU. Intel → CPU int8.
+    if [[ "$(uname -m)" == "arm64" ]]; then
+        BACKEND_FLAGS=(--whisper-backend mlx --model medium)
+    else
+        BACKEND_FLAGS=(--cpu --model medium)
+    fi
+
+    JARVIS_CMD=(
+        "$JARVIS_CLI"
+        --no-confirm
+        --diarize whisperx
+        "${BACKEND_FLAGS[@]}"
+    )
+    # If BlackHole is unavailable, record mic-only instead of failing.
+    if [[ -z "${JARVIS_MONITOR:-}" ]]; then
+        JARVIS_CMD+=(--no-system)
+        notify "Jarvis" "No BlackHole detected — recording mic only."
+    fi
+
+    notify "Jarvis" "Recording started. Ctrl+C in the terminal to stop."
+    echo "🎙️  Devices:  mic=${JARVIS_MIC:-:0}   system=${JARVIS_MONITOR:-<none>}"
+    echo
+
+    "${JARVIS_CMD[@]}"
+    ec=$?
+
+    if (( ec == 0 )); then
+        sid="$(_latest_session_id)"
+        sdir="$(_resolve_sessions_dir)/$sid"
+
+        # (1) Speaker labeling — confirm auto-matched voices, name the rest.
+        if [[ -n "$sid" && -f "$sdir/$sid.speakers.toml" ]]; then
+            echo
+            echo "🔖 Speaker labeling — $sid"
+            echo "   Known voices were auto-assigned by fingerprint (verify them);"
+            echo "   assign the unknown / uncertain ones. Press 'q' to finish."
+            echo
+            "$JARVIS_CLI" --label-speakers "$sid"
+            lec=$?
+            (( lec != 0 )) && echo "⚠️  --label-speakers exited with code $lec (recording is safe)."
+        fi
+
+        # (2) Summary pipeline (also exports to Obsidian if auto_on_summarize=true).
+        if [[ -n "$sid" && -d "$sdir" ]]; then
+            echo
+            echo "🧠 Summarizing $sid (also exports to Obsidian)..."
+            "$JARVIS_CLI" --summarize "$sid"
+            sec=$?
+            if (( sec != 0 )); then
+                echo "⚠️  Summary exited with code $sec (recording is safe;"
+                echo "    check [llm] provider/key in your config.toml / $SECRETS_ENV)."
+            fi
+        fi
+    fi
+
+    echo
+    if (( ec == 0 )); then
+        echo "✅ Jarvis finished cleanly. Press any key to close this window..."
+    else
+        echo "⚠️  Jarvis exited with code $ec. Press any key to close this window..."
+    fi
+    read -n 1 -s -r
+    exit "$ec"
+fi
+
+# ==========================================================================
+# OUTER ROLE — open a terminal window and re-exec as the inner role.
+# ==========================================================================
+SELF="$SOURCE"
+
+if command -v ghostty >/dev/null 2>&1; then
+    exec ghostty --title="Jarvis — recording" -e env JARVIS_RECORD_INNER=1 "$SELF"
+fi
+
+# Fall back to Terminal.app via AppleScript. Single-quote the path so paths
+# with spaces survive; escape any embedded single quotes defensively.
+esc_self="${SELF//\'/\'\\\'\'}"
+osascript \
+    -e 'tell application "Terminal" to activate' \
+    -e "tell application \"Terminal\" to do script \"JARVIS_RECORD_INNER=1 '$esc_self'\"" \
+    >/dev/null 2>&1

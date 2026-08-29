@@ -28,7 +28,9 @@ jobs:
 
       - name: Install dependencies (base.lock)
         run: |
-          uv venv
+          # uv >= 0.10 FAILS on an existing .venv unless --clear is passed
+          # (behavior change: astral-sh/uv#17899, setup-uv#758).
+          uv venv --clear
           uv pip sync requirements/base.lock
 
       - name: Run tests

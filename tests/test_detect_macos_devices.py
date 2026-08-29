@@ -11,6 +11,13 @@ import pytest
 from jarvis import detect
 from jarvis.configfile import load_config_file, save_audio_device_names
 
+
+@pytest.fixture(autouse=True)
+def _force_darwin(monkeypatch):
+    # detect.py captures SYSTEM at import time; on Linux CI these tests
+    # would otherwise take the pactl branch of list_audio_devices().
+    monkeypatch.setattr(detect, "SYSTEM", "Darwin")
+
 FFMPEG7_STDERR = """\
 ffmpeg version 7.1.1 Copyright (c) 2000-2024 the FFmpeg developers
 Input #0, avfoundation, from '':

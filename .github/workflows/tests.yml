@@ -1,0 +1,47 @@
+name: tests
+
+# Hermetic pytest suite (223 tests, <5 s). No GPU, no audio devices, no
+# network needed — everything is mocked or touches only tmp_path.
+# The macOS end-to-end capture test is opt-in (JARVIS_E2E=1) and therefore
+# never runs here; it is meant for a real Mac with the audio stack set up.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv + Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: |
+          # uv >= 0.10 FAILS on an existing .venv unless --clear is passed
+          # (behavior change: astral-sh/uv#17899, setup-uv#758).
+          uv venv --clear
+          # base.lock is resolved for Linux (+ nvidia-cu12 wheels, which have
+          # no macOS wheels); macOS installs from base.in (same version
+          # bands, platform-specific resolution) — same as scripts/setup.sh.
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            uv pip install --python .venv/bin/python -r requirements/base.in
+          else
+            uv pip sync --python .venv/bin/python requirements/base.lock
+          fi
+          # pytest is a dev dependency (requirements-dev.txt), not in the lock.
+          uv pip install --python .venv/bin/python "pytest>=8.0"
+
+      - name: Run tests
+        run: |
+          .venv/bin/python -m pytest -q

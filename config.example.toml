@@ -158,6 +158,22 @@ proper_nouns = [
 # ----------------------------------------------------------------------------
 [audio]
 
+# Saved devices, referenced by NAME (mainly macOS, where avfoundation
+# indexes shift between boots — names don't). Written automatically by the
+# interactive picker (`./jarvis-cli --pick-devices`); you can also set them
+# by hand. On Linux you can leave them empty (pactl auto-detects).
+# Default: "" (empty; env JARVIS_MIC / platform default is used)
+# mic_device_name = ""
+# monitor_device_name = ""
+# Example: mic_device_name = "MacBook Air Microphone"
+# Example: monitor_device_name = "BlackHole 2ch"  (system audio → 'others')
+
+# macOS: switch the system output to the "Jarvis Multi-Output" device at
+# session start and restore the original at close, so BlackHole receives
+# the call audio while you keep hearing it. Run `--setup-macos-audio` once
+# to create the device. Default: true.
+# auto_switch_output = true
+
 # Capture and Whisper input sample rate. 16000 Hz is Whisper's native rate;
 # changing it does NOT improve quality and breaks pipeline assumptions.
 # Default: 16000
@@ -717,7 +733,7 @@ proper_nouns = [
 #   ./jarvis-cli --set-title <session_id> --title "Sprint Retro Q3"
 # That edits `metadata.meeting_title` and re-finalizes MD/TXT/SRT.
 # Default: false (preserves current behavior)
-# prompt_title_at_close = true
+# prompt_title_at_close = false
 
 
 # ----------------------------------------------------------------------------
@@ -889,6 +905,14 @@ proper_nouns = [
 # Default: "Topics"
 # topics_subdir = "Topics"
 
+# Standalone architecture notes, written ONLY by --export-architecture /
+# --export-architecture-all. Each `Architecture/<date title> (Architecture).md`
+# links back to its meeting note via a wikilink and is never touched by the
+# regular meeting export, so it is safe alongside an already-organized vault
+# (no duplication / reorganization). Set to "" to disable.
+# Default: "Architecture"
+# architecture_subdir = "Architecture"
+
 # How to embed the transcript in each meeting note.
 #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout
 #                     that Obsidian shows folded by default. Text is
@@ -908,4 +932,4 @@ proper_nouns = [
 # Obsidian. Failures here NEVER fail the summarize — they're logged as
 # warnings with the exact recovery command.
 # Default: false
-# auto_on_summarize = true
+# auto_on_summarize = false

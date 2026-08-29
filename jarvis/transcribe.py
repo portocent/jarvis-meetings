@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import queue
 import re
+import wave
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
 from typing import Any, Callable
+
+import numpy as np
 
 from .capture import CaptureChunk
 from .config import WhisperConfig
@@ -31,6 +34,60 @@ from .whisper_backends import WhisperBackend, make_backend
 # typical musical segments) with spaces before comparing.
 _NORMALIZE_RX = re.compile(r"[^\w\s♪]", re.UNICODE)
 _COLLAPSE_RX = re.compile(r"\s+")
+
+
+def make_master_chunk(path: Path, speaker: str, timestamp: str) -> CaptureChunk:
+    """Chunk wrapper for transcribing a WHOLE master WAV (single mode,
+    session recovery). Offset 0: timestamps are relative to the master."""
+    return CaptureChunk(path=path, speaker=speaker, offset_s=0.0, timestamp=timestamp)
+
+
+def stream_is_silent(
+    wav_path: Path,
+    silence_rms: int = 250,
+    block_ms: int = 500,
+    peak_block_ratio: float = 0.02,
+) -> bool:
+    """True when a master WAV carries (almost) no signal at all.
+
+    Used as a hallucination guard before transcribing a WHOLE master in
+    single mode / recovery: feeding seconds of near-silence to Whisper makes
+    small models emit confident nonsense in bursts. The stream is considered
+    silent when fewer than `peak_block_ratio` of 500 ms blocks reach
+    `silence_rms` (the same threshold the live VAD uses, 16-bit scale).
+
+    Errors reading the file return False (fail open — better to transcribe
+    garbage than to silently drop real audio).
+    """
+    try:
+        with wave.open(str(wav_path), "rb") as w:
+            rate = w.getframerate()
+            width = w.getsampwidth()
+            n_frames = w.getnframes()
+            if n_frames == 0:
+                return True
+            block = max(1, int(rate * block_ms / 1000))
+            bytes_per_frame = width * w.getnchannels()
+            n_blocks = 0
+            voiced_blocks = 0
+            while True:
+                raw = w.readframes(block)
+                if not raw:
+                    break
+                n_blocks += 1
+                if width == 2:
+                    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float64)
+                    rms = float(np.sqrt(np.mean(samples**2))) if samples.size else 0.0
+                    if rms >= silence_rms:
+                        voiced_blocks += 1
+                else:
+                    # Unexpected sample width: treat as voiced (fail open).
+                    voiced_blocks += 1
+        if n_blocks == 0:
+            return True
+        return (voiced_blocks / n_blocks) < peak_block_ratio
+    except (wave.Error, EOFError, OSError):
+        return False
 
 
 def _normalize_text(text: str) -> str:

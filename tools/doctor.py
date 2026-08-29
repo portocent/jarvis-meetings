@@ -520,6 +520,20 @@ def check_audio_backend() -> CheckResult:
             hint="Install pulseaudio or pipewire",
         )
     if sys.platform == "darwin":
+        try:
+            sys.path.insert(0, str(REPO_ROOT))
+            from jarvis.detect import is_virtual_monitor, list_avfoundation_devices
+
+            audio = [d for d in list_avfoundation_devices() if d.kind == "audio"]
+            if any(is_virtual_monitor(d.name) for d in audio):
+                loopback = next(d.name for d in audio if is_virtual_monitor(d.name))
+                return CheckResult(
+                    "Audio backend (macOS)",
+                    "ok",
+                    detail=f"CoreAudio + loopback: {loopback}",
+                )
+        except Exception:
+            pass
         return CheckResult(
             "Audio backend (macOS)",
             "warn",
@@ -527,6 +541,150 @@ def check_audio_backend() -> CheckResult:
             hint="brew install blackhole-2ch",
         )
     return CheckResult("Audio backend", "skip", detail=f"{sys.platform} not supported")
+
+
+def check_macos_audio_devices() -> CheckResult:
+    """macOS: avfoundation listing, loopback presence, saved-name resolution.
+
+    Reads [audio] mic_device_name / monitor_device_name from config.toml (if
+    any) and verifies each resolves against the current device list. Names
+    are stable across reboots; avfoundation indexes are not.
+    """
+    if sys.platform != "darwin":
+        return CheckResult("Audio devices (macOS)", "skip",
+                           detail="only checked on macOS")
+    try:
+        sys.path.insert(0, str(REPO_ROOT))
+        from jarvis.detect import (
+            is_virtual_monitor,
+            list_avfoundation_devices,
+        )
+    except Exception as e:
+        return CheckResult("Audio devices (macOS)", "warn", detail=f"jarvis.detect import failed: {e}")
+
+    devices = list_avfoundation_devices()
+    audio = [d for d in devices if d.kind == "audio"]
+    if not audio:
+        return CheckResult(
+            "Audio devices (macOS)",
+            "fail",
+            detail="could not list avfoundation audio devices",
+            hint="Check: ffmpeg -f avfoundation -list_devices true -i \"\"",
+        )
+    loopbacks = [d for d in audio if is_virtual_monitor(d.name)]
+    detail = f"{len(audio)} device(s): " + ", ".join(d.name for d in audio[:4])
+    if len(audio) > 4:
+        detail += f", +{len(audio) - 4}"
+    if not loopbacks:
+        return CheckResult(
+            "Audio devices (macOS)",
+            "warn",
+            detail=detail,
+            hint="No BlackHole/Loopback → cannot capture system audio.\n"
+                 "    brew install blackhole-2ch\n"
+                 "    + Multi-Output Device in Audio MIDI Setup",
+        )
+
+    # Saved names from config.toml (if any) resolve?
+    problems: list[str] = []
+    try:
+        from jarvis.configfile import default_config_path, load_config_file
+        data, resolved = load_config_file(None)
+        audio_cfg = (data or {}).get("audio") or {}
+        for key, role in (("mic_device_name", "mic"),
+                          ("monitor_device_name", "monitor")):
+            name = audio_cfg.get(key)
+            if not name:
+                continue
+            matches = [d for d in audio if d.name.lower() == str(name).lower()]
+            if not matches:
+                matches = [d for d in audio
+                           if str(name).lower() in d.name.lower()]
+            if not matches:
+                problems.append(f"{role} '{name}' not found anymore")
+    except Exception:
+        pass
+
+    if problems:
+        return CheckResult(
+            "Audio devices (macOS)",
+            "warn",
+            detail=detail + "; " + "; ".join(problems),
+            hint="Re-pick devices: ./jarvis-cli --pick-devices",
+        )
+    hint = "Re-pick anytime: ./jarvis-cli --pick-devices"
+    return CheckResult("Audio devices (macOS)", "ok", detail=detail, hint=hint)
+
+
+def check_macos_multioutput() -> CheckResult:
+    """macOS: 'Jarvis Multi-Output' device + automatic output switching.
+
+    Checks (in order of severity):
+    - swiftc availability (needed to compile the helper for
+      --setup-macos-audio; only a warn — recording works without it).
+    - The Multi-Output Device exists (helper compiled).
+    - The current system output is NOT routed directly to BlackHole
+      (classic broken setup: recording works but everything is silent).
+    """
+    if sys.platform != "darwin":
+        return CheckResult("Multi-Output (macOS)", "skip",
+                           detail="only checked on macOS")
+    if not shutil.which("swiftc"):
+        return CheckResult(
+            "Multi-Output (macOS)",
+            "warn",
+            detail="swiftc not found (helper not compilable)",
+            hint="For one-command audio setup: xcode-select --install\n"
+                 "    then ./jarvis-cli --setup-macos-audio",
+        )
+    try:
+        sys.path.insert(0, str(REPO_ROOT))
+        from jarvis import macos_audio
+    except Exception as e:
+        return CheckResult("Multi-Output (macOS)", "warn",
+                           detail=f"jarvis.macos_audio import failed: {e}")
+    if not macos_audio.helper_path().exists():
+        return CheckResult(
+            "Multi-Output (macOS)",
+            "warn",
+            detail="audio helper not compiled",
+            hint="Run once: ./jarvis-cli --setup-macos-audio",
+        )
+    try:
+        devices = macos_audio.list_devices()
+    except macos_audio.MacosAudioError as e:
+        return CheckResult("Multi-Output (macOS)", "warn", detail=str(e))
+    outputs = [d for d in devices if d["kind"] in ("output", "inout")]
+    mod = next((d for d in outputs if d["name"] == macos_audio.MOD_NAME), None)
+    default = next((d for d in outputs if d["default"]), None)
+    default_name = default["name"] if default else "?"
+    if not mod:
+        detail = f"default output: {default_name}; no '{macos_audio.MOD_NAME}'"
+        return CheckResult(
+            "Multi-Output (macOS)", "warn", detail=detail,
+            hint="Run once: ./jarvis-cli --setup-macos-audio",
+        )
+    if default and macos_audio.is_loopback_name(default_name):
+        return CheckResult(
+            "Multi-Output (macOS)",
+            "warn",
+            detail=f"system output is '{default_name}' directly (you hear nothing)",
+            hint="Switch output to your speakers or the Jarvis Multi-Output:\n"
+                 "    System Settings → Sound → Output",
+        )
+    if default and default["uid"] == macos_audio.MOD_UID \
+            and not macos_audio.is_session_running():
+        # A crashed session (SIGKILL, reboot) left the output on the MOD.
+        # Harmless (speakers are in the MOD) but worth flagging.
+        return CheckResult(
+            "Multi-Output (macOS)",
+            "warn",
+            detail="output left on 'Jarvis Multi-Output' with no session running",
+            hint="Restore your normal output:\n"
+                 "    System Settings → Sound → Output  (or re-run --setup-macos-audio)",
+        )
+    detail = (f"'{macos_audio.MOD_NAME}' ready; default output: {default_name}")
+    return CheckResult("Multi-Output (macOS)", "ok", detail=detail)
 
 
 # ---------- Runner ----------
@@ -569,6 +727,8 @@ def main() -> int:
         check_legacy_venv_whisperx,
         check_ffmpeg := check_audio_capture,
         check_audio_backend,
+        check_macos_audio_devices,
+        check_macos_multioutput,
         check_hf_token,
         lambda: check_hf_models_accessible(args.quick),
     ]

@@ -37,6 +37,18 @@ class AudioConfig:
     dynaudnorm_f_system: int = 200
     dynaudnorm_g_system: int = 15
 
+    # Saved audio devices (mainly macOS, where avfoundation indexes shift
+    # between boots). Referenced by NAME; resolved to an index at runtime.
+    # Empty string = not configured (fall back to env / platform default).
+    mic_device_name: str = ""
+    monitor_device_name: str = ""
+
+    # macOS only: switch the system output to the "Jarvis Multi-Output"
+    # device at session start and restore the original at close (so
+    # BlackHole receives the call audio while you still hear it). Requires
+    # `--setup-macos-audio` once. See jarvis/macos_audio.py.
+    auto_switch_output: bool = True
+
 
 @dataclass
 class WhisperConfig:

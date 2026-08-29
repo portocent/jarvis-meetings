@@ -1317,3 +1317,37 @@ triggers in §6.28 is met:
 
 Version control status: `git` repo initialized on `main`, local identity
 configured, initial commit with the full base.
+
+## 8. macOS system audio: Core Audio Process Taps (native, no BlackHole)
+
+**Status: researched (2026-08-28), deferred.** The current automated path
+(`--setup-macos-audio` → BlackHole + programmatic Multi-Output Device via
+`jarvis/macos_audio.py`) works on every macOS version and is the shipped
+solution. This section records the findings for a future driver-free path.
+
+macOS 14.4+ exposes `AudioHardwareCreateProcessTap` + tap-aware aggregate
+devices: system output can be captured natively with no virtual driver and
+no output re-routing (the user keeps hearing audio normally). References:
+Apple's "Capturing system audio with Core Audio taps", `insidegui/AudioCap`
+(reference implementation), `audiotee` (stdout PCM helper).
+
+Known risks measured against macOS 26 (Tahoe), from production reports:
+
+1. **TCC attribution**: the "System Audio Recording" permission
+   (`kTCCServiceAudioCapture`, separate from Screen Recording) is granted
+   to the *responsible* launching app. A terminal without
+   `NSAudioCaptureUsageDescription` gets **silent zeroed audio instead of
+   an error** — our 3s RMS probe would catch this.
+2. **App bundle required on macOS 26**: plain CLI binaries don't appear in
+   Privacy settings; the helper would need a minimal `.app` wrapper.
+3. **Signing**: ad-hoc signing invalidates TCC grants on every recompile;
+   a stable (free) Apple Development certificate is required.
+4. **Fragility**: tap aggregates have gone silent under specific
+   output-device conditions (screenpipe #101); several projects
+   (Debrief, macparakeet) eventually moved to ScreenCaptureKit audio,
+   which needs the broader Screen Recording permission.
+
+Migration plan if attempted: add a `--system-audio tap` experimental mode
+supplying the `others` stream as a PCM pipe (parallel to the avfoundation
+ffmpeg path in `capture.py`), probe RMS at startup, and fall back
+automatically to the BlackHole/MOD path with a permissions message.

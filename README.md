@@ -29,12 +29,54 @@ meetings.
   pending queue.
 - **Desktop notification** on completion.
 - **Cross-platform**: Linux (PipeWire/PulseAudio), macOS (avfoundation +
-  BlackHole), Windows (dshow). Defaults adapt to your platform.
+  BlackHole with **automated one-command setup**), Windows (dshow). Defaults
+  adapt to your platform.
+
+## TL;DR (60-second version)
+
+```bash
+# macOS — install everything (venv + ffmpeg + BlackHole + Multi-Output, automated):
+./scripts/setup.sh && ./jarvis-cli --setup-macos-audio && ./jarvis-cli --pick-devices
+
+# Linux:
+./scripts/setup.sh
+
+# Daily use — on BOTH platforms, that's all you type:
+./jarvis-cli        # record → Ctrl+C to stop → transcript ready
+```
+
+Everything else on this page is optional.
+
+## Contents
+
+| Section | What's in it |
+|---|---|
+| [Structure](#structure) | Repo layout, one line per module |
+| [Quick Start](#quick-start) | Per-platform install (macOS / Linux) |
+| [Essential commands](#essential-commands) | The 10 commands you actually need |
+| [Compatibility](#compatibility) | Supported OS/GPU matrix |
+| [Diagnostics](#diagnostics-toolsdoctorpy) | `tools/doctor.py` — first thing to run when anything fails |
+| [Quick usage](#quick-usage) | Interactive vs flags, CPU tuning, device picking |
+| [macOS audio guide](#macos-pick-mic--system-audio-without-touching-indexes) | Devices by name, Multi-Output automation |
+| [Bookmarks](#bookmarks-during-the-session) | Mark moments mid-meeting (Linux hotkeys) |
+| [Outputs](#outputs) | What goes in each session folder |
+| [Quality metrics](#quality-metrics-session_metricsjson) | Tune VAD/gain from data |
+| [Speaker diarization](#speaker-diarization-pyannote-audio) | Who said what, naming, voice fingerprints |
+| [Meeting titles & sessions list](#meeting-titles---set-title-optional-end-of-session-prompt) | Renaming, triaging the backlog |
+| [People catalog & voice ID](#people-catalog-configjarvispeopletoml) | Cross-session speaker names |
+| [Advanced diarization (WhisperX)](#advanced-diarization-with-whisperx---diarize-whisperx) | Word-level + alignment backend |
+| [AI layer (LLM)](#ai-layer--provider-agnostic-llm-client-517) | Providers, presets, audit log |
+| [Summarization](#post-session-summarization-518) | Summary / decisions / action items |
+| [Obsidian export](#obsidian-export---export-obsidian) | Vault mirroring |
+| [Cross-session Q&A (RAG)](#cross-session-qa--rag-with-leann-519) | `--ask`, `--search`, planner |
+| [Configuration](#configuration) | config.toml reference and tuning |
+| [Non-Linux platforms](#non-linux-platforms) | macOS deep details, Windows |
+| [Command summary](#command-summary-gpu--cpu) | Full cheat sheet (GPU & CPU) |
 
 ## Structure
 
 ```
-assistant/
+jarvis/
 ├── jarvis-cli                # shell wrapper: always uses .venv/bin/python
 ├── jarvis/
 │   ├── __init__.py
@@ -77,11 +119,14 @@ assistant/
 │   │   ├── search.py         #   typed results + prompt-ready formatter
 │   │   └── transcripts.py    #   wide-mode loader: full transcripts + filters
 │   └── cli.py                # argparse + orchestration
-├── tests/                    # pytest suite (130 tests, see "Running tests")
+├── tests/                    # pytest suite (197 tests, see "Running tests")
 │   ├── conftest.py           # fixtures: tmp vault, session_factory, people catalog
-│   └── test_export_obsidian_*.py  # exporter coverage (helpers / managed / wikilink / stats / e2e)
+│   ├── test_export_obsidian_*.py  # exporter coverage (helpers / managed / wikilink / stats / e2e)
+│   ├── test_detect_macos_devices.py  # avfoundation parsing + device-name resolution
+│   └── test_macos_audio.py   # Multi-Output creation + session output switcher
 ├── tools/
-│   ├── doctor.py             # environment diagnostics (Python/CUDA/deps + macOS MLX)
+│   ├── doctor.py             # environment diagnostics (Python/CUDA/deps + macOS audio chain)
+│   ├── jarvis_audio_helper.swift  # macOS CoreAudio helper (compiled on demand)
 │   ├── run_whisperx.py       # official subprocess used by diarize_whisperx
 │   ├── spike_whisperx.py     # standalone runner for spikes
 │   └── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
@@ -92,7 +137,9 @@ assistant/
 ├── requirements-dev.txt      # pytest + dev tooling (not needed at runtime)
 ├── pytest.ini                # pytest config (pythonpath=., markers)
 ├── scripts/
-│   └── setup.sh              # idempotent cross-platform bootstrap
+│   ├── setup.sh              # idempotent cross-platform bootstrap
+│   ├── setup-macos.sh        # macOS extras: brew stack + hotkey launcher
+│   └── jarvis-record-macos   # global-hotkey recorder (skhd/Raycast)
 ├── docker/
 │   ├── Dockerfile.test-cpu   # validate reproducibility without GPU
 │   ├── Dockerfile.test-gpu   # validate with NVIDIA
@@ -107,14 +154,46 @@ assistant/
 > Requires **Python 3.13** (pinned by `scripts/setup.sh` and `tools/doctor.py`).
 > `uv` will install the right interpreter for you if your system doesn't have it.
 
+### macOS (Apple Silicon or Intel)
+
 ```bash
-# 1. Install uv (Python/venv manager).
+# 1. Install uv (Python/venv manager) and Homebrew if you don't have them.
+curl -LsSf https://astral.sh/uv/install.sh | sh          # uv
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"  # brew
+
+# 2. Clone the repo.
+git clone <repo-url> && cd jarvis
+
+# 3. Automatic bootstrap (creates .venv with Python 3.13, installs ffmpeg; idempotent).
+./scripts/setup.sh
+
+# 4. One-command audio setup: installs BlackHole if missing, creates the
+#    "Jarvis Multi-Output" device, verifies it, saves the config.
+./jarvis-cli --setup-macos-audio
+
+# 5. Pick your microphone (3s signal test; saved by name, asked only once).
+./jarvis-cli --pick-devices
+
+# 6. Validate everything.
+.venv/bin/python tools/doctor.py
+```
+
+That's it. From now on `./jarvis-cli` records with your saved devices and
+handles the system-output switching automatically (restored on Ctrl+C).
+
+Optional GPU on Apple Silicon: `./jarvis-cli --whisper-backend mlx` (see
+[Command summary](#command-summary-gpu--cpu) for recommended combos).
+
+### Linux
+
+```bash
+# 1. Install uv.
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. Clone the repo.
-git clone <repo-url> && cd assistant
+git clone <repo-url> && cd jarvis
 
-# 3. Automatic bootstrap (creates .venv with Python 3.13, detects OS + GPU; idempotent).
+# 3. Automatic bootstrap (detects OS + GPU; idempotent).
 ./scripts/setup.sh
 
 # 4. Export your Hugging Face token for diarization.
@@ -137,47 +216,23 @@ are missing**, but the full list is:
 - https://hf.co/pyannote/speaker-diarization-3.1
 - https://hf.co/pyannote/speaker-diarization-community-1
 
-### Day-to-day key commands
+### Essential commands
+
+The 10 you actually need. The full cheat sheet lives at the bottom in
+[Command summary](#command-summary-gpu--cpu).
 
 | Action | Command |
 |---|---|
-| Record a meeting with word-level diarization | `./jarvis-cli --diarize whisperx` |
-| Record on Mac with everything on the GPU (Apple Silicon) | `./jarvis-cli --whisper-backend mlx --diarize pyannote --diarize-device mps --model medium` |
-| Pick mic / system audio interactively (macOS, 3s test, remembered) | `./jarvis-cli --pick-devices` |
-| One-command macOS audio setup (BlackHole + Multi-Output, automated) | `./jarvis-cli --setup-macos-audio` |
-| Re-process an old session with WhisperX | `./jarvis-cli --reprocess-whisperx <id>` |
-| Re-run pyannote only (keep transcript, fix `others` diarization) | `./jarvis-cli --reprocess-pyannote <id>` |
-| Label speakers while listening to audio (TUI) | `./jarvis-cli --label-speakers <id>` |
-| Regenerate MD/TXT/SRT after editing the `.speakers.toml` | `./jarvis-cli --re-finalize <id>` |
-| Rename a session after the fact (sets `meeting_title`) | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
-| List sessions with status (titled / labeled / summarized / indexed) | `./jarvis-cli --list-sessions` |
-| Find untitled / unlabeled sessions to triage | `./jarvis-cli --list-sessions --untitled` |
-| List sessions where a person participated | `./jarvis-cli --list-sessions --with ana` |
-| Show the cross-session people catalog | `./jarvis-cli --list-people` |
-| Refresh catalog counters from session data | `./jarvis-cli --recompute-people` |
-| Learn voice fingerprints from labeled sessions | `./jarvis-cli --learn-voices` |
-| List / remove enrolled voice fingerprints | `./jarvis-cli --list-voices` / `--forget-voice <name>` |
-| Migrate old sessions to the per-folder layout | `./jarvis-cli --migrate-sessions` |
-| Diagnose the environment (Python/CUDA/deps) | `.venv/bin/python tools/doctor.py` |
-| Smoke test the configured LLM provider | `./jarvis-cli --llm-smoke` |
-| List all LLM presets (built-in + your custom) | `./jarvis-cli --list-llm-presets` |
-| Smoke test with a specific preset | `./jarvis-cli --llm-preset gemini-flash --llm-smoke` |
-| Summarize a session (skip if unchanged) | `./jarvis-cli --summarize <id>` |
-| Force re-summarize even if unchanged | `./jarvis-cli --re-summarize <id>` |
-| Opt IN to auto-summarize for ONE run | `./jarvis-cli --auto-summarize ...` |
-| Opt OUT of auto-summarize for ONE run | `./jarvis-cli --no-summarize ...` |
-| Cross-meeting Q&A (RAG, §5.19) | `./jarvis-cli --ask "qué decidimos hoy?"` |
-| Per-person query (planner auto-detects too) | `./jarvis-cli --ask "qué dijo Bob ayer?"` |
-| Force a person filter explicitly | `./jarvis-cli --ask "talking points" --speaker Bob` |
-| Export one session to your Obsidian vault | `./jarvis-cli --export-obsidian <id>` |
-| Backfill the vault from every session (idempotent) | `./jarvis-cli --export-obsidian-all` |
-| Backfill only recent sessions | `./jarvis-cli --export-obsidian-all --since 2026-05-01` |
-| Full-transcript synthesis (generic questions) | `./jarvis-cli --ask "resumime todo lo de hoy" --wide` |
-| Inspect the planner | `./jarvis-cli --ask "..." --show-plan` |
-| Bypass the planner (deterministic) | `./jarvis-cli --ask "..." --no-plan --type decision` |
-| Semantic search only (no LLM call) | `./jarvis-cli --search "rollout" --speaker Alice --k 10` |
-| Incremental reindex (skip what's already in) | `./jarvis-cli --reindex` |
-| Full rebuild from every session (slow) | `./jarvis-cli --reindex --rebuild` |
+| Record a meeting (everything automatic) | `./jarvis-cli` |
+| Record + word-level diarization at close | `./jarvis-cli --diarize whisperx` |
+| Apple Silicon GPU: Whisper + diarization on the M-chip | `./jarvis-cli --whisper-backend mlx --diarize pyannote --diarize-device mps --model medium` |
+| Pick mic / system audio interactively (macOS, saved) | `./jarvis-cli --pick-devices` |
+| Name the speakers after a meeting (TUI) | `./jarvis-cli --label-speakers <id>` |
+| Rename a session after the fact | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
+| List sessions with status (triage the backlog) | `./jarvis-cli --list-sessions` |
+| LLM summary of a session | `./jarvis-cli --summarize <id>` |
+| Ask questions across ALL meetings (RAG) | `./jarvis-cli --ask "qué decidimos hoy?"` |
+| Diagnose anything that "doesn't work" | `.venv/bin/python tools/doctor.py` |
 
 ## Compatibility
 
@@ -185,8 +240,8 @@ are missing**, but the full list is:
 |---|---|---|---|---|
 | Linux | x86_64 | NVIDIA 8 GB+ | ✅ Tested | Optimal setup. RTX 4070: WhisperX re-pass in ~5-6 s per 1 min of audio. |
 | Linux | x86_64 | No GPU | ✅ Supported | CPU-only with `medium`: live at ~3× realtime. `setup.sh` skips CUDA libs. |
-| macOS | Apple Silicon (M1-M4) | Integrated (MPS) | ✅ GPU via MLX (opt-in) | `--whisper-backend mlx` + `--diarize-device mps` runs both transcription and diarization on the M-series GPU (unified memory). Default backend stays on CPU/NEON via `faster-whisper`. System audio capture requires [BlackHole](https://github.com/ExistentialAudio/BlackHole). |
-| macOS | Intel | — | ⚠️ Untested | Should work with BlackHole; no end-to-end validation. |
+| macOS | Apple Silicon (M1-M4) | Integrated (MPS) | ✅ GPU via MLX (opt-in) | `--whisper-backend mlx` + `--diarize-device mps` runs both transcription and diarization on the M-series GPU (unified memory). Default backend stays on CPU/NEON via `faster-whisper`. System audio via BlackHole — **installed and routed automatically** by `--setup-macos-audio`. |
+| macOS | Intel | — | ⚠️ Untested | Should work with BlackHole + `--setup-macos-audio`; no end-to-end validation. |
 | Linux | ARM | — | ⚠️ Untested | Compatible in theory; no validation. |
 | Windows | * | * | ❌ Not supported | Use [WSL2](https://docs.microsoft.com/windows/wsl/) with the Linux setup. |
 
@@ -198,10 +253,11 @@ binaries depend on your OS package manager:
 - **`ffmpeg`** in `PATH` (audio capture + resampling).
   - Linux Arch: `sudo pacman -S ffmpeg`
   - Linux Debian/Ubuntu: `sudo apt install ffmpeg`
-  - macOS: `brew install ffmpeg`
+  - macOS: `brew install ffmpeg` (`setup-macos.sh` does this for you)
 - **Audio backend** for system capture:
   - Linux: PipeWire or PulseAudio (`pactl`) — ships with every modern desktop.
-  - macOS: [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) (`brew install blackhole-2ch`) or Loopback.
+  - macOS: [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) or Loopback —
+    **installed automatically** by `./jarvis-cli --setup-macos-audio`.
 - **`uv`** ≥ 0.4 to create the venvs (step 1 of Quick Start).
 
 If something is missing, `tools/doctor.py` will tell you with the exact
@@ -224,6 +280,9 @@ It prints an actionable summary of:
 - Presence of `whisperx`, `pyannote.audio`, `faster_whisper` in the active venv.
 - **macOS only**: `mlx-whisper` (for the GPU-accelerated MLX backend) +
   `torchcodec` + FFmpeg dynamic-library hookup (required by pyannote 4.x on macOS).
+  Plus the audio chain: avfoundation device list, virtual loopback presence,
+  whether the saved device names still resolve, and whether the
+  "Jarvis Multi-Output" device exists (with your current output).
 - **Hygiene**: warns if you still have a legacy `.venv-whisperx`
   alongside the unified `.venv` (since 2026-05-17 everything lives in
   one venv; a stale second one will silently shadow imports).
@@ -516,6 +575,11 @@ Restrictions and behavior:
   on external audio.
 
 ## Bookmarks during the session
+
+> **Linux-specific section** (Hyprland/sway hotkeys + dmenu launchers). On
+> macOS the same works via any launcher that can run shell commands
+> (Raycast, skhd): send `SIGUSR1` to the Jarvis process for a quick
+> bookmark, or echo a label into `/tmp/jarvis.fifo` for a labeled one.
 
 Mark important moments so the LLM prioritizes them in the summary.
 
@@ -2624,12 +2688,12 @@ Linux (record → label speakers → summarize → export to Obsidian), run:
 
 It installs the Homebrew audio stack (`ffmpeg`, keg-only `ffmpeg@7`,
 `blackhole-2ch`, `uv`), creates the `.venv`, installs `mlx-whisper` on Apple
-Silicon, detects your mic + BlackHole avfoundation indices (written to
-`~/.config/jarvis/macos-devices.env`), drops a secrets template at
-`~/.config/jarvis/env`, symlinks the launcher to `~/.local/bin/jarvis-record`,
-opens **Audio MIDI Setup** to walk you through the one-time Multi-Output
-Device, and prints copy-paste hotkey config for **skhd**, **Shortcuts.app**,
-or **Raycast**.
+Silicon, drops a secrets template at `~/.config/jarvis/env`, symlinks the
+launcher to `~/.local/bin/jarvis-record`, and prints copy-paste hotkey
+config for **skhd**, **Shortcuts.app**, or **Raycast**. Device detection
+and Multi-Output creation are handled by `./jarvis-cli --setup-macos-audio`
+(no manual Audio MIDI Setup step needed anymore); run it after this script
+if you use the launcher flow.
 
 The launcher (`scripts/jarvis-record-macos`) is the Mac twin of the Linux
 `~/.local/bin/jarvis-record`: bind it to a global hotkey and it opens a
@@ -2638,11 +2702,12 @@ flags (Ctrl+C to stop), then runs labeling + summary + Obsidian export. It
 picks `--whisper-backend mlx` on Apple Silicon and `--cpu` on Intel, and
 falls back to `--no-system` automatically if BlackHole isn't present.
 
-> **System audio routing:** BlackHole only "hears" what macOS sends to it.
-> Create a **Multi-Output Device** (your speakers/headphones **+** BlackHole
-> 2ch) in Audio MIDI Setup and select it as the system output during calls,
-> so you both hear and capture the other participants. The installer opens
-> Audio MIDI Setup and guides you through this.
+> **System audio routing — now automatic:** during every session Jarvis
+> switches the system output to the "Jarvis Multi-Output" device (so
+> BlackHole hears the call while you keep hearing it through your
+> speakers) and restores your original output at the end. Run
+> `./jarvis-cli --setup-macos-audio` once to set this up; see the
+> [macOS audio guide](#macos-pick-mic--system-audio-without-touching-indexes).
 
 The rest of this section documents the manual/underlying details.
 
@@ -2678,10 +2743,9 @@ cosmetic unless you actually crash. A separate **PyTorch** ``UserWarning`` about
 suppresses it during the diarize call.
 
 ```bash
-ffmpeg -f avfoundation -list_devices true -i ""   # list indices
-export JARVIS_MIC=":0"        # default mic
-export JARVIS_MONITOR=":2"    # BlackHole 2ch (adjust the index)
-./jarvis-cli
+./jarvis-cli --list-sources                        # devices by name + index
+./jarvis-cli --mic-source "MacBook Air Microphone" --monitor-source "BlackHole 2ch"
+./jarvis-cli --pick-devices                        # interactive, saved for future runs
 ```
 
 ### Windows
@@ -2802,7 +2866,8 @@ sessions or vault, so they're safe to run anytime.
 # Install the dev extras once (adds pytest, nothing else).
 .venv/bin/python -m pip install -r requirements-dev.txt
 
-# Full suite (currently 130 tests covering the Obsidian exporter end-to-end).
+# Full suite (197 tests: Obsidian exporter end-to-end, voice ID,
+# macOS device detection/routing, LLM pipelines).
 .venv/bin/pytest
 
 # Subsets via markers (see pytest.ini).

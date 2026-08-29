@@ -42,6 +42,7 @@ assistant/
 │   ├── config.py             # dataclasses + autodetect device + paths
 │   ├── configfile.py         # TOML loader (~/.config/jarvis/config.toml)
 │   ├── detect.py             # devices + active window (cross-platform)
+│   ├── macos_audio.py        # macOS: Multi-Output Device + auto output switch
 │   ├── capture.py            # two parallel ffmpegs + per-stream VAD
 │   ├── transcribe.py         # backend-agnostic worker + filters + unload()
 │   ├── whisper_backends/     # transcription engine abstraction
@@ -142,6 +143,8 @@ are missing**, but the full list is:
 |---|---|
 | Record a meeting with word-level diarization | `./jarvis-cli --diarize whisperx` |
 | Record on Mac with everything on the GPU (Apple Silicon) | `./jarvis-cli --whisper-backend mlx --diarize pyannote --diarize-device mps --model medium` |
+| Pick mic / system audio interactively (macOS, 3s test, remembered) | `./jarvis-cli --pick-devices` |
+| One-command macOS audio setup (BlackHole + Multi-Output, automated) | `./jarvis-cli --setup-macos-audio` |
 | Re-process an old session with WhisperX | `./jarvis-cli --reprocess-whisperx <id>` |
 | Re-run pyannote only (keep transcript, fix `others` diarization) | `./jarvis-cli --reprocess-pyannote <id>` |
 | Label speakers while listening to audio (TUI) | `./jarvis-cli --label-speakers <id>` |
@@ -414,6 +417,64 @@ Names passed via flag are **merged** with those from the TOML.
 ```bash
 ./jarvis-cli --list-sources
 ```
+
+### macOS: pick mic + system audio without touching indexes
+
+On macOS, avfoundation device **indexes shift between boots** (a plugged-in
+webcam can move your mic from `:0` to `:1`), so Jarvis lets you pick devices
+interactively and remembers them **by name**:
+
+```bash
+./jarvis-cli --pick-devices
+```
+
+The picker:
+
+1. Lists the avfoundation audio devices (mics first, virtual loopbacks like
+   BlackHole under "System audio").
+2. Runs a **3-second signal test** on each choice (`✅ Signal detected (RMS
+   0.008)` / `⚠️ Silence`) so you never record a silent stream by mistake.
+3. Saves the choice to `~/.config/jarvis/config.toml`:
+
+   ```toml
+   [audio]
+   mic_device_name = "MacBook Air Microphone"
+   monitor_device_name = "BlackHole 2ch"
+   ```
+
+From then on, plain `./jarvis-cli` uses the saved devices — re-run
+`--pick-devices` whenever you switch hardware. Names also work directly as
+overrides (`--mic-source "MacBook Air Microphone"`, `JARVIS_MONITOR="BlackHole
+2ch"`); the old `:N` index form still works.
+
+Precedence: CLI flag > TOML name > `JARVIS_MIC`/`JARVIS_MONITOR` env > default.
+
+#### One-command setup: `--setup-macos-audio`
+
+The old BlackHole flow required manual steps (brew install, Audio MIDI
+Setup, creating a Multi-Output Device, re-routing the system output before
+every recording). Now it's one command:
+
+```bash
+./jarvis-cli --setup-macos-audio
+```
+
+It installs BlackHole 2ch if missing, compiles a small CoreAudio helper
+(`swiftc`, one time), **creates the "Jarvis Multi-Output" device
+programmatically** (speakers + BlackHole), verifies it with a signal probe,
+and saves the config. After that, every session:
+
+- switches the system output to the Multi-Output Device at start
+  (BlackHole receives the call audio while you keep hearing it), and
+- restores your original output when the recording stops — including
+  Ctrl+C. Disable per config with `[audio] auto_switch_output = false`.
+
+Known limitation: macOS does not support volume keys while a Multi-Output
+Device is the active output (adjust volume in the app you're using, or in
+Audio MIDI Setup). `tools/doctor.py` reports the whole chain (loopback,
+Multi-Output, current output) and warns if your output is routed directly
+to BlackHole. A driver-free future alternative (Core Audio Taps, macOS
+14.4+) is researched in `JARVIS_ROADMAP.md §8`.
 
 ### Disable one of the streams (`--no-mic` / `--no-system`)
 

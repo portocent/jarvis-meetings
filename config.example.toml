@@ -158,6 +158,19 @@ proper_nouns = [
 # ----------------------------------------------------------------------------
 [audio]
 
+# Saved devices, referenced by NAME (mainly macOS, where avfoundation
+# indexes shift between boots — names don't). Written automatically by the
+# interactive picker (`./jarvis-cli --pick-devices`); you can also set them
+# by hand. On Linux you can leave them empty (pactl auto-detects).
+# mic_device_name = "MacBook Air Microphone"
+# monitor_device_name = "BlackHole 2ch"      # system audio → 'others'
+
+# macOS: switch the system output to the "Jarvis Multi-Output" device at
+# session start and restore the original at close, so BlackHole receives
+# the call audio while you keep hearing it. Run `--setup-macos-audio` once
+# to create the device. Default: true.
+# auto_switch_output = true
+
 # Capture and Whisper input sample rate. 16000 Hz is Whisper's native rate;
 # changing it does NOT improve quality and breaks pipeline assumptions.
 # Default: 16000

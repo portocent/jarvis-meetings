@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import datetime
 import platform
+import shutil
 import signal
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -33,6 +35,7 @@ from .configfile import (
     apply_config_data,
     default_config_path,
     load_config_file,
+    save_audio_device_names,
     write_template,
 )
 from .detect import (
@@ -40,8 +43,11 @@ from .detect import (
     detect_audio_sources,
     detect_source_app,
     get_active_window_title,
+    is_virtual_monitor,
     list_audio_devices,
+    list_avfoundation_devices,
     list_pactl_devices,
+    probe_avfoundation_device,
     shorten_pactl_name,
 )
 from .bookmarks import BookmarkListener
@@ -82,18 +88,33 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--title", help="Meeting title (metadata).")
     p.add_argument(
         "--mic-source",
-        help="Override the mic source (Linux: pactl name. macOS: ':0'. Windows: 'audio=...').",
+        help="Override the mic source. Linux: pactl name. macOS: avfoundation "
+        "index (':0') or device NAME (e.g. 'MacBook Pro Microphone'). Windows: 'audio=...'.",
     )
     p.add_argument(
         "--monitor-source",
         help=(
             "Override the system monitor. Linux: sink name (we append '.monitor') "
-            "or already a '<sink>.monitor'. macOS/Windows: name of a virtual loopback device."
+            "or already a '<sink>.monitor'. macOS: virtual loopback NAME (e.g. "
+            "'BlackHole 2ch') or index (':1'). Windows: 'audio=...'."
         ),
     )
     p.add_argument(
         "--list-sources", action="store_true",
         help="List available audio devices and exit.",
+    )
+    p.add_argument(
+        "--pick-devices", action="store_true",
+        help="Force the interactive device picker (mic + system audio) even "
+        "if devices are already configured, with a 3s signal test. The "
+        "choice is saved by name in config.toml.",
+    )
+    p.add_argument(
+        "--setup-macos-audio", action="store_true",
+        help="macOS: one-command audio setup — installs BlackHole if missing, "
+        "creates the 'Jarvis Multi-Output' device (speakers + BlackHole), "
+        "verifies it and saves the config. Then every session switches the "
+        "system output automatically and restores it at the end.",
     )
     p.add_argument(
         "--no-mic", action="store_true",
@@ -1003,6 +1024,12 @@ def _pick_from(label: str, options: list[str], default: str) -> str | None:
             idx = int(raw) - 1
             if 0 <= idx < len(options):
                 return options[idx]
+            # macOS specs are 0-based device indexes (":N  Name"): when the
+            # digit is out of the 1-based menu range, try it as a device index.
+            spec = f":{raw}  "
+            matches = [o for o in options if o.startswith(spec)]
+            if len(matches) == 1:
+                return matches[0]
             print(f"  number out of range (1..{len(options)}).")
             continue
         # substring
@@ -1019,7 +1046,28 @@ def _pick_from(label: str, options: list[str], default: str) -> str | None:
         print("  be more specific or use the number.")
 
 
-def _interactive_pick_devices(args: argparse.Namespace) -> None:
+def _interactive_pick_devices(args: argparse.Namespace, cfg=None) -> None:
+    """Interactive device selection before a live recording.
+
+    Linux: shows pactl defaults and asks whether to change them.
+    macOS: same idea with avfoundation devices, plus a 3s signal test and
+    persistence by NAME into config.toml ([audio] mic_device_name /
+    monitor_device_name) so the choice survives avfoundation index shifts.
+
+    Skips the side disabled by --no-mic / --no-system. Forced entirely by
+    --pick-devices (which also bypasses --no-confirm).
+    """
+    if args.pick_devices:
+        pass  # explicit request: run even with --no-confirm
+    elif args.no_confirm:
+        return
+    if platform.system() == "Linux":
+        _interactive_pick_devices_linux(args)
+    elif platform.system() == "Darwin":
+        _interactive_pick_devices_macos(args, cfg)
+
+
+def _interactive_pick_devices_linux(args: argparse.Namespace) -> None:
     """If the platform supports it and flags are missing, show defaults and ask
     whether to change them. Modifies args.mic_source / args.monitor_source if
     the user picks something other than the default. Skips the side disabled
@@ -1059,6 +1107,257 @@ def _interactive_pick_devices(args: argparse.Namespace) -> None:
             args.monitor_source = choice
 
 
+_SILENCE_RMS_F32 = 0.001  # RMS threshold for the 3s device probe
+
+
+def _make_output_switcher(
+    cfg: "Config", sources: "AudioSources", enable_system: bool
+):
+    """Build the macOS output switcher for a recording session.
+
+    Only active on macOS, with the system stream enabled, when the monitor
+    is a virtual loopback and [audio] auto_switch_output is on. Returns a
+    no-op switcher otherwise (start() is then always False).
+    """
+    from .detect import is_virtual_monitor
+    from .macos_audio import SessionOutputSwitcher
+
+    enabled = (
+        platform.system() == "Darwin"
+        and enable_system
+        and cfg.audio.auto_switch_output
+        and bool(sources.monitor_device_name)
+        and is_virtual_monitor(sources.monitor_device_name)
+    )
+    return SessionOutputSwitcher(enabled=enabled, printer=print)
+
+
+def _run_macos_audio_setup() -> None:
+    """One-command macOS audio setup (`--setup-macos-audio`).
+
+    Replaces the old manual flow (brew install BlackHole → Audio MIDI
+    Setup → create Multi-Output Device → route the system output):
+
+      1. Install BlackHole 2ch via brew if no loopback is present.
+      2. Compile the Swift audio helper on demand (swiftc, one time).
+      3. Create the idempotent 'Jarvis Multi-Output' device (speakers +
+         BlackHole).
+      4. Switch the system output to it, probe BlackHole for 3s, restore.
+      5. Save `monitor_device_name` in config.toml; offer the mic picker
+         if no mic is saved yet.
+    """
+    if platform.system() != "Darwin":
+        print("❌ --setup-macos-audio only applies to macOS.")
+        sys.exit(2)
+
+    from .config import Config
+    from .macos_audio import (
+        MacosAudioError,
+        SessionOutputSwitcher,
+        create_jarvis_multioutput,
+        ensure_helper,
+    )
+
+    cfg = Config()
+    data, _ = load_config_file(None)
+    apply_config_data(cfg, data)
+
+    # 1. BlackHole (or any virtual loopback) present?
+    audio_devs = [d for d in list_avfoundation_devices(force=True) if d.kind == "audio"]
+    loopbacks = [d for d in audio_devs if is_virtual_monitor(d.name)]
+    if not loopbacks:
+        print("📦 Installing BlackHole 2ch via Homebrew…")
+        if not shutil.which("brew"):
+            print("❌ Homebrew not found. Install it from https://brew.sh and re-run.")
+            sys.exit(1)
+        rc = subprocess.call(["brew", "install", "blackhole-2ch"])
+        if rc != 0:
+            print("❌ brew install blackhole-2ch failed. Install it manually and re-run.")
+            sys.exit(1)
+        print("  ✓ BlackHole installed (a reboot/login is sometimes needed).")
+    else:
+        print(f"✓ Loopback detected: {loopbacks[0].name}")
+
+    # 2. Helper.
+    try:
+        ensure_helper()
+    except MacosAudioError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+
+    # 3. Multi-Output Device.
+    try:
+        mod = create_jarvis_multioutput()
+    except MacosAudioError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+    print(f"✓ Multi-Output Device ready: '{mod['name']}'")
+
+    # 4. Switch → probe → restore.
+    audio_devs = [d for d in list_avfoundation_devices(force=True) if d.kind == "audio"]
+    loopbacks = [d for d in audio_devs if is_virtual_monitor(d.name)]
+    if loopbacks:
+        spec = f":{loopbacks[0].index}"
+        switcher = SessionOutputSwitcher(enabled=True, printer=print)
+        switcher.start()
+        try:
+            print("  🔎 Probing BlackHole for 3s (play something if you can)…")
+            rms = probe_avfoundation_device(spec, seconds=3.0)
+        finally:
+            switcher.stop()
+        if rms < 0:
+            print("  ⚠️  Could not probe BlackHole via avfoundation (still fine: "
+                  "ffmpeg will open it during a real session).")
+        elif rms < _SILENCE_RMS_F32:
+            print("  ⚠️  Silence — expected if nothing was playing during the probe.")
+        else:
+            print(f"  ✅ BlackHole carries signal (RMS {rms:.3f}).")
+
+    # 5. Persist.
+    if loopbacks:
+        path = save_audio_device_names(monitor=loopbacks[0].name)
+        print(f"💾 Saved monitor_device_name = {loopbacks[0].name!r} in {path}")
+
+    if not cfg.audio.mic_device_name:
+        print("\n🎤 No mic configured yet — pick one now (saved for future runs):")
+        mic_args = argparse.Namespace(
+            pick_devices=True, no_confirm=False, mic_source=None,
+            monitor_source=None, no_mic=True, no_system=False,
+        )
+        _interactive_pick_devices_macos(mic_args, cfg)
+
+    print("\n✅ macOS audio is set up. From now on, plain ./jarvis-cli sessions")
+    print("   switch the system output to the Multi-Output Device automatically")
+    print("   and restore it at the end. Verify anytime with tools/doctor.py.")
+
+
+def _pick_av_device(
+    label: str, devices: list, current_spec: str | None
+) -> "object | None":
+    """Numbered picker over AVDevice audio entries. Returns the chosen
+    AVDevice or None (keep default / EOF)."""
+    opts = [f":{d.index}  {d.name}" for d in devices]
+    default = current_spec if current_spec in opts else opts[0]
+    choice = _pick_from(label, opts, default)
+    if choice is None:
+        return None
+    return devices[opts.index(choice)]
+
+
+def _probe_and_confirm(label: str, dev, allow_silence: bool) -> bool:
+    """3s capture test. Returns True when the choice can be accepted."""
+    print(f"  🔎 Testing {label} (:{dev.index} {dev.name}) for 3s — speak / play audio now…")
+    rms = probe_avfoundation_device(f":{dev.index}", seconds=3.0)
+    if rms < 0:
+        print(
+            "  ❌ ffmpeg could not open the device. Check System Settings → "
+            "Privacy & Security → Microphone for your terminal app."
+        )
+        return False
+    if rms < _SILENCE_RMS_F32:
+        if allow_silence:
+            print(
+                f"  ⚠️  Silence (RMS {rms:.4f}) — expected if nothing is playing "
+                "through the loopback right now."
+            )
+            return True
+        try:
+            raw = input("  ⚠️  No signal. Keep this device anyway? [y/N]: ").strip().lower()
+        except EOFError:
+            return False
+        return raw in ("s", "si", "sí", "y", "yes")
+    print(f"  ✅ Signal detected (RMS {rms:.3f}).")
+    return True
+
+
+def _interactive_pick_devices_macos(args: argparse.Namespace, cfg=None) -> None:
+    """macOS device picker: list avfoundation audio devices, optionally pick
+    mic + loopback, verify with a 3s probe, and persist the choice by NAME."""
+    devices = [d for d in list_avfoundation_devices(force=args.pick_devices)
+               if d.kind == "audio"]
+    if not devices:
+        print(
+            "⚠️  Could not list avfoundation devices (is ffmpeg installed?). "
+            "Continuing with auto-detection."
+        )
+        return
+
+    mics = [d for d in devices if not is_virtual_monitor(d.name)]
+    monitors = [d for d in devices if is_virtual_monitor(d.name)]
+
+    forced = args.pick_devices
+    saved_mic = (cfg.audio.mic_device_name if cfg else "") or ""
+    saved_mon = (cfg.audio.monitor_device_name if cfg else "") or ""
+    ask_mic = bool(mics) and not args.no_mic and (
+        forced or (not args.mic_source and not saved_mic)
+    )
+    ask_mon = bool(monitors) and not args.no_system and (
+        forced or (not args.monitor_source and not saved_mon)
+    )
+    if not ask_mic and not ask_mon:
+        return
+
+    print()
+    if forced:
+        cur_mic = args.mic_source or saved_mic or "(auto :0)"
+        cur_mon = args.monitor_source or saved_mon or "(not configured)"
+        print(f"🎤 Mic current:     {cur_mic}")
+        print(f"🔊 System current:  {cur_mon}")
+
+    if not forced:
+        try:
+            raw = input("Change devices? [y/N]: ").strip().lower()
+        except EOFError:
+            return
+        if raw not in ("s", "si", "sí", "y", "yes"):
+            return
+
+    if not monitors and ask_mon:
+        print(
+            "⚠️  No virtual loopback detected for system audio. Install: "
+            "brew install blackhole-2ch"
+        )
+
+    chosen_mic = chosen_mon = None
+    if ask_mic:
+        while True:
+            pick = _pick_av_device("Mic", mics, None)
+            if pick is None:
+                break
+            if _probe_and_confirm("mic", pick, allow_silence=False):
+                chosen_mic = pick
+                break
+    if ask_mon:
+        while True:
+            pick = _pick_av_device("System audio (loopback)", monitors, None)
+            if pick is None:
+                break
+            if _probe_and_confirm("system audio", pick, allow_silence=True):
+                chosen_mon = pick
+                break
+
+    if chosen_mic is not None:
+        args.mic_source = f":{chosen_mic.index}"
+    if chosen_mon is not None:
+        args.monitor_source = f":{chosen_mon.index}"
+
+    # Persist by NAME so the choice survives avfoundation index shifts.
+    if chosen_mic is not None or chosen_mon is not None:
+        try:
+            path = save_audio_device_names(
+                mic=chosen_mic.name if chosen_mic else None,
+                monitor=chosen_mon.name if chosen_mon else None,
+            )
+            parts = []
+            if chosen_mic:
+                parts.append(f"mic={chosen_mic.name!r}")
+            if chosen_mon:
+                parts.append(f"monitor={chosen_mon.name!r}")
+            print(f"💾 Saved to {path}: {', '.join(parts)}")
+        except OSError as e:
+            print(f"⚠️  Could not save the device choice: {e}")
+
+
 def main() -> None:
     # Some of jarvis' heavy imports (sounddevice/portaudio's audio backend
     # init, torch/cudnn loading CUDA symbols, the global hotkey listener)
@@ -1086,6 +1385,11 @@ def main() -> None:
     # --list-sources is served before any initialization.
     if args.list_sources:
         print(list_audio_devices())
+        sys.exit(0)
+
+    # --setup-macos-audio: self-contained one-command setup, exits after.
+    if args.setup_macos_audio:
+        _run_macos_audio_setup()
         sys.exit(0)
 
     # --list-llm-presets: print every preset (built-in + custom from TOML)
@@ -2556,17 +2860,21 @@ def main() -> None:
     ):
         _ask_proper_nouns(cfg)
 
-    if not args.no_confirm:
-        _interactive_pick_devices(args)
+    if not args.no_confirm or args.pick_devices:
+        _interactive_pick_devices(args, cfg)
 
     cuda_paths = setup_cuda_libs()
     if cuda_paths:
         print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
 
+    # Precedence: CLI flag / picker choice > TOML saved name > env > default.
+    mic_override = args.mic_source or cfg.audio.mic_device_name or None
+    monitor_override = args.monitor_source or cfg.audio.monitor_device_name or None
+
     try:
         sources = detect_audio_sources(
-            mic_override=args.mic_source,
-            monitor_override=args.monitor_source,
+            mic_override=mic_override,
+            monitor_override=monitor_override,
         )
     except RuntimeError as e:
         print(f"❌ {e}")
@@ -2682,20 +2990,25 @@ def main() -> None:
     if transcriber is not None:
         transcriber.start()
     state_stats["started_monotonic"] = time.monotonic()
+    output_switcher = _make_output_switcher(cfg, sources, enable_system)
     try:
+        output_switcher.start()
         capture.start()
     except FileNotFoundError:
+        output_switcher.stop()
         print("❌ ffmpeg not found in PATH. Install it and retry.")
         if transcriber is not None:
             transcriber.shutdown(timeout=5)
         sys.exit(1)
     except RuntimeError as e:
+        output_switcher.stop()
         print(f"❌ {e}")
         if transcriber is not None:
             transcriber.shutdown(timeout=5)
         sys.exit(1)
 
     state_stats["capture"] = capture
+    writer.set_metadata(system_output_switched=output_switcher.active)
     mark_recording_start(session_id, mode=args.mode)
     if skip_live:
         print("🎚️  Mode:   SINGLE (record only; WhisperX transcribes at close)")
@@ -2783,6 +3096,9 @@ def main() -> None:
         bookmarks_listener.stop()
         display.stop()
         capture.stop()
+        # Restore the user's original system output BEFORE the (potentially
+        # long) diarization/summarize post-processing.
+        output_switcher.stop()
         duration = time.monotonic() - state_stats["started_monotonic"]
 
         # Single mode without WhisperX: transcribe the masters now.

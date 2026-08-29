@@ -15,7 +15,9 @@ Default location:
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +76,12 @@ _AUDIO_KEYS: dict[str, Any] = {
     "dynaudnorm_g_mic": int,
     "dynaudnorm_f_system": int,
     "dynaudnorm_g_system": int,
+    # Saved devices by NAME (macOS). Empty = not configured. The interactive
+    # picker writes these keys back after a successful choice.
+    "mic_device_name": str,
+    "monitor_device_name": str,
+    # macOS: auto switch/restore system output via the Multi-Output Device.
+    "auto_switch_output": bool,
 }
 
 _PATHS_KEYS: dict[str, Any] = {
@@ -969,6 +977,61 @@ proper_nouns = [
 # Default: false
 # auto_on_summarize = true
 """
+
+
+def _set_toml_scalar(lines: list[str], section: str, key: str, value: str) -> list[str]:
+    """Set `key = value` inside `[section]` of a TOML file held as lines.
+
+    Preserves comments and the rest of the file. If the section or the key
+    is missing they are appended (section at the end of the file).
+    """
+    header = f"[{section}]"
+    start = None
+    for i, ln in enumerate(lines):
+        if ln.strip() == header:
+            start = i
+            break
+    if start is None:
+        return lines + ["", header, f"{key} = {json.dumps(value)}"]
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        stripped = lines[i].strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            end = i
+            break
+    pat = re.compile(rf"^{re.escape(key)}\s*=")
+    for i in range(start + 1, end):
+        if pat.match(lines[i].strip()):
+            lines[i] = f"{key} = {json.dumps(value)}"
+            return lines
+    lines.insert(end, f"{key} = {json.dumps(value)}")
+    return lines
+
+
+def save_audio_device_names(
+    mic: str | None = None,
+    monitor: str | None = None,
+    path: Path | None = None,
+) -> Path:
+    """Persist `[audio] mic_device_name` / `monitor_device_name` in config.toml.
+
+    Values are device NAMES (not avfoundation indexes) so the choice survives
+    reboots. Pass None for a side to leave it untouched. Creates a minimal
+    config file when it doesn't exist yet. Returns the written path.
+    """
+    target = path or default_config_path()
+    updates = {"mic_device_name": mic, "monitor_device_name": monitor}
+    if target.exists():
+        lines = target.read_text(encoding="utf-8").splitlines()
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["# Jarvis configuration.", "", "[audio]"]
+    for key, value in updates.items():
+        if value is None or value == "":
+            continue
+        lines = _set_toml_scalar(lines, "audio", key, value)
+    target.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    return target
 
 
 def write_template(path: Path, overwrite: bool = False) -> Path:

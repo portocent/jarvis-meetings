@@ -672,6 +672,17 @@ def check_macos_multioutput() -> CheckResult:
             hint="Switch output to your speakers or the Jarvis Multi-Output:\n"
                  "    System Settings → Sound → Output",
         )
+    if default and default["uid"] == macos_audio.MOD_UID \
+            and not macos_audio.is_session_running():
+        # A crashed session (SIGKILL, reboot) left the output on the MOD.
+        # Harmless (speakers are in the MOD) but worth flagging.
+        return CheckResult(
+            "Multi-Output (macOS)",
+            "warn",
+            detail="output left on 'Jarvis Multi-Output' with no session running",
+            hint="Restore your normal output:\n"
+                 "    System Settings → Sound → Output  (or re-run --setup-macos-audio)",
+        )
     detail = (f"'{macos_audio.MOD_NAME}' ready; default output: {default_name}")
     return CheckResult("Multi-Output (macOS)", "ok", detail=detail)
 

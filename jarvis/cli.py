@@ -59,7 +59,7 @@ from .recording_state import (
 )
 from .diarize import make_diarizer
 from .display import StatusDisplay
-from .transcribe import Transcriber
+from .transcribe import Transcriber, stream_is_silent
 from .storage import SessionWriter, write_metrics
 
 
@@ -229,6 +229,29 @@ def parse_args() -> argparse.Namespace:
             "later. Hint: run `--reindex` afterwards if you want the new "
             "title to flow into the RAG index too."
         ),
+    )
+    p.add_argument(
+        "--recover-sessions", action="store_true",
+        help=(
+            "Standalone mode: find ghost sessions (recordings interrupted by "
+            "a crash: master WAVs present but no session JSON). Lists them "
+            "and, on a TTY, offers per-session actions: [t]ranscribe (rebuild "
+            "the full session from the masters), [d]iscard, [s]kip. Honors "
+            "--model / --whisper-backend / --cpu / --lang / --diarize."
+        ),
+    )
+    p.add_argument(
+        "--recover-transcribe", metavar="SESSION_ID",
+        help="Standalone mode: rebuild one ghost session from its masters "
+        "(transcribe + diarize + finalize). Non-interactive.",
+    )
+    p.add_argument(
+        "--recover-discard", metavar="SESSION_ID",
+        help="Standalone mode: delete one ghost session folder.",
+    )
+    p.add_argument(
+        "--recover-discard-all", action="store_true",
+        help="Standalone mode: delete every ghost session found. Use with care.",
     )
     p.add_argument(
         "--export-obsidian", metavar="SESSION_ID",
@@ -1106,6 +1129,25 @@ def _interactive_pick_devices_linux(args: argparse.Namespace) -> None:
         if choice and choice != default_sink:
             args.monitor_source = choice
 
+    # Persist by NAME (same mechanism as macOS) so the choice survives
+    # reboots and new hardware shifting auto-detection.
+    if args.mic_source or args.monitor_source:
+        try:
+            from .configfile import save_audio_device_names as _save
+
+            path = _save(
+                mic=args.mic_source or None,
+                monitor=args.monitor_source or None,
+            )
+            saved = []
+            if args.mic_source:
+                saved.append(f"mic={args.mic_source!r}")
+            if args.monitor_source:
+                saved.append(f"monitor={args.monitor_source!r}")
+            print(f"💾 Saved to {path}: {', '.join(saved)}")
+        except OSError as e:
+            print(f"⚠️  Could not save the device choice: {e}")
+
 
 _SILENCE_RMS_F32 = 0.001  # RMS threshold for the 3s device probe
 
@@ -1130,6 +1172,97 @@ def _make_output_switcher(
         and is_virtual_monitor(sources.monitor_device_name)
     )
     return SessionOutputSwitcher(enabled=enabled, printer=print)
+
+
+def _run_recovery(cfg: "Config", args: argparse.Namespace) -> None:
+    """Implement --recover-sessions / --recover-transcribe / --recover-discard.
+
+    Ghost sessions = master WAVs on disk but no session JSON (a crash killed
+    Jarvis mid-recording). Rebuilding = transcribe masters with the current
+    backend config + diarize + finalize, then the session is a normal one.
+    """
+    from .recovery import discard_session, find_ghost_sessions, retranscribe_session
+
+    ghosts = find_ghost_sessions(cfg.paths.sessions_dir)
+
+    def _fmt(g: dict) -> str:
+        streams = ", ".join(sorted(g["masters"]))
+        when = datetime.datetime.fromtimestamp(g["mtime"]).strftime("%Y-%m-%d %H:%M")
+        return f"{g['session_id']}  {g['size_mb']:.1f} MB  [{streams}]  last touched {when}"
+
+    def _by_id(sid: str) -> dict | None:
+        return next((g for g in ghosts if g["session_id"] == sid), None)
+
+    if args.recover_discard_all:
+        if not ghosts:
+            print("✅ No ghost sessions found.")
+            return
+        for g in ghosts:
+            discard_session(g["session_dir"])
+            print(f"🗑️  Discarded {g['session_id']}")
+        print(f"✅ {len(ghosts)} ghost session(s) discarded.")
+        return
+
+    if args.recover_discard:
+        g = _by_id(args.recover_discard)
+        if g is None:
+            print(f"❌ '{args.recover_discard}' is not a ghost session. Run --recover-sessions to list them.")
+            sys.exit(1)
+        discard_session(g["session_dir"])
+        print(f"🗑️  Discarded {g['session_id']}")
+        return
+
+    if args.recover_transcribe:
+        g = _by_id(args.recover_transcribe)
+        if g is None:
+            print(f"❌ '{args.recover_transcribe}' is not a ghost session. Run --recover-sessions to list them.")
+            sys.exit(1)
+        try:
+            outputs = retranscribe_session(
+                g["session_dir"], cfg, print,
+                voiceid_arg=getattr(args, "voiceid", None),
+            )
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        print(f"✅ Session {g['session_id']} recovered:")
+        for kind, path in outputs.items():
+            print(f"   • {kind}: {path}")
+        return
+
+    # Plain listing (+ interactive prompts on a TTY).
+    if not ghosts:
+        print("✅ No ghost sessions found.")
+        return
+    print(f"👻 {len(ghosts)} ghost session(s) (WAVs present, no transcript JSON):\n")
+    for g in ghosts:
+        print(f"  { _fmt(g) }")
+    print(
+        "\nActions: --recover-transcribe <id> · --recover-discard <id> · "
+        "--recover-discard-all"
+    )
+    if sys.stdin.isatty() and not args.no_confirm:
+        for g in ghosts:
+            try:
+                ans = input(
+                    f"\n{g['session_id']} — [t]ranscribe / [d]iscard / [s]kip? "
+                ).strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if ans in ("t", "transcribe"):
+                outputs = retranscribe_session(
+                    g["session_dir"], cfg, print,
+                    voiceid_arg=getattr(args, "voiceid", None),
+                )
+                print(f"✅ Session {g['session_id']} recovered:")
+                for kind, path in outputs.items():
+                    print(f"   • {kind}: {path}")
+            elif ans in ("d", "discard"):
+                discard_session(g["session_dir"])
+                print(f"🗑️  Discarded {g['session_id']}")
+            else:
+                print("Skipped.")
 
 
 def _run_macos_audio_setup() -> None:
@@ -1926,6 +2059,24 @@ def main() -> None:
         print(f"📦 Session {args.re_finalize} regenerated:")
         for kind, path in outputs.items():
             print(f"   • {kind}: {path}")
+        sys.exit(0)
+
+    # --recover-*: ghost sessions (crash-interrupted recordings).
+    if (
+        args.recover_sessions
+        or args.recover_transcribe
+        or args.recover_discard
+        or args.recover_discard_all
+    ):
+        config_path = Path(args.config).expanduser() if args.config else None
+        try:
+            config_data, _ = load_config_file(config_path)
+        except FileNotFoundError as e:
+            print(f"❌ {e}")
+            sys.exit(1)
+        apply_config_data(cfg, config_data)
+        _apply_args(cfg, args)
+        _run_recovery(cfg, args)
         sys.exit(0)
 
     # --export-obsidian <id> [--vault PATH]: write a self-contained
@@ -3108,9 +3259,15 @@ def main() -> None:
             if args.mode == "single":
                 ts = datetime.datetime.now().strftime("%H:%M:%S")
                 for speaker, path in capture.masters.items():
-                    if path.exists() and path.stat().st_size > 44:
-                        printer(f"💾 Transcribing master ({speaker}): {path.name}")
-                        transcriber.submit(_make_master_chunk(path, speaker, ts))
+                    if not (path.exists() and path.stat().st_size > 44):
+                        continue
+                    # Hallucination guard: a fully silent stream makes small
+                    # models emit confident nonsense in bursts. Skip it.
+                    if stream_is_silent(path, silence_rms=cfg.audio.silence_rms):
+                        printer(f"⏭️  {speaker} master is silent — skipped (hallucination guard)")
+                        continue
+                    printer(f"💾 Transcribing master ({speaker}): {path.name}")
+                    transcriber.submit(_make_master_chunk(path, speaker, ts))
 
             if not transcriber.queue.empty():
                 printer(f"⏳ Processing {transcriber.queue.qsize()} remaining fragment(s)...")
@@ -3423,8 +3580,11 @@ def main() -> None:
 
 
 def _make_master_chunk(path, speaker: str, timestamp: str):
-    from .capture import CaptureChunk
-    return CaptureChunk(path=path, speaker=speaker, offset_s=0.0, timestamp=timestamp)
+    # Compatibility shim: the real implementation moved to transcribe.py so
+    # session recovery can reuse it.
+    from .transcribe import make_master_chunk
+
+    return make_master_chunk(path, speaker, timestamp)
 
 
 def _print_sessions_table(

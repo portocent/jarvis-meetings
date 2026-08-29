@@ -23,9 +23,9 @@ def _force_darwin(monkeypatch):
 
 
 LIST_OUTPUT = "\n".join([
-    "output\tuid.speakers\tMacBook Air Speakers\tdefault",
-    "inout\tuid.blackhole\tBlackHole 2ch\t-",
-    "input\tuid.mic\tMacBook Air Microphone\t-",
+    "output\tuid.speakers\tMacBook Air Speakers\tdefault\tphysical",
+    "inout\tuid.blackhole\tBlackHole 2ch\t-\tphysical",
+    "input\tuid.mic\tMacBook Air Microphone\t-\tphysical",
 ])
 
 _HELPER_RESPONSES = {
@@ -171,6 +171,28 @@ def test_create_multioutput_default_is_loopback(helper_ok, monkeypatch):
     monkeypatch.setattr(macos_audio.subprocess, "run", fake_run)
     info = create_jarvis_multioutput()
     assert info["members"][0] == "uid.speakers"
+    assert "uid.blackhole" in info["members"]
+
+
+def test_create_multioutput_skips_aggregates(helper_ok, monkeypatch):
+    # A hand-made Multi-Output Device (aggregate) must never become the
+    # master subdevice of our MOD (nested aggregates break routing).
+    def fake_run(cmd, **kw):
+        if cmd[1] == "get-default":
+            return FakeProc("uid.usermod\tDispositivo de salida múltiple")
+        if cmd[1] == "list":
+            return FakeProc("\n".join([
+                "output\tuid.usermod\tDispositivo de salida múltiple\tdefault\taggregate",
+                "inout\tuid.blackhole\tBlackHole 2ch\t-\tphysical",
+                "output\tuid.speakers\tMacBook Air Speakers\t-\tphysical",
+                "input\tuid.mic\tMacBook Air Microphone\t-\tphysical",
+            ]))
+        return FakeProc(_HELPER_RESPONSES[cmd[1]])
+
+    monkeypatch.setattr(macos_audio.subprocess, "run", fake_run)
+    info = create_jarvis_multioutput()
+    assert info["members"][0] == "uid.speakers"
+    assert "uid.usermod" not in info["members"]
     assert "uid.blackhole" in info["members"]
 
 

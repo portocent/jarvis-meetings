@@ -130,15 +130,18 @@ def _run_helper(*args: str, timeout: float = 15) -> str:
 # ---------------------------------------------------------------------------
 
 def list_devices() -> list[dict]:
-    """All CoreAudio devices: [{kind, uid, name, default}]."""
+    """All CoreAudio devices: [{kind, uid, name, default, aggregate}]."""
     out: list[dict] = []
     for line in _run_helper("list").splitlines():
         cols = line.split("\t")
-        if len(cols) != 4:
+        if len(cols) < 4:
             continue
         out.append({
             "kind": cols[0], "uid": cols[1], "name": cols[2],
             "default": cols[3] == "default",
+            # True for aggregate/multi-output devices (they must never be a
+            # MOD's master subdevice — nested aggregates break routing).
+            "aggregate": len(cols) > 4 and cols[4] == "aggregate",
         })
     return out
 
@@ -168,13 +171,18 @@ def create_jarvis_multioutput() -> dict:
     loopbacks = [d for d in outputs if is_loopback_name(d["name"])]
     default_uid, default_name = get_default_output()
 
+    def is_physical(d: dict) -> bool:
+        # Aggregates (incl. hand-made Multi-Output Devices from Audio MIDI
+        # Setup) must never be a MOD master subdevice.
+        return not d["aggregate"] and not is_loopback_name(d["name"])
+
     master_uid = default_uid
-    if is_loopback_name(default_name):
-        physical = [d for d in outputs if not is_loopback_name(d["name"])]
+    if not any(d["uid"] == default_uid and is_physical(d) for d in outputs):
+        physical = [d for d in outputs if is_physical(d)]
         if not physical:
             raise MacosAudioError(
                 "No physical output device found to build the Multi-Output "
-                "Device from (only loopbacks present)."
+                "Device from (only loopbacks/aggregates present)."
             )
         master_uid = physical[0]["uid"]
 
@@ -202,6 +210,18 @@ def find_loopback() -> dict | None:
         if d["kind"] in ("output", "inout") and is_loopback_name(d["name"]):
             return d
     return None
+
+
+def is_session_running() -> bool:
+    """True when a Jarvis recording process looks alive (any python -m jarvis)."""
+    try:
+        proc = subprocess.run(
+            ["pgrep", "-f", r"python.* -m jarvis"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return proc.returncode == 0 and bool(proc.stdout.strip())
 
 
 # ---------------------------------------------------------------------------

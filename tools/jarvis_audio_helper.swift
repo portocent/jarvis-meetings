@@ -70,14 +70,27 @@ struct Device {
     let name: String
     let hasOutput: Bool
     let hasInput: Bool
+    let isAggregate: Bool
+}
+
+func transportType(_ id: AudioDeviceID) -> UInt32 {
+    var ttype = UInt32(0)
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    var addr = propAddr(kAudioDevicePropertyTransportType)
+    guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &ttype) == noErr
+    else { return 0 }
+    return ttype
 }
 
 func deviceInfo(_ id: AudioDeviceID) -> Device? {
     guard let uid = getStringProperty(id, kAudioDevicePropertyDeviceUID),
           let name = getStringProperty(id, kAudioObjectPropertyName) else { return nil }
-    return Device(id: id, uid: uid, name: name,
-                  hasOutput: hasStreams(id, kAudioObjectPropertyScopeOutput),
-                  hasInput: hasStreams(id, kAudioObjectPropertyScopeInput))
+    return Device(
+        id: id, uid: uid, name: name,
+        hasOutput: hasStreams(id, kAudioObjectPropertyScopeOutput),
+        hasInput: hasStreams(id, kAudioObjectPropertyScopeInput),
+        isAggregate: transportType(id) == kAudioDeviceTransportTypeAggregate
+    )
 }
 
 func allDevices() -> [Device] {
@@ -169,7 +182,8 @@ case "list":
     for d in devices where d.hasOutput || d.hasInput {
         let kind = d.hasOutput && d.hasInput ? "inout" : (d.hasOutput ? "output" : "input")
         let isDefault = (d.uid == def?.uid) ? "default" : "-"
-        print("\(kind)\t\(d.uid)\t\(d.name)\t\(isDefault)")
+        let agg = d.isAggregate ? "aggregate" : "physical"
+        print("\(kind)\t\(d.uid)\t\(d.name)\t\(isDefault)\t\(agg)")
     }
 
 case "get-default":

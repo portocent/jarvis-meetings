@@ -1,0 +1,36 @@
+name: tests
+
+# Hermetic pytest suite (223 tests, <5 s). No GPU, no audio devices, no
+# network needed — everything is mocked or touches only tmp_path.
+# The macOS end-to-end capture test is opt-in (JARVIS_E2E=1) and therefore
+# never runs here; it is meant for a real Mac with the audio stack set up.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv + Python 3.13
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - name: Install dependencies (base.lock)
+        run: |
+          uv venv
+          uv pip sync requirements/base.lock
+
+      - name: Run tests
+        run: |
+          .venv/bin/python -m pytest -q

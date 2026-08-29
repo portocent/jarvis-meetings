@@ -12,11 +12,13 @@
 #   outer (default): spawns the terminal window and re-execs itself inside.
 #   inner (=1):      runs ./jarvis-cli and the post-recording pipeline.
 #
-# Device selection: unlike Linux (PipeWire monitor), macOS captures system
-# audio through BlackHole. We read JARVIS_MIC / JARVIS_MONITOR from
-# ~/.config/jarvis/macos-devices.env (written by scripts/setup-macos.sh) and,
-# if unset, re-detect the avfoundation indices by name at runtime. Secrets
-# (HF_TOKEN, API keys) come from ~/.config/jarvis/env.
+# Device selection: devices are configured ONCE by NAME in
+# ~/.config/jarvis/config.toml ([audio] mic_device_name / monitor_device_name,
+# written by `./jarvis-cli --setup-macos-audio` + `--pick-devices`). Session
+# output switching (Multi-Output ↔ your speakers) is handled by Jarvis itself.
+# Legacy env overrides (JARVIS_MIC / JARVIS_MONITOR via macos-devices.env)
+# are still honored. Secrets (HF_TOKEN, API keys) come from
+# ~/.config/jarvis/env.
 #
 # Edit the JARVIS_CMD / flag block below to change language, model, etc.
 
@@ -36,44 +38,11 @@ JARVIS_CLI="$REPO_ROOT/jarvis-cli"
 CONFIG_DIR="$HOME/.config/jarvis"
 SECRETS_ENV="$CONFIG_DIR/env"
 DEVICES_ENV="$CONFIG_DIR/macos-devices.env"
+PYBIN="$REPO_ROOT/.venv/bin/python"
 
 # ---------- macOS notification (osascript is always available) ----------
 notify() {
     osascript -e "display notification \"$2\" with title \"$1\"" >/dev/null 2>&1 || true
-}
-
-# ---------- avfoundation device detection (by name, robust to index drift) --
-avf_parse_audio() {
-    ffmpeg -hide_banner -f avfoundation -list_devices true -i "" 2>&1 || true
-}
-
-detect_devices() {
-    # Only fill in what the env files didn't already provide.
-    if [[ -n "${JARVIS_MIC:-}" && -n "${JARVIS_MONITOR:-}" ]]; then
-        return
-    fi
-    local table
-    table="$(avf_parse_audio | awk '
-        /AVFoundation audio devices:/ { a=1; next }
-        /AVFoundation video devices:/ { a=0 }
-        a && /\] \[[0-9]+\]/ {
-            idx=$0; sub(/.*\] \[/, "", idx); sub(/\].*/, "", idx)
-            name=$0; sub(/.*\] \[[0-9]+\] /, "", name)
-            print idx "\t" name
-        }')"
-    [[ -z "$table" ]] && return
-
-    if [[ -z "${JARVIS_MONITOR:-}" ]]; then
-        local bh
-        bh="$(printf '%s\n' "$table" | awk -F'\t' 'tolower($2) ~ /blackhole/ { print $1; exit }')"
-        [[ -n "$bh" ]] && export JARVIS_MONITOR=":$bh"
-    fi
-    if [[ -z "${JARVIS_MIC:-}" ]]; then
-        local mic
-        mic="$(printf '%s\n' "$table" | awk -F'\t' 'tolower($2) ~ /microphone/ { print $1; exit }')"
-        [[ -z "$mic" ]] && mic="$(printf '%s\n' "$table" | awk -F'\t' 'tolower($2) !~ /blackhole/ { print $1; exit }')"
-        [[ -n "$mic" ]] && export JARVIS_MIC=":$mic"
-    fi
 }
 
 # ---------- Session dir helpers (mirror the Linux launcher) ----------
@@ -108,13 +77,12 @@ _latest_session_id() {
 # INNER ROLE — runs inside the spawned terminal window.
 # ==========================================================================
 if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
-    # Load secrets + device overrides (Ghostty's `-e` does NOT source ~/.zshrc,
-    # so we source explicitly to make this terminal-agnostic).
+    # Load secrets + legacy device overrides (Ghostty's `-e` does NOT source
+    # ~/.zshrc, so we source explicitly to make this terminal-agnostic).
     # shellcheck disable=SC1090
     [[ -f "$SECRETS_ENV" ]] && set -a && . "$SECRETS_ENV" && set +a
     # shellcheck disable=SC1090
     [[ -f "$DEVICES_ENV" ]] && set -a && . "$DEVICES_ENV" && set +a
-    detect_devices
 
     # Transcription backend by architecture:
     #   Apple Silicon → MLX on the M-series GPU. Intel → CPU int8.
@@ -130,10 +98,17 @@ if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
         --diarize whisperx
         "${BACKEND_FLAGS[@]}"
     )
-    # If BlackHole is unavailable, record mic-only instead of failing.
-    if [[ -z "${JARVIS_MONITOR:-}" ]]; then
-        JARVIS_CMD+=(--no-system)
-        notify "Jarvis" "No BlackHole detected — recording mic only."
+    # Mic-only fallback when no virtual loopback exists on the system
+    # (devices themselves come from config.toml by NAME). Uses the shared
+    # Python parser instead of the old bash avfoundation parsing.
+    if [[ -x "$PYBIN" ]]; then
+        if ! "$PYBIN" -c "
+from jarvis.detect import is_virtual_monitor, list_avfoundation_devices
+print('yes' if any(is_virtual_monitor(d.name) for d in list_avfoundation_devices(force=True) if d.kind == 'audio') else 'no')
+" 2>/dev/null | grep -q yes; then
+            JARVIS_CMD+=(--no-system)
+            notify "Jarvis" "No BlackHole detected — recording mic only. Run --setup-macos-audio."
+        fi
     fi
 
     notify "Jarvis" "Recording started. Ctrl+C in the terminal to stop."

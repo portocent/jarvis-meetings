@@ -907,7 +907,7 @@ proper_nouns = [
 # To rename an already-recorded session, use:
 #   ./jarvis-cli --set-title <session_id> --title "Sprint Retro Q3"
 # Default: false (current behavior).
-# prompt_title_at_close = true
+# prompt_title_at_close = false
 
 
 [export.obsidian]

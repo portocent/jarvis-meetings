@@ -26,12 +26,21 @@ jobs:
           python-version: "3.13"
           enable-cache: true
 
-      - name: Install dependencies (base.lock)
+      - name: Install dependencies
         run: |
           # uv >= 0.10 FAILS on an existing .venv unless --clear is passed
           # (behavior change: astral-sh/uv#17899, setup-uv#758).
           uv venv --clear
-          uv pip sync requirements/base.lock
+          # base.lock is resolved for Linux (+ nvidia-cu12 wheels, which have
+          # no macOS wheels); macOS installs from base.in (same version
+          # bands, platform-specific resolution) — same as scripts/setup.sh.
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            uv pip install --python .venv/bin/python -r requirements/base.in
+          else
+            uv pip sync --python .venv/bin/python requirements/base.lock
+          fi
+          # pytest is a dev dependency (requirements-dev.txt), not in the lock.
+          uv pip install --python .venv/bin/python "pytest>=8.0"
 
       - name: Run tests
         run: |

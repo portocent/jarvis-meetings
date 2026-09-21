@@ -73,6 +73,31 @@ _latest_session_id() {
     [[ -n "$p" ]] && basename "$p"
 }
 
+# The session recorded by THIS window is the OLDEST session dir created
+# after $1 (the newest dir at launch). Back-to-back meetings: if you join
+# the next meeting while this one is still recording/post-processing, its
+# session dir already exists by close time, so "newest dir" would grab the
+# NEXT meeting instead of the one just recorded.
+_recorded_session_id() {
+    local dir; dir="$(_resolve_sessions_dir)"
+    [[ -d "$dir" ]] || return 0
+    local pre="$1" s best=""
+    local p
+    for p in "$dir"/session_*; do
+        [[ -d "$p" ]] || continue
+        s="$(basename "$p")"
+        [[ -n "$pre" && !("$s" > "$pre") ]] && continue
+        [[ -z "$best" || "$s" < "$best" ]] && best="$s"
+    done
+    if [[ -n "$best" ]]; then
+        printf '%s' "$best"
+        return 0
+    fi
+    # Fallback: nothing newer than the snapshot (recording aborted before
+    # creating its dir, etc.) — keep the old "newest overall" behavior.
+    _latest_session_id
+}
+
 # ==========================================================================
 # INNER ROLE — runs inside the spawned terminal window.
 # ==========================================================================
@@ -115,11 +140,27 @@ print('yes' if any(is_virtual_monitor(d.name) for d in list_avfoundation_devices
     echo "🎙️  Devices:  mic=${JARVIS_MIC:-:0}   system=${JARVIS_MONITOR:-<none>}"
     echo
 
-    "${JARVIS_CMD[@]}"
+    # Deterministic session handoff: jarvis-cli writes the session id it just
+    # assigned into this file (--session-id-file). One file per launch, so
+    # back-to-back / overlapping meetings can never cross wires.
+    _sid_file="$(mktemp /tmp/jarvis-session.XXXXXX)"
+    trap 'rm -f "$_sid_file" "${_sid_file}.tmp" 2>/dev/null' EXIT
+
+    # Fallback only: if the id file is missing/empty (e.g. jarvis died before
+    # writing it), fall back to the dir heuristic — the OLDEST session dir
+    # created after this snapshot is the one this window recorded.
+    _pre="$(_latest_session_id)"
+
+    "${JARVIS_CMD[@]}" --session-id-file "$_sid_file"
     ec=$?
 
     if (( ec == 0 )); then
-        sid="$(_latest_session_id)"
+        sid="$(cat "$_sid_file" 2>/dev/null || true)"
+        if [[ -z "$sid" ]]; then
+            echo "⚠️  jarvis-cli did not report its session id (--session-id-file);"
+            echo "    falling back to a directory heuristic to pick the session."
+            sid="$(_recorded_session_id "$_pre")"
+        fi
         sdir="$(_resolve_sessions_dir)/$sid"
 
         # (1) Speaker labeling — confirm auto-matched voices, name the rest.

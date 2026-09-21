@@ -30,6 +30,7 @@ from .config import (
     PathsConfig,
     PyannoteConfig,
     RagConfig,
+    SpeakersConfig,
     SummarizeConfig,
     UIConfig,
     WhisperConfig,
@@ -165,6 +166,10 @@ _SUMMARIZE_ARCHITECTURE_KEYS: dict[str, Any] = {
 
 _UI_KEYS: dict[str, Any] = {
     "prompt_title_at_close": bool,
+}
+
+_SPEAKERS_KEYS: dict[str, Any] = {
+    "me": str,
 }
 
 _EXPORT_OBSIDIAN_KEYS: dict[str, Any] = {
@@ -443,6 +448,17 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
             overrides=ov,
         )
 
+    speakers_section = data.get("speakers")
+    if speakers_section is not None:
+        _apply_section(
+            cfg.speakers,
+            speakers_section,
+            _SPEAKERS_KEYS,
+            "speakers",
+            warnings,
+            overrides=ov,
+        )
+
     export_section = data.get("export")
     if export_section is not None:
         if not isinstance(export_section, dict):
@@ -466,7 +482,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
 
     known_sections = {
         "whisper", "audio", "paths", "diarize", "llm", "summarize", "rag",
-        "ui", "export",
+        "ui", "export", "speakers",
     }
     for key in data.keys():
         if key not in known_sections:

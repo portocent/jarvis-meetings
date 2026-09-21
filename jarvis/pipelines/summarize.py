@@ -237,7 +237,7 @@ OUTPUT FORMAT (STRICT — follow exactly):
 
 RULES:
 - The narrative AND the JSON values must be in {language}.
-- Speaker names should match those used in the transcript (e.g. SPEAKER_01, or real names if mapped).
+- Speaker names must EXACTLY match the labels used in the transcript. Never invent, merge, alias or transform speaker labels (no SPEAKER_XX unless it literally appears in the transcript).
 - If there are no decisions, return "decisions": [].
 - If there are no action items, return "action_items": [].
 - Do NOT add any text after the JSON object.

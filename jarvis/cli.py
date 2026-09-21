@@ -76,6 +76,15 @@ def parse_args() -> argparse.Namespace:
         help="Forced language or auto-detect restricted to es/en. Default: prompts (auto).",
     )
     p.add_argument(
+        "--me", metavar="NAME", default="",
+        help=(
+            "Display name for the mic speaker (role 'you') in MD/TXT/SRT/"
+            "Obsidian outputs. Overrides [speakers] me from the config for "
+            "this run; a `you = \"...\"` key in <id>.speakers.toml wins over "
+            "both when re-finalizing."
+        ),
+    )
+    p.add_argument(
         "--mode", choices=["batch", "single"], default="batch",
         help=(
             "batch: live chunks split by silence (default). "
@@ -86,6 +95,16 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument("--title", help="Meeting title (metadata).")
+    p.add_argument(
+        "--session-id-file",
+        metavar="PATH",
+        help=(
+            "Write the session id to PATH as soon as it is assigned "
+            "(atomic, best-effort). Lets launchers / external tools know "
+            "exactly which session THIS process recorded, immune to "
+            "back-to-back overlapping sessions."
+        ),
+    )
     p.add_argument(
         "--mic-source",
         help="Override the mic source. Linux: pactl name. macOS: avfoundation "
@@ -872,6 +891,9 @@ def _apply_args(cfg: Config, args: argparse.Namespace) -> None:
     if args.lang:
         cfg.whisper.language = args.lang
         ov.add("whisper.language")
+    if args.me:
+        cfg.speakers.me = args.me
+        ov.add("speakers.me")
     if args.device:
         cfg.whisper.device = args.device
         ov.add("whisper.device")
@@ -2052,6 +2074,7 @@ def main() -> None:
                 cfg.paths.sessions_dir,
                 args.re_finalize,
                 people_path=cfg.paths.resolve_people_file(),
+                me_name=cfg.speakers.me,
             )
         except FileNotFoundError as e:
             print(f"❌ {e}")
@@ -2384,6 +2407,7 @@ def main() -> None:
                 cfg.paths.sessions_dir,
                 session_id,
                 people_path=cfg.paths.resolve_people_file(),
+                me_name=cfg.speakers.me,
             )
         except FileNotFoundError as e:
             print(f"❌ Re-finalize: {e}")
@@ -3086,8 +3110,23 @@ def main() -> None:
     # it before instantiating writer/capture so both write inside.
     session_dir = cfg.paths.ensure_session(session_id)
 
+    # Publish the session id for external callers (launchers pass
+    # --session-id-file). Atomic + best-effort: a failure here must never
+    # abort a recording. Written immediately (before capture starts) so the
+    # id is available even if a later setup step fails.
+    if args.session_id_file:
+        try:
+            _sid_file = Path(args.session_id_file)
+            _sid_file.parent.mkdir(parents=True, exist_ok=True)
+            _sid_tmp = _sid_file.with_suffix(_sid_file.suffix + ".tmp")
+            _sid_tmp.write_text(session_id, encoding="utf-8")
+            _sid_tmp.replace(_sid_file)
+        except OSError:
+            pass
+
     writer = SessionWriter(
-        session_dir, session_id, cfg.paths.log_dir, printer=printer
+        session_dir, session_id, cfg.paths.log_dir, printer=printer,
+        me_name=cfg.speakers.me,
     )
     transcriber = None
     if not skip_live:

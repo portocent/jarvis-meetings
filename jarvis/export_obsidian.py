@@ -590,6 +590,7 @@ class Participant:
 def _resolve_participants(
     speakers_map: dict[str, str],
     people_catalog: dict[str, Person],
+    me_name: str = "",
 ) -> list[Participant]:
     """Turn a `{SPEAKER_XX: "name"}` mapping into deduped, canonicalized Participants.
 
@@ -615,7 +616,7 @@ def _resolve_participants(
         if name.lower() == "you":
             key = "__self__"
             if key not in seen:
-                seen[key] = Participant(display_name="You", is_self=True)
+                seen[key] = Participant(display_name=me_name or "You", is_self=True)
             continue
         canonical, person = resolve_canonical(name, people_catalog)
         display = canonical or name
@@ -648,6 +649,12 @@ def _name_to_participant_index(
         for name in [p.display_name, *p.aliases]:
             if name:
                 out[name.lower()] = p
+        if p.is_self:
+            # The recorder is also reachable under the internal role keys —
+            # segments can still carry the raw "you"/"self" labels when no
+            # me-name was configured.
+            out.setdefault("you", p)
+            out.setdefault("self", p)
         if p.person is not None:
             for alias in p.person.aliases:
                 if alias:
@@ -840,8 +847,6 @@ def _wikilink_name(name: str, lookup: dict[str, Participant]) -> str:
     """
     raw = (name or "").strip()
     key = raw.lower()
-    if key == "you":
-        return "**You**"
     # The Unknown sentinel never wikilinks, regardless of whether a stale
     # catalog or lookup happens to contain an entry for it. Treat it like
     # an unresolvable raw name so the transcript shows plain **Unknown**.
@@ -850,6 +855,11 @@ def _wikilink_name(name: str, lookup: dict[str, Participant]) -> str:
     p = lookup.get(key)
     if p is not None:
         return _wikilink(p)
+    # A "you" label that didn't resolve to the recorder participant
+    # (no [speakers] me configured and no speakers.toml "you" entry)
+    # still renders as bold **You** for consistency.
+    if key == "you":
+        return "**You**"
     safe = _safe_wikilink_text(name) or name
     return f"**{safe}**"
 
@@ -2172,7 +2182,9 @@ def export_session_to_obsidian(
     resolved_people_path = people_path or default_people_path()
     people_catalog = load_people(resolved_people_path)
     inputs = _load_session_inputs(session_dir, session_id)
-    participants = _resolve_participants(inputs.speakers_map, people_catalog)
+    participants = _resolve_participants(
+        inputs.speakers_map, people_catalog, me_name=cfg.speakers.me,
+    )
 
     meeting_body = _render_meeting_note(
         inputs,
@@ -2329,7 +2341,9 @@ def export_architecture_to_obsidian(
     resolved_people_path = people_path or default_people_path()
     people_catalog = load_people(resolved_people_path)
     inputs = _load_session_inputs(session_dir, session_id)
-    participants = _resolve_participants(inputs.speakers_map, people_catalog)
+    participants = _resolve_participants(
+        inputs.speakers_map, people_catalog, me_name=cfg.speakers.me,
+    )
 
     note_body = _render_architecture_note(inputs, participants, people_catalog)
     if not note_body.strip():

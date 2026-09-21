@@ -120,7 +120,10 @@ def retranscribe_session(
         raise FileNotFoundError(f"No master WAVs in {session_dir}")
 
     printer(f"♻️  Recovering {session_id} (re-transcribing {len(masters)} master(s))…")
-    writer = SessionWriter(session_dir, session_id, cfg.paths.log_dir, printer=printer)
+    writer = SessionWriter(
+        session_dir, session_id, cfg.paths.log_dir, printer=printer,
+        me_name=cfg.speakers.me,
+    )
     writer.set_metadata(
         started_at=_started_at_from_session_id(session_id),
         language=cfg.whisper.language,

@@ -12,7 +12,10 @@ Lifecycle:
   - ``mark_recording_stop``    → file removed.
 
 The file also stores the writer PID so a consumer can detect and ignore a
-stale flag left behind by a crash (``kill -0 pid``).
+stale flag left behind by a crash (``kill -0 pid``). The PID also implements
+ownership: with overlapping sessions (back-to-back meetings), only the
+owner may transition or clear the flag, so a finishing session can never
+clobber a newer one's state.
 
 After each transition we best-effort poke Waybar (``pkill -RTMIN+N waybar``)
 so its custom module refreshes instantly instead of waiting for its poll.
@@ -92,8 +95,13 @@ def mark_processing() -> None:
 
     Preserves ``session_id`` / ``mode`` / ``pid`` from the recording phase
     so the tooltip stays informative while transcription runs.
+
+    Guarded by pid ownership: if a newer (back-to-back) session already
+    took over the flag, a finishing older session must not touch it.
     """
     payload = _read()
+    if payload.get("pid") != os.getpid():
+        return
     payload["state"] = "processing"
     payload.setdefault("pid", os.getpid())
     _write(payload)
@@ -101,7 +109,15 @@ def mark_processing() -> None:
 
 
 def mark_recording_stop() -> None:
-    """Remove the recording flag. Never raises (best-effort)."""
+    """Remove the recording flag. Never raises (best-effort).
+
+    Guarded by pid ownership: if the flag now belongs to a newer session
+    (back-to-back overlap), leave it alone. A flag without a pid (legacy
+    or hand-edited) is cleaned up by whoever stops next.
+    """
+    payload = _read()
+    if payload.get("pid") not in (None, os.getpid()):
+        return
     try:
         state_file().unlink(missing_ok=True)
     except OSError:

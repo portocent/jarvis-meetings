@@ -737,6 +737,27 @@ proper_nouns = [
 
 
 # ----------------------------------------------------------------------------
+# [speakers] — speaker labeling in derived outputs (MD/TXT/SRT/Obsidian)
+# ----------------------------------------------------------------------------
+[speakers]
+
+# Display name for the mic speaker (the internal "you" role) in all
+# derived outputs: transcript labels, summaries and Obsidian exports
+# will attribute your turns to this name instead of the raw "you".
+# The JSON keeps the internal role untouched.
+#
+# Precedence (first wins):
+#   1. `you = "..."` key in <id>.speakers.toml  (per-session override)
+#   2. this `me` value                          (or the `--me` CLI flag,
+#                                               which overrides the config)
+#   3. raw "you" role                           (current behavior)
+#
+# After changing it, run `--re-finalize <id>` to re-render old sessions
+# (and `--re-summarize <id>` to refresh summaries). Default: "" (raw "you")
+# me = "Jacobo"
+
+
+# ----------------------------------------------------------------------------
 # [rag] — Cross-session RAG (§5.19)
 # ----------------------------------------------------------------------------
 # LEANN-backed vector index over every session's transcript + summary.

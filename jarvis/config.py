@@ -597,6 +597,19 @@ class UIConfig:
 
 
 @dataclass
+class SpeakersConfig:
+    """Speaker labeling knobs for the derived outputs (MD/TXT/SRT/Obsidian).
+
+    `me` is the display name for the mic speaker (role "you"). The JSON
+    keeps the internal role untouched — this is a render-time rename only.
+    Per-session override: a `you = "..."` key in `<id>.speakers.toml` wins
+    over this value; the `--me` CLI flag wins over both (for one run).
+    """
+
+    me: str = ""
+
+
+@dataclass
 class ObsidianExportConfig:
     """One-way exporter from Jarvis sessions to an Obsidian vault.
 
@@ -697,6 +710,7 @@ class Config:
     rag: RagConfig = field(default_factory=RagConfig)
     ui: UIConfig = field(default_factory=UIConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
+    speakers: SpeakersConfig = field(default_factory=SpeakersConfig)
     system: str = SYSTEM
     # Tracking of fields set EXPLICITLY by the user (config.toml or CLI),
     # using dotted paths: "whisper.model_size", "audio.min_silence_ms".

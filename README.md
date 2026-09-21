@@ -863,6 +863,25 @@ backend = "pyannote"
 
 ### Assign real names (`<session>.speakers.toml`)
 
+#### Your own speaker: `[speakers] me`
+
+The mic always records under the internal role `"you"` (it is never a
+SPEAKER_XX, so it never appears in the labeling TUI). To have your turns
+rendered with your name in MD/TXT/SRT, summaries and Obsidian exports:
+
+```toml
+[speakers]
+me = "Jacobo"
+```
+
+or pass `--me Jacobo` for a single run. A per-session `you = "Someone"`
+key in `<id>.speakers.toml` wins over both (hand-editable, preserved by
+`--label-speakers`). The JSON keeps the raw role; this is a render-time
+rename only. After changing it, run `--re-finalize <id>` (and
+`--re-summarize <id>`) to refresh old sessions.
+
+Precedence: `you=` in speakers.toml > `--me` CLI > `[speakers] me` > raw `"you"`.
+
 When a session ends with `pyannote` or `whisperx`, Jarvis creates a
 template inside the session folder:
 

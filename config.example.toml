@@ -972,6 +972,14 @@ proper_nouns = [
 # Default: "Projects"
 # projects_subdir = "Projects"
 
+# How to include the transcript in each meeting note: "collapsed", "full",
+# or "summary_only". Default: "collapsed"
+# transcript_mode = "collapsed"
+
+# Automatically export each successful summary to the Obsidian vault.
+# Default: false
+# auto_on_summarize = false
+
 # Topic → project mapping that drives the Projects/ hub notes. The
 # code default maps this installation's topics to: Customer Portal,
 # EDI-Bus, Automation & Tools, Operaciones & Gestión. Override individual

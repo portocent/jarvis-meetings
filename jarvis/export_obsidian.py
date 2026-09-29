@@ -2879,10 +2879,6 @@ def export_session_to_obsidian(
             else:
                 result.projects_refreshed.append(target)
 
-    # Vault Index: refresh the managed `toc` block of `Jarvis/Index.md`
-    # so the map of content is always fresh after an export.
-    result.index_path = _update_index(paths)
-
     # Decision ledger: flat, grep-able one-line-per-decision from every
     # session's `.decisions.json`, grouped by project + month (see docstring).
     membership = (
@@ -2893,6 +2889,10 @@ def export_session_to_obsidian(
     result.decisions_path = _update_decisions_ledger(
         sessions_root, paths, all_meetings, membership=membership
     )
+
+    # Vault Index: refresh after all generated notes exist so its links are
+    # correct on the first export as well as on subsequent exports.
+    result.index_path = _update_index(paths)
 
     return result
 

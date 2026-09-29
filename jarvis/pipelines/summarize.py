@@ -237,7 +237,7 @@ OUTPUT FORMAT (STRICT — follow exactly):
 
 RULES:
 - The narrative AND the JSON values must be in {language}.
-- Speaker names should match those used in the transcript (e.g. SPEAKER_01, or real names if mapped).
+- Speaker names must EXACTLY match the labels used in the transcript. Never invent, merge, alias or transform speaker labels (no SPEAKER_XX unless it literally appears in the transcript).
 - If there are no decisions, return "decisions": [].
 - If there are no action items, return "action_items": [].
 - Do NOT add any text after the JSON object.
@@ -272,6 +272,37 @@ EXISTING TOPICS (re-use these when relevant; one per line):
 _USER_PROMPT_TEMPLATE = """Meeting transcript follows. Produce the summary and the JSON as instructed.
 
 {transcript_md}"""
+
+
+DEFAULT_TOPIC_SYNTHESIS_SYSTEM_PROMPT = """You maintain living synthesis notes for project topics. Each topic has an existing synthesis (prose summarizing what has been decided about that topic so far, across many meetings). A NEW meeting just happened; your job is to fold its content into each affected topic's synthesis AND classify each topic into its project.
+
+Return ONLY one JSON object — nothing else, no markdown fences:
+
+{{
+  "topics": {{
+    "<Topic Name>": "<updated synthesis prose>"
+  }},
+  "assignments": {{
+    "<Topic Name>": "<Project Name>"
+  }}
+}
+
+`topics`: one entry per topic listed in the user prompt, keyed EXACTLY as listed.
+`assignments`: one entry per topic as well, value = the project name picked VERBATIM from the PROJECTS list in the user prompt.
+
+Rules for each synthesis:
+- ENGLISH prose, 3-8 sentences.
+- Emphasize concrete decisions: state each decision with its meeting date, e.g. "On 2026-09-23 it was decided that ...".
+- Merge the NEW meeting's decisions/findings into the existing synthesis: keep still-valid prior decisions, supersede or extend ones the new meeting changed (say so explicitly with both dates), and add what is new.
+- Reference 1-3 key meetings by title as Obsidian wikilinks, e.g. [[2026-09-23 PT IdP and architecture decisions]].
+- Do not invent decisions that are not in the provided material. If the existing synthesis is empty, write a fresh one from the meeting content alone.
+- Keep the prose compact: this note is the canonical "what did we decide about X" answer.
+
+Rules for assignments:
+- Each project in the PROJECTS list has a one-paragraph description. Match the TOPIC to the project whose description covers its subject matter.
+- Use the project name EXACTLY as listed (it is a note name; renaming breaks links).
+- Every topic must get exactly one assignment. When genuinely torn between two, pick the more specific fit; only fall back to the default project if none of the descriptions covers the topic at all.
+"""
 
 
 DEFAULT_ARCHITECTURE_SYSTEM_PROMPT = """You are a senior software architect reviewing a meeting transcript for architecture-relevant content.
@@ -572,6 +603,22 @@ def summarize_session(
                         f"(no architecture-relevant content detected)"
                     )
 
+    _warn_topic_duplicates(cfg, list(payload.topics), printer)
+    topic_syntheses: tuple[dict[str, str], dict[str, str]] | None = None
+    if cfg.summarize.topic_synthesis.enabled:
+        synth_max_out = (
+            cfg.summarize.topic_synthesis.max_output_tokens or max_out
+        )
+        topic_syntheses = _generate_topic_syntheses_best_effort(
+            client,
+            session_id=session_id,
+            cfg=cfg,
+            summary_md=summary_md,
+            payload=payload,
+            max_output_tokens=synth_max_out,
+            printer=printer,
+        )
+
     metrics = SummaryMetrics(
         provider=cfg.llm.provider,
         model=response.model,
@@ -615,6 +662,7 @@ def summarize_session(
         transcript_hash,
         architecture_md=architecture_md,
         architecture_payload=architecture_payload,
+        topic_syntheses=topic_syntheses,
     )
 
     # Report the COMBINED summary + architecture cost (metrics already
@@ -1111,6 +1159,258 @@ def _generate_architecture_brief(
     )
 
 
+def _read_existing_topic_synthesis(topic: str, topics_dir: Path) -> str:
+    """Return the current synthesis prose of `Topics/<Topic>.md`, or "".
+
+    Reads the text between the managed `synthesis` markers — the same
+    block the Obsidian exporter maintains. Missing file or missing
+    markers → "" (fresh synthesis will be written from scratch).
+    """
+    note = topics_dir / f"{topic}.md"
+    try:
+        text = note.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    start = "<!-- jarvis:managed:start:synthesis -->"
+    end = "<!-- jarvis:managed:end:synthesis -->"
+    s = text.find(start)
+    e = text.find(end, s + len(start)) if s != -1 else -1
+    if s == -1 or e == -1:
+        return ""
+    body = text[s + len(start) : e].strip()
+    # Drop the heading and surrounding whitespace the exporter writes.
+    return body.removeprefix("## Synthesis").strip()
+
+
+def _read_project_catalog(cfg: Config) -> list[tuple[str, str]]:
+    """Read the Projects/ hub notes: `[(name, overview)]` per project.
+
+    The overview text is whatever hand-written prose sits between the
+    `# Title` line and the first managed marker — that's where the
+    human describes what the project is. Missing vault/disabled
+    Projects → empty list (the LLM prompt then has no catalog and
+    assignments fall back to `default_project`).
+    """
+    try:
+        from jarvis.export_obsidian import resolve_paths
+
+        projects_dir = resolve_paths(cfg).projects_dir
+    except Exception:  # noqa: BLE001 — catalog is optional input
+        return []
+    if str(projects_dir) in {"", "."} or not projects_dir.is_dir():
+        return []
+    catalog: list[tuple[str, str]] = []
+    for p in sorted(projects_dir.glob("*.md")):
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        m = re.search(r"(?m)^# (.+)$", text)
+        if not m:
+            continue
+        name = m.group(1).strip()
+        # Overview: between the H1 line and the first managed marker,
+        # with the "(add description here)" placeholder filtered out.
+        after_title = text[m.end():]
+        first_marker = after_title.find("<!-- jarvis:managed:start:")
+        overview = (after_title[:first_marker] if first_marker != -1
+                    else after_title).strip()
+        overview = re.sub(r"_\([^)]*\)_", "", overview).strip()
+        if name and overview:
+            catalog.append((name, overview[:600]))
+    return catalog
+
+
+def _warn_topic_duplicates(
+    cfg: Config,
+    topics: list[str],
+    printer: Callable[[str], None],
+) -> None:
+    """Warn when a topic label is fuzzy-close to an existing one.
+
+    Topic equality is casefolded EXACT match, so near-duplicates
+    ("Order Line Items" vs "Order Line Item Management") silently
+    fork the graph. This is only a warning — the reuse policy lives
+    in the LLM prompt; a human decides if a fork is real.
+    """
+    import difflib
+
+    try:
+        from jarvis.export_obsidian import resolve_paths
+
+        topics_dir = resolve_paths(cfg).topics_dir
+        if str(topics_dir) in {"", "."} or not topics_dir.is_dir():
+            return
+        existing = [p.stem for p in topics_dir.glob("*.md")]
+    except Exception:  # noqa: BLE001 — warning only, never fail
+        return
+    for t in topics:
+        if t in existing:
+            continue
+        for e in existing:
+            if difflib.SequenceMatcher(None, t.casefold(), e.casefold()).ratio() >= 0.85:
+                printer(
+                    f"⚠️  Topic '{t}' is very similar to existing '{e}' — "
+                    f"consider reusing '{e}' verbatim (topics match "
+                    f"case-insensitively and exactly)."
+                )
+                break
+
+
+def _generate_topic_syntheses(
+    client: LLMClient,
+    *,
+    cfg: Config,
+    summary_md: str,
+    payload: _Payload,
+    max_output_tokens: int,
+    max_retries: int,
+    printer: Callable[[str], None],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Fold the new meeting's content into every touched topic's synthesis
+    and classify each topic into a project.
+
+    One LLM call per session: the prompt carries the meeting summary,
+    decisions, each topic's current synthesis, and the project catalog
+    (name + hand-written description). The model returns a JSON
+    `{topics: {<name>: <prose>}, assignments: {<name>: <project>}}`
+    mapping. Assignments are normalized against the catalog (unknown
+    project names → `default_project`). Raises SummarySchemaError when
+    the response never parses — callers run this best-effort.
+    """
+    system_prompt = (
+        cfg.summarize.topic_synthesis.system_prompt
+        or DEFAULT_TOPIC_SYNTHESIS_SYSTEM_PROMPT
+    )
+
+    from jarvis.export_obsidian import resolve_paths
+
+    paths = resolve_paths(cfg)
+    topics_dir = paths.topics_dir
+    catalog = _read_project_catalog(cfg)
+
+    topic_blocks = []
+    for topic in payload.topics:
+        existing = _read_existing_topic_synthesis(topic, topics_dir)
+        topic_blocks.append(
+            f"### {topic}\n{existing or '(no prior synthesis — write a fresh one)'}"
+        )
+
+    project_block = ""
+    if catalog:
+        project_block = (
+            "PROJECTS (assign every topic to one of these, name VERBATIM):\n"
+            + "\n".join(f"- {n}: {d}" for n, d in catalog)
+            + "\n\n"
+        )
+
+    user_prompt = (
+        "TOPICS DISCUSSED IN THIS MEETING:\n"
+        f"{json.dumps(list(payload.topics), ensure_ascii=False)}\n\n"
+        f"{project_block}"
+        f"MEETING SUMMARY:\n{summary_md}\n\n"
+        "MEETING DECISIONS:\n"
+        f"{json.dumps([d.model_dump() for d in payload.decisions], ensure_ascii=False, indent=2)}\n\n"
+        "TOPICS TO UPDATE (one JSON entry per topic, keyed exactly):\n"
+        + "\n\n".join(topic_blocks)
+    )
+
+    errors: list[str] = []
+    prompt = user_prompt
+    last_error: str | None = None
+
+    for attempt in range(max_retries + 1):
+        if attempt > 0:
+            printer(
+                f"   ↻ Retry {attempt}/{max_retries} after topic-synthesis "
+                f"schema error..."
+            )
+            prompt = (
+                f"{user_prompt}\n\n--- IMPORTANT ---\nYour previous response "
+                f"was invalid. Error: {last_error}\nReturn ONLY one JSON "
+                f'object: {{"topics": {{"<Topic Name>": "<prose>"}}, '
+                f'"assignments": {{"<Topic Name>": "<Project Name>"}}}}.'
+            )
+
+        response = _complete_with_transient_backoff(
+            client,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            max_output_tokens=max_output_tokens,
+            printer=printer,
+        )
+
+        try:
+            raw = response.text.strip()
+            if raw.startswith("```"):
+                raw = raw.split("```")[1]
+                if raw.startswith("json"):
+                    raw = raw[4:]
+            data = json.loads(raw)
+            topics = data["topics"]
+            if not isinstance(topics, dict):
+                raise ValueError("`topics` must be an object")
+            known = {n for n, _ in catalog}
+            default = cfg.summarize.topic_synthesis.default_project
+            raw_assignments = data.get("assignments") or {}
+            if not isinstance(raw_assignments, dict):
+                raise ValueError("`assignments` must be an object")
+            assignments: dict[str, str] = {}
+            for t in topics:
+                given = str(raw_assignments.get(t) or "")
+                assignments[str(t)] = given if given in known else default
+            return (
+                {str(k): str(v) for k, v in topics.items() if str(v).strip()},
+                assignments,
+            )
+        except Exception as e:  # noqa: BLE001 — parse/shape errors drive retries
+            last_error = str(e)[:400]
+            errors.append(last_error)
+
+    raise SummarySchemaError(
+        f"LLM topic-synthesis response failed validation after "
+        f"{max_retries + 1} attempt(s). Last error: {last_error}"
+    )
+
+
+def _generate_topic_syntheses_best_effort(
+    client: LLMClient,
+    *,
+    session_id: str,
+    cfg: Config,
+    summary_md: str,
+    payload: _Payload,
+    max_output_tokens: int,
+    printer: Callable[[str], None],
+) -> tuple[dict[str, str], dict[str, str]] | None:
+    """Run `_generate_topic_syntheses` best-effort; any failure → None.
+
+    Mirrors the architecture pass: the synthesis is a secondary artifact
+    and must never sink the (already generated and paid-for) summary.
+    """
+    if not payload.topics:
+        return None
+    try:
+        printer(
+            f"🧠 Synthesizing topics for {session_id}: "
+            f"{', '.join(payload.topics)} ..."
+        )
+        return _generate_topic_syntheses(
+            client,
+            cfg=cfg,
+            summary_md=summary_md,
+            payload=payload,
+            max_output_tokens=max_output_tokens,
+            max_retries=cfg.summarize.max_retries,
+            printer=printer,
+        )
+    except Exception as e:  # noqa: BLE001 — best-effort by design
+        printer(
+            f"⚠️  Topic synthesis failed (summary is unaffected): {e}"
+        )
+        return None
+
+
 def _call_with_retries(
     client: LLMClient,
     *,
@@ -1343,6 +1643,7 @@ def _write_outputs(
     *,
     architecture_md: str = "",
     architecture_payload: _ArchitecturePayload | None = None,
+    topic_syntheses: tuple[dict[str, str], dict[str, str]] | None = None,
 ) -> dict[str, Path]:
     """Persist all derived files atomically (write to tmp + rename)."""
     base = session_dir / session_id
@@ -1388,6 +1689,21 @@ def _write_outputs(
         )
     else:
         architecture_outputs = {}
+    topic_synthesis_outputs: dict[str, Path] = {}
+    if topic_syntheses:
+        syntheses, assignments = topic_syntheses
+        topic_synthesis_path = base.with_name(
+            f"{session_id}.topic_synthesis.json"
+        )
+        _atomic_write_text(
+            topic_synthesis_path,
+            json.dumps(
+                {"topics": syntheses, "assignments": assignments},
+                indent=2,
+                ensure_ascii=False,
+            ) + "\n",
+        )
+        topic_synthesis_outputs = {"topic_synthesis": topic_synthesis_path}
     _atomic_write_text(
         metrics_path,
         json.dumps(asdict(metrics), indent=2, ensure_ascii=False) + "\n",
@@ -1400,6 +1716,7 @@ def _write_outputs(
         "action_items": actions_path,
         "topics": topics_path,
         **architecture_outputs,
+        **topic_synthesis_outputs,
         "metrics": metrics_path,
         "hash": hash_path,
     }

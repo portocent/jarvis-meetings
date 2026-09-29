@@ -293,6 +293,14 @@ def write_speakers_toml(
         # TOML escape: double quotes inside the value are escaped.
         name_escaped = name.replace("\\", "\\\\").replace('"', '\\"')
         lines.append(f'{sp.id} = "{name_escaped}"{comment}')
+    # Preserve hand-added keys that aren't diarizer clusters — e.g. `you`,
+    # the per-session display-name override for the mic speaker (role).
+    known = {sp.id for sp in speakers}
+    for key in sorted(mapping):
+        if key in known or key not in mapping or not mapping[key]:
+            continue
+        extra = mapping[key].replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'{key} = "{extra}"')
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -1438,6 +1446,7 @@ class Labeler:
                 self.sessions_root,
                 self.session_id,
                 people_path=self.people_path,
+                me_name=(self._cfg.speakers.me if self._cfg is not None else ""),
             )
         except FileNotFoundError as e:
             self.console.print(f"[red]❌ {e}[/]")

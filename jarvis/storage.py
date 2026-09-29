@@ -266,6 +266,19 @@ def format_hms(seconds: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+def resolve_you_name(mapping: dict[str, str] | None, me_name: str = "") -> str:
+    """Display name for the mic speaker (role "you").
+
+    Precedence: `you = "..."` key in `<id>.speakers.toml` (per-session
+    override) > configured `me` name (cfg.speakers.me / --me) > raw role.
+    """
+    if mapping:
+        name = (mapping.get("you") or "").strip()
+        if name:
+            return name
+    return (me_name or "").strip() or "you"
+
+
 class SessionWriter:
     """Accumulates transcribed segments and produces the final output files."""
 
@@ -275,6 +288,7 @@ class SessionWriter:
         session_id: str,
         log_dir: Path,
         printer: Any = None,
+        me_name: str = "",
     ) -> None:
         self.session_dir = session_dir
         self.session_id = session_id
@@ -283,6 +297,10 @@ class SessionWriter:
         self.bookmarks: list[dict[str, Any]] = []
         self.metadata: dict[str, Any] = {}
         self.speakers: list[SpeakerProfile] = []
+        # Display name for the mic speaker (role "you"). Render-time only;
+        # the JSON keeps the raw role. Per-session speakers.toml override
+        # is resolved by the caller into this value.
+        self.me_name = me_name
         self._lock = Lock()
         self.daily_log = log_dir / f"jarvis_log_{datetime.date.today()}.txt"
         # printer: callable(str) replacing print() so we don't tear apart the
@@ -372,7 +390,7 @@ class SessionWriter:
             for s in segs:
                 f.write(
                     f"[{format_srt_time(s.start)} -> {format_srt_time(s.end)}] "
-                    f"({s.lang}/{s.speaker}) {s.text}\n"
+                    f"({s.lang}/{self._display_key(s)}) {s.text}\n"
                 )
         outputs["txt"] = txt_path
 
@@ -382,7 +400,7 @@ class SessionWriter:
             for i, s in enumerate(segs, 1):
                 f.write(
                     f"{i}\n{format_srt_time(s.start)} --> {format_srt_time(s.end)}\n"
-                    f"[{s.speaker}] {s.text}\n\n"
+                    f"[{self._display_key(s)}] {s.text}\n\n"
                 )
         outputs["srt"] = srt_path
 
@@ -396,10 +414,13 @@ class SessionWriter:
 
     # ----- Internal -----
 
-    @staticmethod
-    def _display_key(s: TranscribedSegment) -> str:
+    def _display_key(self, s: TranscribedSegment) -> str:
         """Speaker display label: `speaker_id` if present, otherwise the role."""
-        return s.speaker_id or s.speaker
+        if s.speaker_id:
+            return s.speaker_id
+        if s.speaker == "you":
+            return self.me_name or "you"
+        return s.speaker
 
     def _speaker_stats(
         self, segs: list[TranscribedSegment]
@@ -471,10 +492,13 @@ class SessionWriter:
             f.write(f"- Speakers identified: {len(self.speakers)} ({named} named)\n")
         f.write("\n")
 
-        # Order: "you" first, then the rest by descending talk_s.
+        # Order: "you" first, then the rest by descending talk_s. When the
+        # mic speaker has a display name (me_name), its table key is that
+        # name, so compare against the resolved key instead of the raw role.
+        you_key = self.me_name or "you"
         keys = sorted(
             per_speaker.keys(),
-            key=lambda k: (0 if k == "you" else 1, -per_speaker[k]["talk_s"]),
+            key=lambda k: (0 if k == you_key else 1, -per_speaker[k]["talk_s"]),
         )
 
         f.write("### Per speaker\n\n")
@@ -523,6 +547,7 @@ def re_finalize_session(
     sessions_root: Path,
     session_id: str,
     people_path: Path | None = None,
+    me_name: str = "",
 ) -> dict[str, Path]:
     """Regenerate a session's MD/TXT/SRT by applying `<id>.speakers.toml`.
 
@@ -544,6 +569,8 @@ def re_finalize_session(
             mapping so aliases collapse to a single canonical name across
             sessions: if "Robert" is an alias for "Bob" in the catalog, MD
             shows "Bob" even if the session TOML says "Robert".
+        me_name: display name for the mic speaker (role "you"). A
+            `you = "..."` key in the session's speakers.toml wins over it.
 
     Raises:
         FileNotFoundError: if the session's `.json` cannot be located.
@@ -647,7 +674,12 @@ def re_finalize_session(
             )
         )
 
-    writer = SessionWriter(session_dir, session_id, log_dir=session_dir)
+    writer = SessionWriter(
+        session_dir,
+        session_id,
+        log_dir=session_dir,
+        me_name=resolve_you_name(mapping, me_name),
+    )
     writer.segments = segments
     writer.bookmarks = data.get("bookmarks", []) or []
     writer.metadata = data.get("metadata", {}) or {}
@@ -868,9 +900,14 @@ def _build_session_entry(
         from .people import is_unknown_label
         if people:
             from .people import resolve_canonical
-        for name in raw_mapping.values():
+        for key, name in raw_mapping.items():
             name = (name or "").strip()
             if not name:
+                continue
+            # The recorder (mic role / per-session `you = ...` override)
+            # is NOT a participant in cross-session listings — consistent
+            # with the "you" role never being a per-person node.
+            if key == "you":
                 continue
             # The Unknown sentinel is NOT a participant — the user marked
             # a misclustered SPEAKER_XX as unidentifiable, so listing it

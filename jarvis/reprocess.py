@@ -300,6 +300,7 @@ def reprocess_session_with_whisperx(
         session_dir=session_dir,
         session_id=session_id,
         log_dir=cfg.paths.log_dir or session_dir,
+        me_name=cfg.speakers.me,
     )
     writer.segments = all_segments
     writer.bookmarks = original_bookmarks
@@ -477,6 +478,7 @@ def reprocess_session_with_pyannote(
         session_dir=session_dir,
         session_id=session_id,
         log_dir=cfg.paths.log_dir or session_dir,
+        me_name=cfg.speakers.me,
     )
     writer.segments = segments
     writer.bookmarks = original_bookmarks

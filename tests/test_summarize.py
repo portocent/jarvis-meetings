@@ -126,6 +126,8 @@ def test_summarize_session_writes_architecture_artifacts(
 ) -> None:
     session_id = "session_20260521_140028"
     base_config.rag.enabled = False
+    base_config.summarize.architecture.enabled = True
+    base_config.summarize.topic_synthesis.enabled = False
     session_factory(
         session_id=session_id,
         transcript_md=(

@@ -388,6 +388,31 @@ class ArchitectureSummarizeConfig:
 
 
 @dataclass
+class TopicSynthesisConfig:
+    """Third-pass living-topic synthesis generated after the summary.
+
+    For every topic the session touched, produces an updated prose
+    synthesis (what has been decided about this topic so far) that the
+    Obsidian exporter writes into the topic note's managed `synthesis`
+    block. Best-effort: never fails the summary.
+    """
+
+    enabled: bool = True
+
+    # Max tokens for the synthesis response. 0 = inherit the effective
+    # summarize output cap.
+    max_output_tokens: int = 0
+
+    # Override for the synthesis system prompt template. Empty = use the
+    # built-in default in `jarvis.pipelines.summarize`.
+    system_prompt: str = ""
+
+    # Project a topic is assigned to when the LLM's own classification
+    # is missing or not in the project list. Must be a Projects/ hub name.
+    default_project: str = "Operaciones & Gestión"
+
+
+@dataclass
 class SummarizeConfig:
     """Post-session summarize pipeline (§5.18).
 
@@ -443,6 +468,10 @@ class SummarizeConfig:
 
     architecture: ArchitectureSummarizeConfig = field(
         default_factory=ArchitectureSummarizeConfig
+    )
+
+    topic_synthesis: TopicSynthesisConfig = field(
+        default_factory=TopicSynthesisConfig
     )
 
 
@@ -597,6 +626,19 @@ class UIConfig:
 
 
 @dataclass
+class SpeakersConfig:
+    """Speaker labeling knobs for the derived outputs (MD/TXT/SRT/Obsidian).
+
+    `me` is the display name for the mic speaker (role "you"). The JSON
+    keeps the internal role untouched — this is a render-time rename only.
+    Per-session override: a `you = "..."` key in `<id>.speakers.toml` wins
+    over this value; the `--me` CLI flag wins over both (for one run).
+    """
+
+    me: str = ""
+
+
+@dataclass
 class ObsidianExportConfig:
     """One-way exporter from Jarvis sessions to an Obsidian vault.
 
@@ -653,6 +695,102 @@ class ObsidianExportConfig:
     # to disable.
     architecture_subdir: str = "Architecture"
 
+    # One markdown file per project (`Projects/Customer Portal.md`): a hub
+    # note grouping the topics assigned to that project (via `project_map`)
+    # with a managed meetings list. Set to "" to disable project notes.
+    projects_subdir: str = "Projects"
+
+    # Topic → project mapping that drives the `Projects/` hub notes.
+    # Topics not listed simply don't appear in any project. Personal
+    # default for this installation; override per topic in config.toml
+    # (`[export.obsidian].project_map = { "Topic" = "Project" }`).
+    project_map: dict[str, str] = field(default_factory=lambda: {
+        # Customer Portal
+        "Customer Portal Development": "Customer Portal",
+        "Authentication Model": "Customer Portal",
+        "Authorization Model": "Customer Portal",
+        "Front-end Authentication": "Customer Portal",
+        "IDP Transition": "Customer Portal",
+        "Microfrontend Implementation": "Customer Portal",
+        "QuoteDesk Integration": "Customer Portal",
+        "Tyk API Gateway": "Customer Portal",
+        "User Management": "Customer Portal",
+        "Permission Management": "Customer Portal",
+        "Intake Process": "Customer Portal",
+        "Requirements Alignment": "Customer Portal",
+        "API Integration Updates": "Customer Portal",
+        "Salesforce Integration": "Customer Portal",
+        "Customer Asset Management": "Customer Portal",
+        "Case History Management": "Customer Portal",
+        "Data Security": "Customer Portal",
+        "Shared Front-end Libraries": "Customer Portal",
+        "Automated UI Testing": "Customer Portal",
+        "Developer Page": "Customer Portal",
+        "API Rate Limiting": "Customer Portal",
+        "White Labeling": "Customer Portal",
+        "PT&I Security": "Customer Portal",
+        "Kickoff Deck Refinement": "Customer Portal",
+        "Premier Partner Program": "Customer Portal",
+        "Support Requirements Alignment": "Customer Portal",
+        # ERP / ESB
+        "ERP Release Management": "EDI-Bus",
+        "NetSuite Integration": "EDI-Bus",
+        "NetSuite Upgrade Roadmap": "EDI-Bus",
+        "Sales Order Modifications": "EDI-Bus",
+        "Order Line Item Management": "EDI-Bus",
+        "Order Line Item Duplication": "EDI-Bus",
+        "Billing Process Improvements": "EDI-Bus",
+        "Itemized Discounts": "EDI-Bus",
+        "SureTax Plugin Upgrade": "EDI-Bus",
+        "SureTax Integration": "EDI-Bus",
+        "Production Billing Issue": "EDI-Bus",
+        "Revenue Recognition": "EDI-Bus",
+        "Deferred Revenue Corrections": "EDI-Bus",
+        "Invoice Process Improvements": "EDI-Bus",
+        "Salesforce Winter Upgrade": "EDI-Bus",
+        "Timestamp Handling": "EDI-Bus",
+        "Real-time Processing": "EDI-Bus",
+        "Testing Strategy": "EDI-Bus",
+        "Staging Environment": "EDI-Bus",
+        "Database Access": "EDI-Bus",
+        "Tableau Reporting": "EDI-Bus",
+        # Automation & Tools
+        "AI Strategy": "Automation & Tools",
+        "AI Architecture": "Automation & Tools",
+        "AI Agent Integration": "Automation & Tools",
+        "AI-Assisted Development": "Automation & Tools",
+        "AI Compute Infrastructure": "Automation & Tools",
+        "Tooling Evaluation": "Automation & Tools",
+        "Developer Tooling": "Automation & Tools",
+        "Speech Processing Models": "Automation & Tools",
+        "MCP and Access": "Automation & Tools",
+        # Operaciones & Gestión
+        "Architecture Management": "Operaciones & Gestión",
+        "Risk Management": "Operaciones & Gestión",
+        "Project Governance": "Operaciones & Gestión",
+        "KPIs and Metrics": "Operaciones & Gestión",
+        "Objectives Review": "Operaciones & Gestión",
+        "Professional Growth": "Operaciones & Gestión",
+        "Sprint Planning": "Operaciones & Gestión",
+        "Sprint Retrospective": "Operaciones & Gestión",
+        "Jira Workflow Adoption": "Operaciones & Gestión",
+        "Documentation Review": "Operaciones & Gestión",
+        "Resource Utilization": "Operaciones & Gestión",
+        "On-call Management": "Operaciones & Gestión",
+        "Infrastructure Planning": "Operaciones & Gestión",
+        "Application Deployment Strategy": "Operaciones & Gestión",
+        "Application Performance": "Operaciones & Gestión",
+        "Data Warehouse": "Operaciones & Gestión",
+        "Data Center Migration": "Operaciones & Gestión",
+        "VoIP Device Procurement": "Operaciones & Gestión",
+        "E911 Migration": "Operaciones & Gestión",
+        "MSP and Access": "Operaciones & Gestión",
+        "NetTeam Program": "Operaciones & Gestión",
+        "Vendor Communications": "Operaciones & Gestión",
+        "Ticket Automation": "Operaciones & Gestión",
+        "Automation Program Coordination": "Operaciones & Gestión",
+    })
+
     # How to embed the transcript in each meeting note:
     #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout
     #                     that Obsidian shows folded by default. Text is
@@ -672,6 +810,14 @@ class ObsidianExportConfig:
     # under `~/obsidian_vault/Jarvis/`. Failures here NEVER fail the
     # summarize — they are logged as warnings.
     auto_on_summarize: bool = False
+
+    # The vault is personal: nobody else can check off tasks in it, so
+    # action items assigned to other people would sit unchecked
+    # forever. When true (default), the exporter renders other people's
+    # tasks pre-checked (`- [x]`) — informational, invisible to `not
+    # done` queries — while your own tasks and unassigned ones stay
+    # `- [ ]`.
+    auto_check_others_tasks: bool = True
 
 
 @dataclass
@@ -697,6 +843,7 @@ class Config:
     rag: RagConfig = field(default_factory=RagConfig)
     ui: UIConfig = field(default_factory=UIConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
+    speakers: SpeakersConfig = field(default_factory=SpeakersConfig)
     system: str = SYSTEM
     # Tracking of fields set EXPLICITLY by the user (config.toml or CLI),
     # using dotted paths: "whisper.model_size", "audio.min_silence_ms".

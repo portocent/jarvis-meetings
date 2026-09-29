@@ -298,6 +298,7 @@ It's the first command to run whenever someone reports that "it doesn't work".
 | `tools/doctor.py` | Environment diagnostics (see above). |
 | `tools/compare_models.py` | Benchmarks `large-v3` vs `medium` vs `small` on the same WAV: load time, realtime factor, vocabulary Jaccard vs baseline. Useful to decide whether stepping down models is worth it on your hardware. |
 | `tools/spike_whisperx.py` | Standalone WhisperX runner over any WAV (without Jarvis). Useful for quality spikes or comparisons with external audio. Auto-detects GPU; supports `--cpu-threads`. |
+| `tools/compare_llm.py` | Compares LLM models on the REAL summarize pipeline (same prompts, one session copy per model): tokens, latency, schema_errors, deterministic grounding checks (speaker/timestamp/topic traceability vs the transcript) and optional LLM-as-judge scores (`--judge`). Writes a side-by-side `report.md` under `~/Jarvis_Logs/model_compare/`. Entries are preset names (`go-ds41flash`) or raw model IDs. |
 | `tools/run_whisperx.py` | Official subprocess invoked by `WhisperXDiarizer` (JSON contract, retry-on-OOM, CPU threading). Not meant to be called by hand. |
 
 Example model comparison on a podcast WAV (RTX 4070):

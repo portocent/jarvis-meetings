@@ -94,6 +94,10 @@ class ExportPaths:
     # Empty Path("") means standalone architecture notes are disabled
     # (`architecture_subdir = ""`). Only written by --export-architecture.
     architecture_dir: Path = Path()  # e.g. …/Jarvis/Architecture
+    # Empty Path("") means project hub notes are disabled
+    # (`projects_subdir = ""`). Maintained on every session export when
+    # the session touches topics mapped via `project_map`.
+    projects_dir: Path = Path()  # e.g. …/Jarvis/Projects
 
 
 def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths:
@@ -130,6 +134,11 @@ def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths
         if obs.architecture_subdir
         else Path("")
     )
+    projects_dir = (
+        jarvis_root / obs.projects_subdir
+        if getattr(obs, "projects_subdir", "")
+        else Path("")
+    )
     return ExportPaths(
         vault_root=vault_root,
         jarvis_root=jarvis_root,
@@ -138,6 +147,7 @@ def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths
         daily_dir=daily_dir,
         topics_dir=topics_dir,
         architecture_dir=architecture_dir,
+        projects_dir=projects_dir,
     )
 
 
@@ -972,6 +982,70 @@ def _architecture_filename(inputs: SessionInputs) -> str:
     return _meeting_filename(inputs)[: -len(".md")] + " (Architecture).md"
 
 
+_TASK_LINE_RE = re.compile(r"(?m)^- \[([ xX])\] (.+)$")
+
+
+def _preserve_checked_states(new_body: str, existing_note: str) -> str:
+    """Carry user checkbox states across a full-body meeting re-export.
+
+    Meeting notes are rewritten in full on every export, which used to
+    reset every action item to `- [ ]` — whatever the user had checked
+    off in Obsidian was silently lost. This harvests the `- [x]` task
+    lines from the existing note (matched on normalized task text) and
+    re-checks them in the freshly rendered body.
+
+    Task text matching is exact-after-normalization: whitespace
+    collapsed, casefolded. If Jarvis re-rendered the text (e.g. a
+    re-summarize rewrote the wording), the task re-appears unchecked —
+    acceptable, since the wording genuinely changed.
+    """
+    if not existing_note.strip():
+        return new_body
+    # `_TASK_LINE_RE.findall` yields (marker, text) tuples: keep `- [x]` ones.
+    checked = {
+        " ".join(t.casefold().split())
+        for mark, t in _TASK_LINE_RE.findall(existing_note)
+        if mark == "x"
+    }
+    if not checked:
+        return new_body
+
+    def _recheck(m: re.Match) -> str:
+        task = " ".join(m.group(2).casefold().split())
+        if task in checked:
+            return f"- [x] {m.group(2)}"
+        return m.group(0)
+
+    return _TASK_LINE_RE.sub(_recheck, new_body)
+
+
+def _find_existing_meeting(meetings_dir: Path, session_id: str) -> Path | None:
+    """Locate an existing meeting note for `session_id` under `meetings_dir`.
+
+    Matches the `session_id` frontmatter field (NOT the filename), and
+    searches subfolders too. The exporter used to write to
+    `meetings_dir/<filename>` only, so a note the user later moved into
+    a subfolder (or renamed) got silently duplicated on re-export.
+    Matching by session id makes re-exports update the note in place,
+    wherever it lives now.
+
+    Returns the existing path, or `None` when this session has no note
+    yet (the caller then uses the default root-level filename).
+    """
+    if not meetings_dir.exists():
+        return None
+    quoted = f'session_id: "{session_id}"'
+    bare = f"session_id: {session_id}"
+    for p in sorted(meetings_dir.rglob("*.md")):
+        try:
+            head = p.read_text(encoding="utf-8", errors="replace")[:1200]
+        except OSError:
+            continue
+        if quoted in head or bare in head:
+            return p
+    return None
+
+
 def _render_frontmatter(
     inputs: SessionInputs,
     participants: list[Participant],
@@ -994,6 +1068,10 @@ def _render_frontmatter(
     lines = ["---"]
     if date:
         lines.append(f"date: {date}")
+        # Bases/queries group by these (e.g. `month: 2026-09`); cheap to
+        # always emit when a date exists.
+        lines.append(f"year: {date[:4]}")
+        lines.append(f"month: {date[:7]}")
     if started_at:
         lines.append(f"started_at: {_yaml_str(started_at)}")
     if duration_s > 0:
@@ -1172,6 +1250,7 @@ def _render_bookmarks(
 def _render_action_items(
     actions: list[dict[str, Any]],
     lookup: dict[str, Participant],
+    auto_check_others_tasks: bool = True,
 ) -> str:
     r"""Render action items as Obsidian-Tasks-compatible checkboxes.
 
@@ -1179,6 +1258,13 @@ def _render_action_items(
     The ``[due:: ...]`` inline field is what the Tasks plugin reads, so
     the user gets a unified TODO view across all their meetings for
     free, without us shipping the plugin ourselves.
+
+    The vault is personal: nobody else can check off tasks in it, so
+    tasks assigned to OTHERS would sit `- [ ]` forever and re-flood
+    the "not done" views. With `auto_check_others` (default on) they
+    are rendered pre-checked — informational, invisible to `not done`
+    queries. The user's own tasks (and unassigned ones, which the user
+    has to triage) stay `- [ ]`.
     """
     if not actions:
         return ""
@@ -1187,8 +1273,16 @@ def _render_action_items(
         task = str(a.get("task") or "").strip()
         if not task:
             continue
+        assignee = (a.get("assignee") or "").strip() if isinstance(a.get("assignee"), str) else ""
+        mine = not assignee
+        if assignee:
+            participant = lookup.get(assignee.casefold())
+            mine = (
+                participant is None and assignee.casefold() == "you"
+            ) or (participant is not None and participant.is_self)
+        mark = "x" if (auto_check_others_tasks and not mine) else " "
         linked_task = _wikilink_names_in_text(task, lookup)
-        bits = [f"- [ ] {linked_task}"]
+        bits = [f"- [{mark}] {linked_task}"]
         due = (a.get("due") or "").strip() if isinstance(a.get("due"), str) else ""
         if due:
             bits.append(f"[due:: {due}]")
@@ -1362,6 +1456,7 @@ def _render_meeting_note(
     transcript_mode: str,
     topics_subdir_enabled: bool = True,
     people_catalog: dict[str, Person] | None = None,
+    auto_check_others_tasks: bool = True,
 ) -> str:
     """Compose the full markdown body of one meeting note.
 
@@ -1397,7 +1492,9 @@ def _render_meeting_note(
         _render_topics_inline(inputs.topics, topics_subdir_enabled),
         _render_participants_section(participants),
         _render_decisions(inputs.decisions, body_lookup),
-        _render_action_items(inputs.action_items, body_lookup),
+        _render_action_items(
+            inputs.action_items, body_lookup, auto_check_others_tasks
+        ),
         _render_architecture_section(
             inputs.architecture,
             inputs.architecture_md,
@@ -1952,7 +2049,8 @@ def _upsert_daily_note(
     provided, the stats block gets a fresh render aggregated across
     the day.
     """
-    target = daily_dir / f"{date}.md"
+    target = daily_dir / date[:4] / date[:7] / f"{date}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
     created = not target.exists()
 
     if created:
@@ -1988,16 +2086,21 @@ def _render_topic_initial(topic: str) -> str:
     """Build the very first version of `Topics/<Topic>.md`.
 
     Minimal frontmatter (`type: topic`), H1 with the canonical name,
-    and an empty managed `meetings` block. The user can add their own
-    context below the hint (open questions, related links, sub-topics
-    they want to track) and it survives every future export.
+    an empty managed `synthesis` block (filled by the summarize
+    pipeline's topic-synthesis pass), and an empty managed `meetings`
+    block. The user can add their own context below the hint (open
+    questions, related links, sub-topics they want to track) and it
+    survives every future export.
     """
-    start, end = _managed_markers("meetings")
+    start, end = _managed_markers("synthesis")
+    mstart, mend = _managed_markers("meetings")
     return (
         f"---\ntype: topic\n---\n\n"
         f"# {topic}\n\n"
-        f"{start}\n_(no meetings yet — re-summarize a session that "
-        f"touches this topic to populate.)_\n{end}\n\n"
+        f"{start}\n_(no synthesis yet — this fills in as meetings touch "
+        f"this topic.)_\n{end}\n\n"
+        f"{mstart}\n_(no meetings yet — re-summarize a session that "
+        f"touches this topic to populate.)_\n{mend}\n\n"
         f"{_PEOPLE_FREEFORM_HINT}\n"
     )
 
@@ -2039,16 +2142,70 @@ def _render_topic_meetings_block_body(meetings: list[MeetingRef]) -> str:
     return "\n".join(lines)
 
 
+def _load_topic_syntheses(session_dir: Path, session_id: str) -> dict[str, str]:
+    """Read `<session>.topic_synthesis.json` written by the summarize
+    pipeline's topic-synthesis pass.
+
+    Two shapes, both accepted:
+      - current:  `{"topics": {topic: prose}, "assignments": {...}}`
+      - legacy:   `{topic: prose}` (flat; early sessions only)
+
+    Missing artifact → empty dict (older sessions, or the synthesis
+    pass disabled): topic notes keep whatever synthesis they already
+    have, byte-for-byte.
+    """
+    path = session_dir / f"{session_id}.topic_synthesis.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if "topics" in data and isinstance(data["topics"], dict):
+        data = data["topics"]
+    return {str(k): str(v) for k, v in data.items() if str(v).strip()}
+
+
+def _load_topic_assignments(
+    session_dir: Path, session_id: str
+) -> dict[str, str]:
+    """Read the `assignments` map from `<session>.topic_synthesis.json`.
+
+    Maps topic → project name as classified by the LLM. Missing or
+    malformed artifact → empty dict (no assignment is written, the
+    topic's `project:` frontmatter stays untouched).
+    """
+    path = session_dir / f"{session_id}.topic_synthesis.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    assignments = data.get("assignments")
+    if not isinstance(assignments, dict):
+        return {}
+    return {str(k): str(v) for k, v in assignments.items() if str(v).strip()}
+
+
 def _upsert_topic_note(
     topic: str,
     meetings_on_topic: list[MeetingRef],
     topics_dir: Path,
+    *,
+    synthesis: str = "",
+    project: str = "",
 ) -> tuple[Path, bool]:
     """Create-or-refresh `Topics/<Topic>.md` with every meeting tagged with it.
 
     Same idempotence contract as `_upsert_person_note` and
-    `_upsert_daily_note`: only the managed `meetings` block is
-    rewritten; everything outside is preserved byte-for-byte.
+    `_upsert_daily_note`: only the managed `meetings` (and, when a
+    synthesis is provided, `synthesis`) blocks are rewritten;
+    everything outside is preserved byte-for-byte. The `project:`
+    frontmatter line is also machine-maintained, but ONLY when a
+    project assignment is provided (from the LLM classification) and
+    the note doesn't already declare a project — first write wins, so
+    re-classification churn never moves a topic between projects.
 
     `topic` is the canonical display name (mixed-case allowed —
     "AWS migration"). The filename uses `_topic_filename_stem()` so
@@ -2086,6 +2243,12 @@ def _upsert_topic_note(
 
     body = _render_topic_meetings_block_body(meetings_on_topic)
     text = _replace_managed_section(text, "meetings", "## Meetings\n\n" + body)
+    if synthesis.strip():
+        text = _replace_managed_section(
+            text, "synthesis", "## Synthesis\n\n" + synthesis.strip()
+        )
+    if project.strip():
+        text = _set_topic_frontmatter_project(text, project.strip())
 
     try:
         target.write_text(text, encoding="utf-8")
@@ -2094,6 +2257,384 @@ def _upsert_topic_note(
             f"Could not write topic note {target}: {e}"
         ) from e
     return target, created
+
+
+def _set_topic_frontmatter_project(text: str, project: str) -> str:
+    """Set `project: <name>` in the topic note's frontmatter.
+
+    First write wins: if the frontmatter already declares a project
+    (from a previous export or a hand edit), it is left untouched —
+    this keeps LLM re-classification churn from bouncing topics
+    between project hubs. Malformed/absent frontmatter → no-op.
+    """
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        return text
+    fm = m.group(1)
+    if re.search(r"(?m)^project:", fm):
+        return text
+    lines = fm.splitlines()
+    insert_at = 0
+    for i, line in enumerate(lines):
+        if line.startswith("type:"):
+            insert_at = i + 1
+            break
+    lines.insert(insert_at, f"project: {project}")
+    return f"---\n" + "\n".join(lines) + "\n---\n" + text[m.end():]
+
+
+def _read_topic_frontmatter_project(note: Path) -> str:
+    """`project:` value from a topic note's frontmatter, or "".
+
+    Only the first ~1200 chars are scanned — frontmatter is at the top.
+    """
+    try:
+        text = note.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = re.search(r"(?m)^project:\s*(.+)$", text[:1200])
+    return m.group(1).strip() if m else ""
+
+
+def _project_membership(
+    project_map: dict[str, str], topics_dir: Path
+) -> dict[str, str]:
+    """Combined topic → project map: static `project_map` (manual config)
+    OVERRIDES the `project:` frontmatter each topic carries from the
+    LLM's at-birth classification."""
+    combined: dict[str, str] = {}
+    if str(topics_dir) not in {"", "."} and topics_dir.is_dir():
+        for p in topics_dir.glob("*.md"):
+            project = _read_topic_frontmatter_project(p)
+            if project:
+                combined[p.stem] = project
+    combined.update(project_map)
+    return combined
+
+
+def _upsert_project_note(
+    project: str,
+    mapped_topics: list[str],
+    all_meetings: list[MeetingRef],
+    projects_dir: Path,
+) -> tuple[Path, bool]:
+    """Create-or-refresh `Projects/<Project>.md`, a hub for one project.
+
+    Two managed blocks: `topics` (every topic assigned to this project
+    via `project_map`, with meeting counts) and `meetings` (union of
+    those topics' meetings, deduped by session id, newest first).
+    Everything between/outside the markers — including the hand-written
+    `## Overview` — is preserved byte-for-byte.
+
+    No LLM cost: the hub is assembled purely from the topic machinery.
+    """
+    if str(projects_dir) in {"", "."}:
+        raise ObsidianExportError(
+            "Project notes are disabled (`[export.obsidian].projects_subdir "
+            '= ""`), but _upsert_project_note was invoked. Bug in caller.'
+        )
+    stem = _topic_filename_stem(project)
+    if not stem:
+        raise ObsidianExportError(
+            f"Project name is empty or unrepresentable on disk: {project!r}."
+        )
+    target = projects_dir / f"{stem}.md"
+    created = not target.exists()
+
+    if created:
+        text = (
+            f"---\ntype: project\ntags: [project]\n---\n\n"
+            f"# {project}\n\n"
+            f"_(Añade aquí una descripción del proyecto — sobrevive a "
+            f"los re-exports.)_\n"
+        )
+    else:
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ObsidianExportError(
+                f"Could not read existing project note {target}: {e}"
+            ) from e
+
+    # Topics block: one line per mapped topic with its meeting count.
+    topic_lines = []
+    for t in sorted(mapped_topics, key=str.casefold):
+        n = len(_meetings_for_topic(all_meetings, t))
+        unit = "meeting" if n == 1 else "meetings"
+        topic_lines.append(f"- [[{t}]] — {n} {unit}")
+    text = _replace_managed_section(
+        text, "topics", "## Topics\n\n" + "\n".join(topic_lines)
+    )
+
+    # Meetings block: union of the mapped topics' meetings, deduped by
+    # session id (a meeting can carry several topics of one project).
+    seen: set[str] = set()
+    union: list[MeetingRef] = []
+    for t in mapped_topics:
+        for m in _meetings_for_topic(all_meetings, t):
+            if m.session_id not in seen:
+                seen.add(m.session_id)
+                union.append(m)
+    text = _replace_managed_section(
+        text, "meetings", "## Meetings\n\n"
+        + _render_topic_meetings_block_body(union)
+    )
+
+    try:
+        target.write_text(text, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write project note {target}: {e}"
+        ) from e
+    return target, created
+
+
+def _update_decisions_ledger(
+    sessions_root: Path,
+    paths: "ExportPaths",
+    meeting_index: list["MeetingRef"],
+    membership: dict[str, str] | None = None,
+) -> Path:
+    """Maintain `Jarvis/Decisions.md` — a grouped, grep-able decision ledger.
+
+    One line per decision extracted from every session's
+    `<id>.decisions.json`, grouped by PROJECT (via the topic→project
+    membership) and month, newest first, each line carrying its date,
+    the meeting it came from and the topic it belongs to:
+
+        ## Customer Portal
+        ### 2026-09
+        - 2026-09-23 — decision text — [[meeting]] — [[Topic]]
+
+    The topic syntheses are prose (good for reading, bad for exact
+    search); this ledger is the precise keyword surface: grep a term
+    and land on the meeting that decided it. Sessions whose topics
+    map to no project land in `## General`. Rebuilt from the full
+    backlog on every export — idempotent, one managed `decisions`
+    block; hand-written prose around it is preserved.
+    """
+    ref_by_session = {m.session_id: m for m in meeting_index}
+    membership = membership or {}
+    # {project: {month: [line, ...]}} + latest exact date per project
+    tree: dict[str, dict[str, list[str]]] = {}
+    latest: dict[str, str] = {}
+    if sessions_root.is_dir():
+        for session_dir in sorted(sessions_root.iterdir(), reverse=True):
+            if not session_dir.is_dir():
+                continue
+            sid = session_dir.name
+            ref = ref_by_session.get(sid)
+            if ref is None:
+                continue
+            decisions_path = session_dir / f"{sid}.decisions.json"
+            try:
+                data = json.loads(
+                    decisions_path.read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, list):
+                continue
+            topics: list[str] = []
+            try:
+                raw_topics = json.loads(
+                    (session_dir / f"{sid}.topics.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                if isinstance(raw_topics, list):
+                    topics = [str(t) for t in raw_topics if str(t).strip()]
+            except (OSError, ValueError):
+                pass
+            # Project = the project of the session's FIRST mapped topic.
+            project = next(
+                (membership[t] for t in topics if t in membership),
+                "General",
+            )
+            topic_link = next(
+                (t for t in topics if t in membership), ""
+            )
+            if not data:
+                continue
+            month = (ref.date or "")[:7] or "unknown"
+            latest[project] = max(latest.get(project, ""), ref.date or "")
+            for d in data:
+                if not isinstance(d, dict):
+                    continue
+                text = str(d.get("text") or "").strip()
+                if not text:
+                    continue
+                text = " ".join(text.split())  # one line, always
+                line = f"- {ref.date} — {text} — [[{ref.wikilink_target}]]"
+                if topic_link:
+                    line += f" — [[{topic_link}]]"
+                tree.setdefault(project, {}).setdefault(month, []).append(line)
+
+    lines: list[str] = []
+    # Projects ordered by their most recent decision; General always last.
+    projects = sorted((p for p in tree if p != "General"), key=lambda p: latest.get(p, ""), reverse=True)
+    if "General" in tree:
+        projects.append("General")
+    for project in projects:
+        lines.append(f"## {project}")
+        lines.append("")
+        for month in sorted(tree[project], reverse=True):
+            lines.append(f"### {month}")
+            lines.append("")
+            lines.extend(tree[project][month])
+            lines.append("")
+
+    target = paths.jarvis_root / "Decisions.md"
+    if target.exists():
+        try:
+            text = target.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ObsidianExportError(
+                f"Could not read existing decisions ledger {target}: {e}"
+            ) from e
+    else:
+        text = (
+            "---\ntags: [index]\ntype: index\n---\n\n"
+            "# Decisions — ledger\n\n"
+            "> Una línea por decisión, agrupadas por proyecto y mes. "
+            "Grep aquí primero: `grep -ri \"término\" Decisions.md`. "
+            "El contexto completo vive en la síntesis del topic "
+            "(ver el [[Dashboard]]).\n"
+        )
+
+    text = _replace_managed_section(
+        text, "decisions", "\n".join(lines)
+    )
+    try:
+        target.write_text(text, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write decisions ledger {target}: {e}"
+        ) from e
+    return target
+
+
+def _update_index(paths: "ExportPaths") -> Path:
+    """Maintain the managed `toc` block of `Jarvis/Index.md`.
+
+    The Index note is the vault's map of content: a compact, always-fresh
+    table of Topics (with meeting counts and last-meeting date), People,
+    and Meeting subfolder sizes. Only the managed `toc` block is
+    rewritten — hand-written prose around it is preserved, same
+    idempotence contract as every other upsert. Regenerated on each
+    export; a Topics+Meetings walk is sub-second for a few hundred notes.
+    """
+    lines: list[str] = []
+
+    topics_dir = paths.topics_dir
+    if str(topics_dir) not in {"", "."} and topics_dir.exists():
+        rows = []
+        for p in sorted(topics_dir.glob("*.md")):
+            try:
+                t = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            start, end = _managed_markers("meetings")
+            s = t.find(start)
+            block = t[s : t.find(end, s)] if s != -1 else ""
+            dates = re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", block)
+            n = len(re.findall(r"(?m)^- \[\[", block))
+            unit = "meeting" if n == 1 else "meetings"
+            rows.append(
+                f"- [[{p.stem}]] — {n} {unit} — last: {max(dates) if dates else '-'}"
+            )
+        lines.append("## Topics")
+        lines.append("")
+        lines.extend(rows)
+
+    projects_dir = paths.projects_dir
+    if str(projects_dir) not in {"", "."} and projects_dir.exists():
+        lines.append("")
+        lines.append("## Projects")
+        lines.append("")
+        lines.extend(
+            f"- [[{p.stem}]]" for p in sorted(projects_dir.glob("*.md"))
+        )
+
+    people_dir = paths.people_dir
+    if people_dir.exists():
+        lines.append("")
+        lines.append("## People")
+        lines.append("")
+        lines.extend(
+            f"- [[{p.stem}]]" for p in sorted(people_dir.glob("*.md"))
+        )
+
+    meetings_dir = paths.meetings_dir
+    if meetings_dir.exists():
+        lines.append("")
+        lines.append("## Meetings")
+        lines.append("")
+        for d in sorted(meetings_dir.iterdir()):
+            if d.is_dir():
+                lines.append(
+                    f"- [[{d.name}]] — {len(list(d.glob('*.md')))} notes"
+                )
+        root_n = len(list(meetings_dir.glob("*.md")))
+        if root_n:
+            lines.append(f"- (root, unfiled) — {root_n} notes")
+
+    for sub in ("Architecture", "Briefings", "Daily"):
+        d = paths.jarvis_root / sub
+        if not d.exists():
+            continue
+        lines.append("")
+        lines.append(f"## {sub}")
+        lines.append("")
+        if list(d.glob("*/")):
+            # `<year>/<month>/` subfolders (Briefings, Daily); list each
+            # month's note count plus the most recent note by basename.
+            unit_name = "brief" if sub == "Briefings" else "note"
+            for y in sorted(d.glob("*/")):
+                months = sorted(y.glob("*/"))
+                for mo in months:
+                    n = len(list(mo.glob("*.md")))
+                    unit = unit_name if n == 1 else f"{unit_name}s"
+                    lines.append(f"- {y.name}/{mo.name}/ — {n} {unit}")
+            latest = max(
+                d.rglob("*.md"), key=lambda p: p.stem, default=None
+            )
+            if latest:
+                lines.append(f"- latest: [[{latest.stem}]]")
+        else:
+            lines.append(f"- {len(list(d.glob('*.md')))} notes")
+    if (paths.jarvis_root / "Decisions.md").exists():
+        lines.append("")
+        lines.append("## Other")
+        lines.append("")
+        lines.append("- [[Decisions]] — libro de decisiones (grep-able)")
+        lines.append("- [[Tasks]] — action items (Dataview)")
+        lines.append("- [[Dashboard]] — vista diaria")
+
+    index_path = paths.jarvis_root / "Index.md"
+    if index_path.exists():
+        try:
+            text = index_path.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ObsidianExportError(
+                f"Could not read existing index note {index_path}: {e}"
+            ) from e
+    else:
+        text = (
+            "---\ntags: [index]\ntype: index\n---\n\n"
+            "# Jarvis — Map of Content\n\n"
+            "> Navega por índice: esta nota primero, luego grep, luego lee "
+            "solo lo relevante.\n"
+        )
+
+    text = _replace_managed_section(text, "toc", "\n".join(lines))
+    try:
+        index_path.write_text(text, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write index note {index_path}: {e}"
+        ) from e
+    return index_path
 
 
 # ---------- Top-level export ----------
@@ -2118,7 +2659,11 @@ class ExportResult:
     daily_refreshed: list[Path] = field(default_factory=list)
     topics_created: list[Path] = field(default_factory=list)
     topics_refreshed: list[Path] = field(default_factory=list)
+    projects_created: list[Path] = field(default_factory=list)
+    projects_refreshed: list[Path] = field(default_factory=list)
     vault_root: Path = Path()
+    index_path: Path | None = None
+    decisions_path: Path | None = None
 
 
 def export_session_to_obsidian(
@@ -2174,6 +2719,11 @@ def export_session_to_obsidian(
         paths.daily_dir.mkdir(parents=True, exist_ok=True)
         if topics_enabled:
             paths.topics_dir.mkdir(parents=True, exist_ok=True)
+        projects_enabled = bool(getattr(cfg.export.obsidian, "projects_subdir", "").strip()) and bool(
+            getattr(cfg.export.obsidian, "project_map", {})
+        )
+        if projects_enabled:
+            paths.projects_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise ObsidianExportError(
             f"Could not create vault directories under {paths.jarvis_root}: {e}"
@@ -2192,8 +2742,24 @@ def export_session_to_obsidian(
         transcript_mode=cfg.export.obsidian.transcript_mode,
         topics_subdir_enabled=topics_enabled,
         people_catalog=people_catalog,
+        auto_check_others_tasks=getattr(
+            cfg.export.obsidian, "auto_check_others_tasks", True
+        ),
     )
-    meeting_path = paths.meetings_dir / _meeting_filename(inputs)
+    meeting_path = _find_existing_meeting(
+        paths.meetings_dir, inputs.session_id
+    ) or (paths.meetings_dir / _meeting_filename(inputs))
+    try:
+        existing_note = (
+            meeting_path.read_text(encoding="utf-8")
+            if meeting_path.exists()
+            else ""
+        )
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not read existing meeting note {meeting_path}: {e}"
+        ) from e
+    meeting_body = _preserve_checked_states(meeting_body, existing_note)
     try:
         meeting_path.write_text(meeting_body, encoding="utf-8")
     except OSError as e:
@@ -2272,15 +2838,61 @@ def export_session_to_obsidian(
     # the topics still appear in the meeting note (frontmatter + the
     # `**Topics:**` inline line) but no standalone files are created.
     if topics_enabled and inputs.topics:
+        topic_syntheses = _load_topic_syntheses(session_dir, session_id)
+        topic_assignments = _load_topic_assignments(session_dir, session_id)
         for raw_topic in _canonicalize_topics_list(inputs.topics):
             topic_meetings = _meetings_for_topic(all_meetings, raw_topic)
             target, created = _upsert_topic_note(
-                raw_topic, topic_meetings, paths.topics_dir
+                raw_topic,
+                topic_meetings,
+                paths.topics_dir,
+                synthesis=topic_syntheses.get(raw_topic, ""),
+                project=topic_assignments.get(raw_topic, ""),
             )
             if created:
                 result.topics_created.append(target)
             else:
                 result.topics_refreshed.append(target)
+
+    # Project hub notes: membership = static `project_map` (manual
+    # config, highest precedence) UNION the `project:` frontmatter each
+    # topic note carries from the LLM's at-birth classification. One
+    # upsert per project touched by THIS session, or per project that
+    # would otherwise be missing from a cold vault. Same managed-block
+    # contract as Topics/People: only managed regions are rewritten.
+    if projects_enabled and topics_enabled and inputs.topics:
+        membership = _project_membership(
+            cfg.export.obsidian.project_map, paths.topics_dir
+        )
+        session_projects = []
+        for raw_topic in _canonicalize_topics_list(inputs.topics):
+            project = membership.get(raw_topic)
+            if project and project not in session_projects:
+                session_projects.append(project)
+        for project in session_projects:
+            mapped = sorted(t for t, p in membership.items() if p == project)
+            target, created = _upsert_project_note(
+                project, mapped, all_meetings, paths.projects_dir
+            )
+            if created:
+                result.projects_created.append(target)
+            else:
+                result.projects_refreshed.append(target)
+
+    # Vault Index: refresh the managed `toc` block of `Jarvis/Index.md`
+    # so the map of content is always fresh after an export.
+    result.index_path = _update_index(paths)
+
+    # Decision ledger: flat, grep-able one-line-per-decision from every
+    # session's `.decisions.json`, grouped by project + month (see docstring).
+    membership = (
+        _project_membership(cfg.export.obsidian.project_map, paths.topics_dir)
+        if topics_enabled
+        else {}
+    )
+    result.decisions_path = _update_decisions_ledger(
+        sessions_root, paths, all_meetings, membership=membership
+    )
 
     return result
 

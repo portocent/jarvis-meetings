@@ -678,6 +678,37 @@ proper_nouns = [
 
 
 # ----------------------------------------------------------------------------
+# [summarize.topic_synthesis] — living topic syntheses + project assignment
+# ----------------------------------------------------------------------------
+# Third pass after the summary: one LLM call that (a) folds the meeting's
+# content into every touched topic's `## Synthesis` (a living "what did we
+# decide about X" answer in `Topics/<Topic>.md`) and (b) classifies each
+# topic into a project from the Projects/ hubs. The exporter stores the
+# classification in the topic note's `project:` frontmatter. Best-effort:
+# failures never affect the summary.
+#
+# [summarize.topic_synthesis]
+
+# Default: true
+# enabled = true
+
+# Max tokens for the synthesis response. 0 = inherit the effective
+# summarize output cap.
+# Default: 0 (inherit)
+# max_output_tokens = 0
+
+# Override the synthesis system prompt. Empty = built-in default
+# (jarvis/pipelines/summarize.py::DEFAULT_TOPIC_SYNTHESIS_SYSTEM_PROMPT).
+# Default: "" (built-in)
+# system_prompt = ""
+
+# Project a topic lands in when the LLM has no fitting project. Must be
+# a Projects/ hub note name.
+# Default: "Operaciones & Gestión"
+# default_project = "Operaciones & Gestión"
+
+
+# ----------------------------------------------------------------------------
 # [summarize.architecture] — second-pass architecture brief
 # ----------------------------------------------------------------------------
 # After the normal summary, run a focused architecture analysis and write
@@ -933,6 +964,34 @@ proper_nouns = [
 # (no duplication / reorganization). Set to "" to disable.
 # Default: "Architecture"
 # architecture_subdir = "Architecture"
+
+# Project hub notes (`Projects/<Project>.md`): one note per project
+# grouping the topics assigned via `project_map`, each with a managed
+# meetings list (union of the project's topics). Assembled from the
+# existing topic machinery — no extra LLM cost. Set to "" to disable.
+# Default: "Projects"
+# projects_subdir = "Projects"
+
+# Topic → project mapping that drives the Projects/ hub notes. The
+# code default maps this installation's topics to: Customer Portal,
+# EDI-Bus, Automation & Tools, Operaciones & Gestión. Override individual
+# topics here (topics not listed appear in no project):
+# [export.obsidian.project_map]
+# "Customer Portal Development" = "Customer Portal"
+# "NetSuite Integration" = "EDI-Bus"
+# "AI Strategy" = "Automation & Tools"
+#
+# Topics created AFTER this mapping can still land in a project: the
+# summarize pipeline's topic-synthesis pass classifies every topic into
+# a project (using the hand-written `## Overview` description of each
+# Projects/<Project>.md hub) and the exporter stores it in the topic
+# note's `project:` frontmatter. Precedence: project_map (manual) >
+# `project:` frontmatter (LLM at birth). New topics with no assignment
+# land in `[summarize.topic_synthesis].default_project`.
+
+# Where unclassifiable topics land when the LLM has no fitting project.
+# Default: "Operaciones & Gestión"
+# default_project = "Operaciones & Gestión"
 
 # How to embed the transcript in each meeting note.
 #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout

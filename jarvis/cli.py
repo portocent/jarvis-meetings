@@ -24,6 +24,34 @@ from collections import Counter
 from pathlib import Path
 from threading import Thread
 
+from .bookmarks import BookmarkListener
+from .capture import DualCapture
+from .commands import (
+    apply_llm_preset,
+    handle_architecture,
+    handle_ask,
+    handle_export_architecture,
+    handle_export_obsidian,
+    handle_export_obsidian_all,
+    handle_forget_voice,
+    handle_label_speakers,
+    handle_learn_voices,
+    handle_list_people,
+    handle_list_sessions,
+    handle_list_voices,
+    handle_llm_smoke,
+    handle_migrate_sessions,
+    handle_re_finalize,
+    handle_recompute_people,
+    handle_reindex,
+    handle_reprocess_pyannote,
+    handle_reprocess_whisperx,
+    handle_run_skill,
+    handle_search,
+    handle_set_title,
+    handle_summarize,
+    print_sessions_table,
+)
 from .config import (
     Config,
     detect_gpu_info,
@@ -50,17 +78,27 @@ from .detect import (
     probe_avfoundation_device,
     shorten_pactl_name,
 )
-from .bookmarks import BookmarkListener
-from .capture import DualCapture
+from .diarize import make_diarizer
+from .display import StatusDisplay
 from .recording_state import (
     mark_processing,
     mark_recording_start,
     mark_recording_stop,
 )
-from .diarize import make_diarizer
-from .display import StatusDisplay
-from .transcribe import Transcriber, stream_is_silent
 from .storage import SessionWriter, write_metrics
+from .transcribe import Transcriber, stream_is_silent
+
+
+def resolve_config(args: argparse.Namespace) -> tuple[Config, Path | None, list[str]]:
+    cfg = Config()
+    config_path = Path(args.config).expanduser() if getattr(args, "config", None) else None
+    try:
+        config_data, resolved = load_config_file(config_path)
+    except FileNotFoundError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+    file_warnings = apply_config_data(cfg, config_data)
+    return cfg, resolved, file_warnings
 
 
 def parse_args() -> argparse.Namespace:
@@ -604,6 +642,14 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--list-skills", action="store_true",
+        help="List all LLM skills/prompts (built-in + ~/.config/jarvis/skills) and exit.",
+    )
+    p.add_argument(
+        "--run-skill", nargs=2, metavar=("SKILL", "SESSION_ID"),
+        help="Run an arbitrary Markdown skill by name on a session transcript and exit.",
+    )
+    p.add_argument(
         "--ask", metavar="QUESTION",
         help=(
             "RAG mode (§5.19): answer QUESTION using semantic search across "
@@ -756,25 +802,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def _apply_llm_preset(cfg: Config, preset_name: str) -> None:
-    """Override `cfg.llm.openai_compat` with the named preset.
-
-    The preset is resolved from `cfg.llm.custom_presets` first (user TOML),
-    then `BUILTIN_PRESETS`. Mutates `cfg` in place and tags the changed
-    fields under `cfg.user_overrides` so other layers (live-snappy auto-tune,
-    etc.) treat them as explicit.
-
-    Raises `KeyError` if the preset name is unknown.
-    """
-    from .llm import resolve_preset
-
-    preset = resolve_preset(preset_name, cfg.llm.custom_presets)
-    cfg.llm.openai_compat.base_url = preset.base_url
-    cfg.llm.openai_compat.api_key_env = preset.api_key_env
-    cfg.llm.openai_compat.model = preset.model
-    if preset.extra_headers:
-        cfg.llm.openai_compat.extra_headers = dict(preset.extra_headers)
-    for f in ("base_url", "api_key_env", "model", "extra_headers"):
-        cfg.user_overrides.add(f"llm.openai_compat.{f}")
+    apply_llm_preset(cfg, preset_name)
 
 
 def _ask_language(default: str) -> str:
@@ -1175,7 +1203,7 @@ _SILENCE_RMS_F32 = 0.001  # RMS threshold for the 3s device probe
 
 
 def _make_output_switcher(
-    cfg: "Config", sources: "AudioSources", enable_system: bool
+    cfg: Config, sources: AudioSources, enable_system: bool
 ):
     """Build the macOS output switcher for a recording session.
 
@@ -1196,7 +1224,7 @@ def _make_output_switcher(
     return SessionOutputSwitcher(enabled=enabled, printer=print)
 
 
-def _run_recovery(cfg: "Config", args: argparse.Namespace) -> None:
+def _run_recovery(cfg: Config, args: argparse.Namespace) -> None:
     """Implement --recover-sessions / --recover-transcribe / --recover-discard.
 
     Ghost sessions = master WAVs on disk but no session JSON (a crash killed
@@ -1388,7 +1416,7 @@ def _run_macos_audio_setup() -> None:
 
 def _pick_av_device(
     label: str, devices: list, current_spec: str | None
-) -> "object | None":
+) -> object | None:
     """Numbered picker over AVDevice audio entries. Returns the chosen
     AVDevice or None (keep default / EOF)."""
     opts = [f":{d.index}  {d.name}" for d in devices]
@@ -1576,6 +1604,25 @@ def main() -> None:
         print("Custom presets live under [llm.presets.<name>] in ~/.config/jarvis/config.toml.")
         sys.exit(0)
 
+    # --list-skills: print every available skill (built-in + ~/.config/jarvis/skills)
+    if args.list_skills:
+        from .skills import list_skills
+
+        skills = list_skills()
+        print(f"🎯 Jarvis Skills ({len(skills)} total):")
+        print()
+        for s in skills:
+            origin = "custom" if s.is_custom else "built-in"
+            params = f" [{', '.join(s.parameters)}]" if s.parameters else ""
+            print(f"  • {s.name:<18} [{origin}] v{s.version}{params}")
+            if s.description:
+                print(f"    {s.description}")
+            if s.path:
+                print(f"    source: {s.path}")
+            print()
+        print("Override or create new skills under ~/.config/jarvis/skills/<name>.md.")
+        sys.exit(0)
+
     # --init-config also exits without touching audio or the model.
     if args.init_config:
         target = Path(args.config).expanduser() if args.config else default_config_path()
@@ -1587,1426 +1634,121 @@ def main() -> None:
         print(f"✅ Config template created at {written}")
         sys.exit(0)
 
-    cfg = Config()
+    cfg, resolved, file_warnings = resolve_config(args)
 
-    # --migrate-sessions: moves flat legacy sessions into their subfolders.
-    # Only needs the config to resolve sessions_dir.
     if args.migrate_sessions:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        from .storage import migrate_session_to_nested
+        handle_migrate_sessions(cfg, dry_run=args.dry_run)
 
-        sessions_root = cfg.paths.sessions_dir
-        if not sessions_root.exists():
-            print(f"❌ {sessions_root} does not exist; nothing to migrate.")
-            sys.exit(1)
-
-        # Detect legacy sessions: `<id>.json` files (NOT `.metrics.json`
-        # nor other sub-types) directly under root, where `<id>` matches
-        # `session_YYYYMMDD_HHMMSS`.
-        import re
-        ID_RE = re.compile(r"^session_\d{8}_\d{6}$")
-        legacy_ids: list[str] = []
-        for p in sorted(sessions_root.glob("session_*.json")):
-            if not p.is_file():
-                continue
-            if ID_RE.match(p.stem):
-                legacy_ids.append(p.stem)
-
-        if not legacy_ids:
-            print(f"✓ No legacy sessions in {sessions_root}.")
-            print("  New sessions are already saved in sub-folders.")
-            sys.exit(0)
-
-        label = "DRY-RUN: " if args.dry_run else ""
-        print(f"{label}Migrating {len(legacy_ids)} legacy session(s) → nested:")
-        total_moved = 0
-        for sid in legacy_ids:
-            try:
-                nested, moved = migrate_session_to_nested(
-                    sessions_root, sid, dry_run=args.dry_run,
-                )
-            except Exception as e:
-                print(f"   ⚠️  {sid}: {e}")
-                continue
-            verb = "would move" if args.dry_run else "moved"
-            print(f"   • {sid}/  → {len(moved)} file(s) {verb}")
-            total_moved += len(moved)
-        suffix = " (dry-run; nothing changed)" if args.dry_run else ""
-        print(f"\n✅ Done: {total_moved} file(s) migrated{suffix}.")
-        sys.exit(0)
-
-    # --list-sessions: enumerate every session with its derived status
-    # (titled / labeled / summarized / indexed). Companion to --set-title:
-    # use it to find what's still pending and rename / label / summarize
-    # selectively. Honors --since/--until, --limit/--all, the four
-    # un*-prefixed filters, and --json for scripting.
     if args.list_sessions:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
+        handle_list_sessions(cfg, args)
 
-        from .storage import list_sessions
-
-        # RAG status is best-effort: we lazy-import so users without LEANN
-        # can still list sessions. None = unknown (rag disabled or no index
-        # yet), which is rendered as a dim "?" in the table.
-        indexed_ids: set[str] | None
-        try:
-            from .rag import indexed_session_ids
-
-            indexed_ids = indexed_session_ids(cfg)
-        except ImportError:
-            indexed_ids = None
-        except Exception as e:  # noqa: BLE001 — index reading must not crash listing
-            print(f"⚠️  Could not read RAG index ({e}); skipping I status.")
-            indexed_ids = None
-
-        people_path = cfg.paths.resolve_people_file()
-        entries = list_sessions(
-            cfg.paths.sessions_dir,
-            indexed_ids=indexed_ids,
-            since=(args.since or ""),
-            until=(args.until or ""),
-            people_path=people_path,
-        )
-
-        # Filters: each --un* flag is additive (AND), matching the
-        # "show only what's still pending on dimension X" mental model.
-        if args.unlabeled:
-            entries = [e for e in entries if not e.labeled]
-        if args.untitled:
-            entries = [e for e in entries if not e.meeting_title]
-        if args.unsummarized:
-            entries = [e for e in entries if not e.summarized]
-        if args.unindexed:
-            # `indexed is None` (unknown) is treated as "not indexed" here
-            # so the filter does something useful when the index doesn't
-            # exist yet (otherwise it would print zero rows and confuse).
-            entries = [e for e in entries if not e.indexed]
-
-        # --with NAME: filter to sessions that include a given person.
-        # Resolve the input through the catalog so `--with bob` works even
-        # when the actual catalog canonical is "Robert" (or vice-versa).
-        if args.with_name:
-            from .people import load_people, resolve_canonical
-            people_cat = load_people(people_path)
-            target_canonical, _ = resolve_canonical(args.with_name.strip(), people_cat)
-            target_lower = target_canonical.lower()
-            entries = [
-                e for e in entries
-                if any(p.lower() == target_lower for p in e.participants)
-            ]
-
-        total = len(entries)
-
-        limit = 0 if args.all else max(0, int(args.limit or 0))
-        if limit and total > limit:
-            entries = entries[:limit]
-
-        if args.json:
-            import json as _json
-
-            payload = [
-                {
-                    "session_id": e.session_id,
-                    "session_dir": str(e.session_dir),
-                    "started_at": e.started_at,
-                    "date": e.date,
-                    "duration_s": round(e.duration_s, 2),
-                    "meeting_title": e.meeting_title,
-                    "language": e.language,
-                    "diarize_backend": e.diarize_backend,
-                    "source_app": e.source_app,
-                    "n_segments": e.n_segments,
-                    "n_speakers": e.n_speakers,
-                    "labeled": e.labeled,
-                    "summarized": e.summarized,
-                    "indexed": e.indexed,
-                    "has_wavs": e.has_wavs,
-                    "participants": e.participants,
-                }
-                for e in entries
-            ]
-            print(_json.dumps(payload, ensure_ascii=False, indent=2))
-            sys.exit(0)
-
-        _print_sessions_table(entries, total=total, limit=limit, indexed_known=indexed_ids is not None)
-        sys.exit(0)
-
-    # --list-people: read-only dump of the cross-session people catalog.
-    # No mutations, no prompts — meant to be greppable / pipeable so users
-    # can quickly check who they have registered before running things
-    # like `--with NAME` or before manually editing people.toml.
     if args.list_people:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
+        handle_list_people(cfg, args)
 
-        from .people import load_people
-
-        people_path = cfg.paths.resolve_people_file()
-        people = load_people(people_path)
-
-        if args.json:
-            import json as _json
-
-            payload = [
-                {
-                    "slug": p.slug,
-                    "canonical": p.canonical,
-                    "aliases": p.aliases,
-                    "voice_id": p.voice_id,
-                    "sample_count": p.sample_count,
-                    "first_seen": p.first_seen,
-                    "sessions": p.sessions,
-                    "role": p.role,
-                }
-                for p in sorted(
-                    people.values(),
-                    key=lambda x: (-int(x.sample_count or 0), x.canonical.lower()),
-                )
-            ]
-            print(_json.dumps(payload, ensure_ascii=False, indent=2))
-            sys.exit(0)
-
-        if not people:
-            print(f"(no entries in {people_path})")
-            print(
-                "Tip: run `./jarvis-cli --label-speakers <id>` and accept the "
-                "prompt to add people to the catalog."
-            )
-            sys.exit(0)
-
-        ordered = sorted(
-            people.values(),
-            key=lambda p: (-int(p.sample_count or 0), p.canonical.lower()),
-        )
-        slug_w = max(len("Slug"), max(len(p.slug) for p in ordered))
-        canon_w = max(len("Canonical"), max(len(p.canonical) for p in ordered))
-        canon_w = min(canon_w, 30)
-        alias_w = max(
-            len("Aliases"),
-            max(len(", ".join(p.aliases)) for p in ordered),
-        )
-        alias_w = min(alias_w, 40)
-
-        header = (
-            f"{'Slug':<{slug_w}}  {'Canonical':<{canon_w}}  "
-            f"{'Sessions':>8}  {'First seen':<10}  {'Voice':<5}  "
-            f"{'Aliases':<{alias_w}}"
-        )
-        print(f"Catalog: {people_path}")
-        print(header)
-        print("-" * len(header))
-        for p in ordered:
-            canon = p.canonical if len(p.canonical) <= canon_w else p.canonical[: canon_w - 1] + "…"
-            aliases = ", ".join(p.aliases) if p.aliases else "—"
-            if len(aliases) > alias_w:
-                aliases = aliases[: alias_w - 1] + "…"
-            voice = "yes" if p.voice_id else "—"
-            print(
-                f"{p.slug:<{slug_w}}  {canon:<{canon_w}}  "
-                f"{int(p.sample_count or 0):>8}  "
-                f"{p.first_seen or '—':<10}  {voice:<5}  "
-                f"{aliases:<{alias_w}}"
-            )
-        print()
-        print(f"{len(ordered)} person(s) registered.")
-        sys.exit(0)
-
-    # --recompute-people: refresh sample_count + first_seen + last_seen on
-    # every catalog entry from the per-session TOMLs. Idempotent; the
-    # canonical source of truth for "how many sessions has Bob been in?"
-    # is the union of all `<id>.speakers.toml` files, so we re-derive
-    # rather than trust whatever counters drifted in memory.
     if args.recompute_people:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
+        handle_recompute_people(cfg)
 
-        from .people import load_people, save_people, recompute_counts_from_sessions
-
-        people_path = cfg.paths.resolve_people_file()
-        people = load_people(people_path)
-        if not people:
-            print(f"(no entries in {people_path}; nothing to recompute)")
-            print(
-                "Tip: run `./jarvis-cli --label-speakers <id>` first to seed "
-                "the catalog with at least one person."
-            )
-            sys.exit(0)
-
-        before = {p.slug: (p.sample_count, p.first_seen, p.last_seen) for p in people.values()}
-        recompute_counts_from_sessions(people, cfg.paths.sessions_dir)
-        save_people(people, people_path)
-
-        changed = 0
-        for p in sorted(people.values(), key=lambda x: -int(x.sample_count or 0)):
-            old_sc, old_fs, old_ls = before.get(p.slug, (0, "", ""))
-            new_sc = int(p.sample_count or 0)
-            if (new_sc, p.first_seen, p.last_seen) != (old_sc, old_fs, old_ls):
-                changed += 1
-                delta = new_sc - old_sc
-                delta_str = f"{delta:+d}" if delta != 0 else " · "
-                print(
-                    f"  {p.slug:<20} {p.canonical:<25} samples={new_sc:>4} "
-                    f"({delta_str})  last_seen={p.last_seen or '—'}"
-                )
-        print()
-        print(
-            f"Recomputed {len(people)} entries from "
-            f"{cfg.paths.sessions_dir} — {changed} changed, "
-            f"{len(people) - changed} unchanged."
-        )
-        print(f"Saved to {people_path}.")
-        sys.exit(0)
-
-    # --learn-voices: build/update the voice fingerprint store from sessions
-    # that already have a speakers.toml mapping + others.wav. This is the
-    # "learn from existing data" path of §3.9 Block B.
     if args.learn_voices:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
+        handle_learn_voices(cfg, args)
 
-        from .people import load_people, save_people
-        from .voiceid import VoiceStoreModelMismatch, learn_from_sessions
-
-        people_path = cfg.paths.resolve_people_file()
-        people = load_people(people_path)
-        if not people:
-            print(f"(no entries in {people_path}; nothing to learn from)")
-            print(
-                "Tip: label at least one session first with "
-                "`./jarvis-cli --label-speakers <id>` so there are names to "
-                "attach voices to."
-            )
-            sys.exit(0)
-
-        print(
-            f"🎙️  Learning voice fingerprints from sessions under "
-            f"{cfg.paths.sessions_dir}"
-            + (" (rebuild)" if args.rebuild else "")
-            + " ..."
-        )
-        try:
-            store, stats = learn_from_sessions(
-                cfg, rebuild=args.rebuild, people=people
-            )
-        except VoiceStoreModelMismatch as e:
-            print(f"❌ {e}")
-            sys.exit(2)
-        store.save()
-        # Persist the `voice_id` bookkeeping set on the people catalog.
-        save_people(people, people_path)
-        print()
-        print(
-            f"Scanned {stats.sessions_scanned} session(s); used "
-            f"{stats.sessions_used}. Enrolled {stats.people_enrolled} "
-            f"person(s) from {stats.embeddings_added} voice sample(s)."
-        )
-        skipped = (
-            stats.skipped_no_mapping
-            + stats.skipped_no_wav
-            + stats.skipped_no_match
-        )
-        if skipped:
-            print(
-                f"Skipped: {stats.skipped_no_mapping} without a speakers.toml, "
-                f"{stats.skipped_no_wav} without usable audio, "
-                f"{stats.skipped_no_match} name(s) not in the catalog."
-            )
-        print(f"Voice store: {store.dir}")
-        sys.exit(0)
-
-    # --list-voices: read-only dump of the enrolled voice fingerprints.
     if args.list_voices:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
+        handle_list_voices(cfg, args)
 
-        from .people import load_people
-        from .voiceid import VoiceStore, _store_dir
-
-        store = VoiceStore(_store_dir(cfg)).load()
-        people = load_people(cfg.paths.resolve_people_file())
-
-        if args.json:
-            import json as _json
-
-            payload = {
-                "store_dir": str(store.dir),
-                "model": store.model,
-                "dim": store.dim,
-                "people": [
-                    {
-                        "slug": slug,
-                        "canonical": (
-                            people[slug].canonical if slug in people else slug
-                        ),
-                        "n_samples": e.n_samples,
-                        "first_enrolled": e.first_enrolled,
-                        "updated": e.updated,
-                    }
-                    for slug, e in store.entries.items()
-                ],
-            }
-            print(_json.dumps(payload, ensure_ascii=False, indent=2))
-            sys.exit(0)
-
-        if store.is_empty():
-            print(f"(no voice fingerprints in {store.dir})")
-            print(
-                "Tip: run `./jarvis-cli --learn-voices` to enroll from labeled "
-                "sessions, or label new sessions with `--label-speakers`."
-            )
-            sys.exit(0)
-
-        print(f"Voice store: {store.dir}")
-        print(f"Embedding model: {store.model or '?'} (dim {store.dim or '?'})")
-        ordered = sorted(
-            store.entries.values(), key=lambda e: -e.n_samples
-        )
-        name_w = max(
-            len("Person"),
-            max(
-                len(people[e.slug].canonical if e.slug in people else e.slug)
-                for e in ordered
-            ),
-        )
-        header = (
-            f"{'Person':<{name_w}}  {'Samples':>7}  "
-            f"{'First':<10}  {'Updated':<10}"
-        )
-        print(header)
-        print("-" * len(header))
-        for e in ordered:
-            name = people[e.slug].canonical if e.slug in people else e.slug
-            print(
-                f"{name:<{name_w}}  {e.n_samples:>7}  "
-                f"{e.first_enrolled or '—':<10}  {e.updated or '—':<10}"
-            )
-        print()
-        print(f"{len(ordered)} voice(s) enrolled.")
-        sys.exit(0)
-
-    # --forget-voice: drop a person's voice enrollment.
     if args.forget_voice:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
+        handle_forget_voice(cfg, args.forget_voice)
 
-        from .people import load_people, resolve_canonical, save_people
-        from .voiceid import VoiceStore, _store_dir
-
-        store = VoiceStore(_store_dir(cfg)).load()
-        people_path = cfg.paths.resolve_people_file()
-        people = load_people(people_path)
-
-        # Resolve the target slug: try a catalog name/alias first, then a
-        # literal slug already present in the store.
-        _, person = resolve_canonical(args.forget_voice, people)
-        target_slug = None
-        if person is not None and person.slug in store.entries:
-            target_slug = person.slug
-        elif args.forget_voice in store.entries:
-            target_slug = args.forget_voice
-        if target_slug is None:
-            print(
-                f"❌ No voice enrollment found for '{args.forget_voice}'. "
-                f"See `./jarvis-cli --list-voices`."
-            )
-            sys.exit(1)
-
-        store.forget(target_slug)
-        store.save()
-        # Clear the bookkeeping bridge on the catalog if present.
-        if target_slug in people and people[target_slug].voice_id:
-            people[target_slug].voice_id = ""
-            save_people(people, people_path)
-        print(f"✓ Removed voice enrollment for '{target_slug}'.")
-        sys.exit(0)
-
-    # --re-finalize runs before loading audio/model: it only needs the
-    # config to resolve sessions_dir.
     if args.re_finalize:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        from .storage import re_finalize_session
+        handle_re_finalize(cfg, args.re_finalize)
 
-        try:
-            outputs = re_finalize_session(
-                cfg.paths.sessions_dir,
-                args.re_finalize,
-                people_path=cfg.paths.resolve_people_file(),
-                me_name=cfg.speakers.me,
-            )
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        print(f"📦 Session {args.re_finalize} regenerated:")
-        for kind, path in outputs.items():
-            print(f"   • {kind}: {path}")
-        sys.exit(0)
-
-    # --recover-*: ghost sessions (crash-interrupted recordings).
     if (
         args.recover_sessions
         or args.recover_transcribe
         or args.recover_discard
         or args.recover_discard_all
     ):
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
         _apply_args(cfg, args)
         _run_recovery(cfg, args)
         sys.exit(0)
 
-    # --export-obsidian <id> [--vault PATH]: write a self-contained
-    # markdown note into an Obsidian vault, with `[[wikilinks]]` for every
-    # participant and YAML frontmatter / decisions / action items / a
-    # collapsed transcript. Read-only on `~/Jarvis_Logs`. See
-    # `jarvis/export_obsidian.py` for the full layout.
     if args.export_obsidian:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        from .export_obsidian import (
-            ObsidianExportError,
-            export_session_to_obsidian,
-        )
-        try:
-            result = export_session_to_obsidian(
-                cfg,
-                args.export_obsidian,
-                vault_override=args.vault,
-                people_path=cfg.paths.resolve_people_file(),
-            )
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        except ObsidianExportError as e:
-            print(f"❌ Obsidian export: {e}")
-            sys.exit(2)
-        print(f"✓ Exported {result.session_id} to Obsidian vault:")
-        print(f"   {result.vault_root}")
-        print(f"   • meeting: {result.meeting_path}")
-        if result.people_created:
-            print(f"   • People notes created ({len(result.people_created)}):")
-            for p in result.people_created:
-                print(f"      ✨ {p.name}")
-        if result.people_refreshed:
-            print(
-                f"   • People notes refreshed "
-                f"({len(result.people_refreshed)}): "
-                + ", ".join(p.name for p in result.people_refreshed)
-            )
-        if result.daily_created:
-            for p in result.daily_created:
-                print(f"   • Daily note created: ✨ {p.name}")
-        if result.daily_refreshed:
-            for p in result.daily_refreshed:
-                print(f"   • Daily note refreshed: ↻ {p.name}")
-        if result.topics_created:
-            print(f"   • Topic notes created ({len(result.topics_created)}):")
-            for p in result.topics_created:
-                print(f"      ✨ {p.name}")
-        if result.topics_refreshed:
-            print(
-                f"   • Topic notes refreshed "
-                f"({len(result.topics_refreshed)}): "
-                + ", ".join(p.name for p in result.topics_refreshed)
-            )
-        print(
-            "   Open the vault in Obsidian to see the meeting note, "
-            "participants graph, and (when you enable the plugin) action "
-            "items aggregated by the Tasks plugin."
-        )
-        sys.exit(0)
+        handle_export_obsidian(cfg, args)
 
-    # --export-obsidian-all: batch export every session (or a date-
-    # filtered slice) into the vault. Shares one filesystem walk and
-    # one people-catalog load across the entire run. Failures are
-    # collected and reported at the end without aborting the batch.
     if args.export_obsidian_all:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        from .export_obsidian import (
-            ObsidianExportError,
-            export_sessions_to_obsidian,
-        )
-        from .storage import list_sessions
+        handle_export_obsidian_all(cfg, args)
 
-        people_path = cfg.paths.resolve_people_file()
-        entries = list_sessions(
-            cfg.paths.sessions_dir,
-            since=args.since or "",
-            until=args.until or "",
-            people_path=people_path,
-        )
-        if args.limit and args.limit > 0:
-            entries = entries[: args.limit]
-        session_ids = [e.session_id for e in entries]
-        if not session_ids:
-            scope = []
-            if args.since:
-                scope.append(f"--since {args.since}")
-            if args.until:
-                scope.append(f"--until {args.until}")
-            scope_str = (" with " + ", ".join(scope)) if scope else ""
-            print(f"⚠️  No sessions to export{scope_str}.")
-            sys.exit(0)
-
-        # Stream a one-line progress per session so the user sees
-        # something happening on long batches. The callable runs
-        # inside the batch driver after each session is processed.
-        def _progress(idx, total, sid, result, error):
-            if error is not None:
-                print(f"   [{idx:>3}/{total}] ✗ {sid}  ({error})")
-            else:
-                print(f"   [{idx:>3}/{total}] ✓ {sid}")
-
-        print(
-            f"📚 Exporting {len(session_ids)} session(s) to Obsidian "
-            f"vault..."
-        )
-        try:
-            batch = export_sessions_to_obsidian(
-                cfg,
-                session_ids,
-                vault_override=args.vault,
-                people_path=people_path,
-                on_session=_progress,
-            )
-        except ObsidianExportError as e:
-            print(f"❌ Obsidian export: {e}")
-            sys.exit(2)
-
-        print()
-        print(
-            f"✓ Batch export to {batch.vault_root}: "
-            f"{batch.sessions_exported}/{batch.sessions_total} session(s) "
-            f"exported"
-            + (f", {batch.sessions_failed} failed" if batch.sessions_failed else "")
-            + "."
-        )
-        print(
-            f"   • Meeting notes written: {batch.meetings_written}\n"
-            f"   • People notes created:  {batch.people_created_total} "
-            f"(refreshed: {batch.people_refreshed_total})\n"
-            f"   • Daily notes created:   {batch.daily_created_total} "
-            f"(refreshed: {batch.daily_refreshed_total})\n"
-            f"   • Topic notes created:   {batch.topics_created_total} "
-            f"(refreshed: {batch.topics_refreshed_total})"
-        )
-        if batch.failures:
-            print()
-            print("   Failures (run individually with `--export-obsidian <id>` to debug):")
-            for sid, err in batch.failures:
-                print(f"      ✗ {sid}: {err}")
-        sys.exit(0 if not batch.failures else 3)
-
-    # --export-architecture / --export-architecture-all: write standalone
-    # architecture notes that link back to the meeting note. Additive and
-    # non-destructive: never touches meeting/people/daily/topic notes, so it
-    # is safe alongside a hand-organized vault.
     if args.export_architecture or args.export_architecture_all:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
+        handle_export_architecture(cfg, args)
 
-        from .export_obsidian import (
-            ObsidianExportError,
-            export_architecture_to_obsidian,
-        )
-
-        def _run_export_architecture(session_id: str) -> str:
-            try:
-                result = export_architecture_to_obsidian(
-                    cfg, session_id, vault_override=args.vault
-                )
-            except FileNotFoundError as e:
-                print(f"❌ {session_id}: {e}")
-                return "failed"
-            except ObsidianExportError as e:
-                print(f"❌ {session_id}: Architecture export: {e}")
-                return "failed"
-            if result.skipped:
-                return "skipped"
-            print(f"   ✓ {session_id} → {result.path}")
-            return "ok"
-
-        if args.export_architecture:
-            status = _run_export_architecture(args.export_architecture)
-            if status == "skipped":
-                print(
-                    f"↷ {args.export_architecture}: no architecture content "
-                    f"(generate it with --architecture). Nothing written."
-                )
-            sys.exit(0 if status in {"ok", "skipped"} else 3)
-
-        from .storage import list_sessions
-
-        people_path = cfg.paths.resolve_people_file()
-        entries = list_sessions(
-            cfg.paths.sessions_dir,
-            since=args.since or "",
-            until=args.until or "",
-            people_path=people_path,
-        )
-        if args.limit and args.limit > 0:
-            entries = entries[: args.limit]
-        if not entries:
-            print(f"⚠️  No sessions found under {cfg.paths.sessions_dir}")
-            sys.exit(0)
-
-        print(
-            f"🏛️  Exporting standalone architecture notes for "
-            f"{len(entries)} session(s)..."
-        )
-        ok_count = 0
-        skipped_count = 0
-        fail_count = 0
-        for entry in entries:
-            status = _run_export_architecture(entry.session_id)
-            if status == "ok":
-                ok_count += 1
-            elif status == "skipped":
-                skipped_count += 1
-            else:
-                fail_count += 1
-        print(
-            f"✓ Architecture export complete: {ok_count} written, "
-            f"{skipped_count} skipped (no arch content), {fail_count} failed."
-        )
-        sys.exit(0 if fail_count == 0 else 3)
-
-    # --set-title <id> [--title "..."]: rename an existing session by editing
-    # `metadata.meeting_title` in the JSON and regenerating the derived
-    # outputs (MD/TXT/SRT) via re_finalize_session(). Designed for the
-    # workflow "I never label meetings at the start; I rename them at the
-    # end (or days later) when I know what they were about".
     if args.set_title:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        import json as _json
+        handle_set_title(cfg, args)
 
-        from .storage import re_finalize_session, resolve_session_dir
-
-        session_id = args.set_title
-        try:
-            session_dir = resolve_session_dir(
-                cfg.paths.sessions_dir, session_id, must_exist=True
-            )
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-
-        # Source of the new title: --title wins; otherwise prompt on stdin.
-        # `--title ""` is treated as "clear the title" (intentional).
-        if args.title is not None:
-            new_title = args.title.strip()
-        else:
-            if not sys.stdin.isatty():
-                print(
-                    "❌ --set-title needs a title. Pass `--title \"...\"` "
-                    "(or `--title \"\"` to clear), or run from a terminal so "
-                    "Jarvis can prompt you."
-                )
-                sys.exit(2)
-            print(f"📝 Setting title for {session_id}")
-            print("   (Enter to clear an existing title, Ctrl+C to cancel)")
-            try:
-                new_title = input("   Title: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print("\n(cancelled)")
-                sys.exit(0)
-
-        json_path = session_dir / f"{session_id}.json"
-        try:
-            with open(json_path, encoding="utf-8") as f:
-                data = _json.load(f)
-        except (OSError, _json.JSONDecodeError) as e:
-            print(f"❌ Could not read {json_path}: {e}")
-            sys.exit(1)
-
-        md = data.setdefault("metadata", {})
-        if not isinstance(md, dict):
-            md = {}
-            data["metadata"] = md
-        old_title = str(md.get("meeting_title", ""))
-        md["meeting_title"] = new_title
-
-        try:
-            with open(json_path, "w", encoding="utf-8") as f:
-                _json.dump(data, f, ensure_ascii=False, indent=2)
-        except OSError as e:
-            print(f"❌ Could not write {json_path}: {e}")
-            sys.exit(1)
-
-        try:
-            outputs = re_finalize_session(
-                cfg.paths.sessions_dir,
-                session_id,
-                people_path=cfg.paths.resolve_people_file(),
-                me_name=cfg.speakers.me,
-            )
-        except FileNotFoundError as e:
-            print(f"❌ Re-finalize: {e}")
-            sys.exit(1)
-
-        action = "cleared" if not new_title else f'set to "{new_title}"'
-        print(f"✓ {session_id}: title {action}.")
-        if old_title and old_title != new_title:
-            print(f'  (was: "{old_title}")')
-        print("  Regenerated:")
-        for kind, path in outputs.items():
-            print(f"   • {kind}: {path}")
-        print(
-            "  Hint: run `./jarvis-cli --reindex` to propagate the new "
-            "title into the RAG index."
-        )
-        sys.exit(0)
-
-    # --architecture / --architecture-all: architecture-only backfill.
-    # Writes only <session>.architecture.md + .architecture.json. It reads
-    # existing summary artifacts as context but does NOT rewrite summary,
-    # decisions, action items, topics, metrics/hash, RAG, or Obsidian notes.
     if args.architecture or args.architecture_all:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
         if args.llm_preset:
             try:
-                _apply_llm_preset(cfg, args.llm_preset)
+                apply_llm_preset(cfg, args.llm_preset)
             except KeyError as e:
                 print(f"❌ {e.args[0] if e.args else e}")
                 sys.exit(2)
+        handle_architecture(cfg, args)
 
-        from .llm import (
-            LLMAuthError,
-            LLMConfigError,
-            LLMError,
-            LLMRateLimitError,
-            LLMTransportError,
-        )
-        from .pipelines.summarize import (
-            SummarizeError,
-            summarize_architecture_session,
-        )
-        from .storage import resolve_session_dir
-
-        def _has_architecture(session_id: str) -> bool:
-            try:
-                sdir = resolve_session_dir(cfg.paths.sessions_dir, session_id)
-            except Exception:
-                return False
-            return (sdir / f"{session_id}.architecture.json").exists()
-
-        def _run_architecture(session_id: str) -> str:
-            try:
-                result = summarize_architecture_session(cfg, session_id)
-                return "skipped" if result.skipped else "ok"
-            except FileNotFoundError as e:
-                print(f"❌ {session_id}: {e}")
-            except SummarizeError as e:
-                print(f"❌ {session_id}: Architecture: {e}")
-            except LLMAuthError as e:
-                print(f"❌ Auth: {e}")
-                raise
-            except LLMConfigError as e:
-                print(f"❌ Config: {e}")
-                raise
-            except LLMRateLimitError as e:
-                print(f"⚠️  {session_id}: Rate limited: {e}")
-            except LLMTransportError as e:
-                print(f"⚠️  {session_id}: Transport: {e}")
-            except LLMError as e:
-                print(f"❌ {session_id}: LLM error: {e}")
-            return "failed"
-
-        if args.architecture:
-            try:
-                status = _run_architecture(args.architecture)
-            except (LLMAuthError, LLMConfigError):
-                sys.exit(2)
-            sys.exit(0 if status in {"ok", "skipped"} else 3)
-
-        from .storage import list_sessions
-
-        entries = list_sessions(
-            cfg.paths.sessions_dir,
-            people_path=cfg.paths.resolve_people_file(),
-        )
-        if not entries:
-            print(f"⚠️  No sessions found under {cfg.paths.sessions_dir}")
-            sys.exit(0)
-
-        ok_count = 0
-        skipped_count = 0
-        exists_count = 0
-        fail_count = 0
-        try:
-            for entry in entries:
-                # Skip sessions that already have architecture artifacts so
-                # re-running the backfill doesn't re-spend tokens. Pass
-                # --force to regenerate them.
-                if not args.force and _has_architecture(entry.session_id):
-                    exists_count += 1
-                    print(
-                        f"   ⏭️  {entry.session_id}: architecture already "
-                        f"exists (use --force to regenerate)"
-                    )
-                    continue
-                status = _run_architecture(entry.session_id)
-                if status == "ok":
-                    ok_count += 1
-                elif status == "skipped":
-                    skipped_count += 1
-                else:
-                    fail_count += 1
-        except (LLMAuthError, LLMConfigError):
-            sys.exit(2)
-        print(
-            f"✓ Architecture backfill complete: {ok_count} succeeded, "
-            f"{exists_count} already present, {skipped_count} skipped "
-            f"(no arch content), {fail_count} failed."
-        )
-        sys.exit(0 if fail_count == 0 else 3)
-
-    # --summarize / --re-summarize: standalone post-session pipeline (§5.18).
-    # Reads <session>.md + <session>.json, sends them through the configured
-    # LLM, writes back <session>.summary.md + .decisions.json + .action_items.json
-    # + .summary.metrics.json + .summary.hash. --re-summarize bypasses the
-    # idempotency hash.
     if args.summarize or args.re_summarize:
-        session_id = args.summarize or args.re_summarize
-        force = bool(args.re_summarize)
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
         if args.llm_preset:
             try:
-                _apply_llm_preset(cfg, args.llm_preset)
+                apply_llm_preset(cfg, args.llm_preset)
             except KeyError as e:
                 print(f"❌ {e.args[0] if e.args else e}")
                 sys.exit(2)
-        from .llm import (
-            LLMAuthError,
-            LLMConfigError,
-            LLMError,
-            LLMRateLimitError,
-            LLMTransportError,
-        )
-        from .pipelines.summarize import SummarizeError, summarize_session
+        handle_summarize(cfg, args)
 
-        try:
-            summarize_session(cfg, session_id, force=force)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        except SummarizeError as e:
-            print(f"❌ Summarize: {e}")
-            sys.exit(3)
-        except LLMAuthError as e:
-            print(f"❌ Auth: {e}")
-            sys.exit(2)
-        except LLMConfigError as e:
-            print(f"❌ Config: {e}")
-            sys.exit(2)
-        except LLMRateLimitError as e:
-            print(f"⚠️  Rate limited: {e}")
-            sys.exit(3)
-        except LLMTransportError as e:
-            print(f"⚠️  Transport: {e}")
-            sys.exit(3)
-        except LLMError as e:
-            print(f"❌ LLM error: {e}")
-            sys.exit(3)
-        sys.exit(0)
+    if args.run_skill:
+        skill_name, session_id = args.run_skill
+        if args.llm_preset:
+            try:
+                apply_llm_preset(cfg, args.llm_preset)
+            except KeyError as e:
+                print(f"❌ {e.args[0] if e.args else e}")
+                sys.exit(2)
+        handle_run_skill(cfg, skill_name, session_id)
 
-    # --reindex / --reindex --rebuild: cross-session RAG index (§5.19).
-    # Standalone: scans every session under cfg.paths.sessions_dir and
-    # builds or refreshes ~/Jarvis_Logs/rag/<name>.leann. With --rebuild
-    # it wipes the index files first (needed after changing the embedding
-    # model, since stored vectors are dimension-specific).
     if args.reindex:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        from .rag import RagDisabledError, RagIndexError, index_stats, rebuild_index
+        handle_reindex(cfg, args)
 
-        if not args.rebuild:
-            # Incremental "scan everything but reuse what's already indexed":
-            # bootstrap the index if missing, otherwise loop add_session()
-            # over every session — duplicates are skipped silently.
-            from .rag import add_session
-            from .storage import resolve_session_dir
-
-            sessions_root = cfg.paths.sessions_dir
-            if not sessions_root.exists():
-                print(f"❌ No sessions directory at {sessions_root}")
-                sys.exit(1)
-            try:
-                from .rag.index import _discover_sessions
-
-                discovered = _discover_sessions(sessions_root)
-            except Exception as e:
-                print(f"❌ Could not enumerate sessions: {e}")
-                sys.exit(3)
-            if not discovered:
-                print(f"⚠️  No sessions found under {sessions_root}")
-                sys.exit(0)
-            total_added = 0
-            total_skipped = 0
-            bootstrapped = False
-            for sess_id, sess_dir in discovered:
-                try:
-                    stats = add_session(cfg, sess_dir, sess_id)
-                except RagDisabledError as e:
-                    print(f"❌ {e}")
-                    sys.exit(2)
-                except RagIndexError as e:
-                    print(f"❌ RAG: {e}")
-                    sys.exit(3)
-                total_added += stats.get("added", 0)
-                total_skipped += stats.get("skipped", 0)
-                bootstrapped = bootstrapped or stats.get("bootstrapped", False)
-            stats_info = index_stats(cfg)
-            print(
-                f"✓ Incremental reindex: {len(discovered)} session(s) scanned, "
-                f"{total_added} chunk(s) added, {total_skipped} skipped "
-                f"(already present)."
-            )
-            print(
-                f"   • index: {stats_info.get('index_path')} "
-                f"({stats_info.get('size_mb', '?')} MB)"
-            )
-            sys.exit(0)
-
-        # --reindex --rebuild: wipe + full re-embed.
-        sessions_root = cfg.paths.sessions_dir
-        if not sessions_root.exists():
-            print(f"❌ No sessions directory at {sessions_root}")
-            sys.exit(1)
-        print(
-            f"🔨 Rebuilding RAG index from scratch (this will re-embed every session)..."
-        )
-        try:
-            result = rebuild_index(cfg, sessions_root)
-        except RagDisabledError as e:
-            print(f"❌ {e}")
-            sys.exit(2)
-        except RagIndexError as e:
-            print(f"❌ RAG: {e}")
-            sys.exit(3)
-        print(
-            f"✓ Rebuild complete: {result['sessions']} session(s) indexed, "
-            f"{result['chunks']} chunk(s) embedded."
-        )
-        print(f"   • index: {result['index_path']}")
-        if result["deleted"]:
-            print(f"   • removed {len(result['deleted'])} stale file(s).")
-        sys.exit(0)
-
-    # --search: semantic retrieval debug, no LLM in the loop.
     if args.search is not None:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        from .pipelines.ask import _build_metadata_filters
-        from .rag import RagDisabledError, RagIndexError, search
-        from .rag._quiet import init_quiet_loggers
+        handle_search(cfg, args)
 
-        init_quiet_loggers()
-        filters = _build_metadata_filters(
-            since=args.since,
-            until=args.until,
-            session_id=args.ask_session,
-            chunk_type=args.chunk_type,
-            person=args.person,
-            extra=None,
-        )
-        try:
-            results = search(cfg, args.search, top_k=args.k, metadata_filters=filters)
-        except RagDisabledError as e:
-            print(f"❌ {e}")
-            sys.exit(2)
-        except RagIndexError as e:
-            print(f"❌ RAG: {e}")
-            sys.exit(3)
-        if not results:
-            print(
-                f"(no results for {args.search!r}. "
-                f"Run `./jarvis-cli --reindex` first if the index is empty.)"
-            )
-            sys.exit(0)
-        print(f"🔎 Top {len(results)} match(es) for: {args.search!r}\n")
-        for i, r in enumerate(results, start=1):
-            md = r.metadata
-            header_bits = [f"#{i}", f"score={r.score:.3f}"]
-            if md.get("type"):
-                header_bits.append(f"type={md['type']}")
-            if md.get("session_id"):
-                header_bits.append(md["session_id"])
-            if md.get("date"):
-                header_bits.append(md["date"])
-            if md.get("speaker"):
-                header_bits.append(f"speaker={md['speaker']}")
-            print("  [" + " | ".join(header_bits) + "]")
-            # Indent body 4 spaces so the eye separates results.
-            for line in r.text.splitlines():
-                print(f"    {line}")
-            print()
-        sys.exit(0)
-
-    # --ask: full RAG pipeline (retrieval + LLM) — the day-to-day flag.
     if args.ask is not None:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
         if args.llm_preset:
             try:
-                _apply_llm_preset(cfg, args.llm_preset)
+                apply_llm_preset(cfg, args.llm_preset)
             except KeyError as e:
                 print(f"❌ {e.args[0] if e.args else e}")
                 sys.exit(2)
-        from .pipelines.ask import AskError, ask
-        from .rag._quiet import init_quiet_loggers
+        handle_ask(cfg, args)
 
-        init_quiet_loggers()
-        # --no-plan wins over config; otherwise None lets ask() use cfg.rag.auto_plan.
-        plan_override: bool | None = False if args.no_plan else None
-        try:
-            result = ask(
-                cfg,
-                args.ask,
-                top_k=args.k,
-                since=args.since,
-                until=args.until,
-                session_id=args.ask_session,
-                chunk_type=args.chunk_type,
-                person=args.person,
-                auto_plan=plan_override,
-                wide=args.wide or None,
-            )
-        except AskError as e:
-            print(f"❌ {e}")
-            sys.exit(3)
-        # When --show-plan is on, print the planner's decision BEFORE
-        # the answer so the user can see what filters were applied and
-        # why. Helpful while the planner heuristics are still maturing.
-        if args.show_plan and result.metrics.used_planner:
-            print("🧭 Planner:")
-            if result.metrics.planner_reasoning:
-                print(f"   reasoning: {result.metrics.planner_reasoning}")
-            # The applied filters live in the retrieved chunks' metadata,
-            # but it's easier to surface them through the metric we
-            # already track: just say whether a fallback kicked in.
-            if result.metrics.fallback_triggered:
-                print(
-                    "   note: filtered search returned 0 chunks, "
-                    "retried unfiltered"
-                )
-            print()
-        # Wide-mode banner. We always show this when wide kicked in so
-        # the user understands why they're seeing more tokens billed —
-        # especially in the auto-fallback case, where they didn't ask
-        # for wide explicitly.
-        if result.metrics.wide_mode:
-            verb = (
-                "forced via --wide"
-                if result.metrics.wide_mode == "forced"
-                else "auto-fallback (no chunks matched)"
-            )
-            trunc = " (truncated)" if result.metrics.wide_truncated else ""
-            print(
-                f"📜 Wide mode {verb}: loaded "
-                f"{result.metrics.wide_sessions_loaded}/"
-                f"{result.metrics.wide_sessions_considered} session(s), "
-                f"{result.metrics.wide_total_chars:,} chars{trunc}."
-            )
-            print()
-        print(result.answer)
-        if result.sources:
-            print()
-            print(f"📚 Sources ({len(result.sources)}):")
-            for sid in result.sources:
-                print(f"   • {sid}")
-        m = result.metrics
-        print()
-        plan_bit = (
-            f"  planner={m.planner_ms:.0f} ms"
-            if m.used_planner
-            else ""
-        )
-        fallback_bit = "  (fallback)" if m.fallback_triggered else ""
-        print(
-            f"⏱️ {plan_bit}  retrieval={m.retrieval_ms:.0f} ms  "
-            f"llm={m.llm_ms:.0f} ms  total={m.total_ms:.0f} ms  "
-            f"chunks={m.retrieved_chunks}{fallback_bit}  "
-            f"tokens=({m.llm_input_tokens} in / {m.llm_output_tokens} out)"
-            + (f"  cost=${m.llm_cost_usd:.4f}" if m.llm_cost_usd else "")
-        )
-        sys.exit(0)
-
-    # --label-speakers: interactive TUI for assigning names to SPEAKER_XX
-    # by listening to fragments. Only needs the config to resolve sessions_dir.
     if args.label_speakers:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        from .label_speakers import label_speakers_cli
+        handle_label_speakers(cfg, args)
 
-        label_speakers_cli(
-            cfg.paths.sessions_dir,
-            args.label_speakers,
-            people_path=cfg.paths.resolve_people_file(),
-            cfg=cfg,
-        )
-        sys.exit(0)
-
-    # --llm-smoke: round-trip a short prompt against the configured LLM and
-    # exit. No audio, no Whisper. Useful to verify the provider wiring
-    # (base_url + api_key + model). Implements §5.17 acceptance.
     if args.llm_smoke is not None:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
         if args.llm_preset:
             try:
-                _apply_llm_preset(cfg, args.llm_preset)
+                apply_llm_preset(cfg, args.llm_preset)
             except KeyError as e:
-                # KeyError wraps its message in quotes and escapes \n.
-                # Use args[0] to get the raw, multi-line text.
                 print(f"❌ {e.args[0] if e.args else e}")
                 sys.exit(2)
-        from .llm import (
-            LLMAuthError,
-            LLMConfigError,
-            LLMError,
-            LLMRateLimitError,
-            LLMTransportError,
-            make_client,
-        )
+        handle_llm_smoke(cfg, args)
 
-        try:
-            client = make_client(cfg)
-        except LLMAuthError as e:
-            print(f"❌ Auth: {e}")
-            sys.exit(2)
-        except LLMConfigError as e:
-            print(f"❌ Config: {e}")
-            sys.exit(2)
-
-        # Provider-agnostic banner: pull display values from the sub-config
-        # that corresponds to the active provider.
-        sub_cfg = getattr(cfg.llm, cfg.llm.provider, None)
-        display_model = getattr(sub_cfg, "model", "?") if sub_cfg else "?"
-        display_url = getattr(sub_cfg, "base_url", None) if sub_cfg else None
-        display_audit = getattr(sub_cfg, "audit_log", "") if sub_cfg else ""
-
-        prompt = args.llm_smoke
-        print(f"🧠 LLM smoke test")
-        print(f"   provider: {cfg.llm.provider}")
-        print(f"   model:    {display_model}")
-        if display_url:
-            print(f"   url:      {display_url}")
-        print(f"   audit:    {display_audit or '(disabled)'}")
-        print(f"   prompt:   {prompt!r}")
-        print()
-        try:
-            response = client.complete(
-                prompt,
-                system="You are concise. Reply with at most one short sentence.",
-                max_tokens=128,
-            )
-        except LLMRateLimitError as e:
-            print(f"⚠️  Rate limited: {e}")
-            sys.exit(3)
-        except LLMTransportError as e:
-            print(f"⚠️  Transport: {e}")
-            sys.exit(3)
-        except LLMError as e:
-            print(f"❌ LLM error: {e}")
-            sys.exit(3)
-
-        print(f"📝 Response:\n   {response.text.strip()}")
-        print()
-        print("📊 Stats:")
-        print(f"   tokens:    {response.input_tokens} in  /  {response.output_tokens} out")
-        if response.cache_read_tokens or response.cache_creation_tokens:
-            print(
-                f"   cache:     {response.cache_read_tokens} read / "
-                f"{response.cache_creation_tokens} write"
-            )
-        print(f"   latency:   {response.latency_ms:.0f} ms")
-        if response.cost_usd is not None:
-            print(f"   cost:      ${response.cost_usd:.6f} USD")
-        print(f"   stop:      {response.stop_reason or '(unknown)'}")
-        print(f"   actual model: {response.model}")
-        sys.exit(0)
-
-    # --reprocess-whisperx / --reprocess-pyannote: offline session tools.
     if args.reprocess_whisperx and args.reprocess_pyannote:
         print("❌ Use only one of --reprocess-whisperx or --reprocess-pyannote.")
         sys.exit(2)
 
     if args.reprocess_pyannote:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
         _apply_args(cfg, args)
-        cuda_paths = setup_cuda_libs()
-        if cuda_paths:
-            print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
+        handle_reprocess_pyannote(cfg, args)
 
-        from .reprocess import reprocess_session_with_pyannote
-
-        try:
-            reprocess_session_with_pyannote(
-                cfg=cfg,
-                session_id=args.reprocess_pyannote,
-                printer=print,
-            )
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        except RuntimeError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        sys.exit(0)
-
-    # --reprocess-whisperx: re-transcribes both WAVs from scratch and
-    # regenerates all outputs. Applies the same speaker hint flags as
-    # the live flow (--max-speakers, --num-speakers, --min-speakers).
     if args.reprocess_whisperx:
-        config_path = Path(args.config).expanduser() if args.config else None
-        try:
-            config_data, _ = load_config_file(config_path)
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        apply_config_data(cfg, config_data)
-        # Apply CLI args BEFORE reprocess: --max-speakers / --cpu / etc.
-        # are relevant for the reprocess.
         _apply_args(cfg, args)
-        cuda_paths = setup_cuda_libs()
-        if cuda_paths:
-            print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
+        handle_reprocess_whisperx(cfg, args)
 
-        from .reprocess import reprocess_session_with_whisperx
-
-        try:
-            reprocess_session_with_whisperx(
-                cfg=cfg,
-                session_id=args.reprocess_whisperx,
-                lang_override=args.lang,  # None if --lang was not passed
-                printer=print,
-            )
-        except FileNotFoundError as e:
-            print(f"❌ {e}")
-            sys.exit(1)
-        sys.exit(0)
-
-    # Priority: defaults < TOML file < CLI flags.
-    config_path = Path(args.config).expanduser() if args.config else None
-    try:
-        config_data, resolved = load_config_file(config_path)
-    except FileNotFoundError as e:
-        print(f"❌ {e}")
-        sys.exit(1)
-    file_warnings = apply_config_data(cfg, config_data)
     if resolved is not None:
         print(f"📄 Config: {resolved}")
     for w in file_warnings:
@@ -3563,19 +2305,19 @@ def main() -> None:
         if not will_auto_summarize:
             printer("")
             printer("➡️  Next steps (manual):")
-            printer(f"   1) Label speakers (interactive, recommended):")
+            printer("   1) Label speakers (interactive, recommended):")
             printer(f"        ./jarvis-cli --label-speakers {session_id}")
-            printer(f"   2) Regenerate transcript with real names:")
+            printer("   2) Regenerate transcript with real names:")
             printer(f"        ./jarvis-cli --re-finalize {session_id}")
-            printer(f"   3) Run AI summary (decisions + action items):")
+            printer("   3) Run AI summary (decisions + action items):")
             printer(f"        ./jarvis-cli --summarize {session_id}")
-            printer(f"   4) Ask cross-meeting questions (after step 3):")
-            printer(f"        ./jarvis-cli --ask 'qué decidimos hoy?'")
-            printer(f"        # The LLM planner auto-filters by date/type;")
-            printer(f"        # add --show-plan to see what it decided, or")
-            printer(f"        # --no-plan to disable and pass --type/--since manually.")
-            printer(f"   (To auto-run the summary at session close, set "
-                    f"`[summarize] auto = true` in ~/.config/jarvis/config.toml)")
+            printer("   4) Ask cross-meeting questions (after step 3):")
+            printer("        ./jarvis-cli --ask 'qué decidimos hoy?'")
+            printer("        # The LLM planner auto-filters by date/type;")
+            printer("        # add --show-plan to see what it decided, or")
+            printer("        # --no-plan to disable and pass --type/--since manually.")
+            printer("   (To auto-run the summary at session close, set "
+                    "`[summarize] auto = true` in ~/.config/jarvis/config.toml)")
         if will_auto_summarize:
             try:
                 from .llm import (
@@ -3633,103 +2375,9 @@ def _print_sessions_table(
     limit: int,
     indexed_known: bool,
 ) -> None:
-    """Render `list_sessions()` rows as a compact ANSI-friendly table.
-
-    Column layout (no external deps, just `print`):
-      session_id  date+time  duration  speakers  L S I  title
-
-    `L`/`S`/`I` use ✓ / ✗ for known status and a dim `?` for "unknown"
-    (only possible for I when the RAG index does not exist yet).
-    """
-    from .storage import format_hms, SessionListEntry  # type: ignore[no-redef]  # noqa: F401
-
-    if not entries:
-        print("(no sessions match the current filters)")
-        return
-
-    def _fmt_participants(names: list[str], max_show: int = 2) -> str:
-        """Render the people list as `Bob, Alice +1` (compact, fixed-ish)."""
-        if not names:
-            return "—"
-        head = ", ".join(names[:max_show])
-        extra = len(names) - max_show
-        if extra > 0:
-            return f"{head} +{extra}"
-        return head
-
-    # Pre-compute column widths from the rows we'll actually print so the
-    # table doesn't waste space on padding for sessions we filtered out.
-    id_w = max(len("ID"), max(len(e.session_id) for e in entries))
-    title_w = max(
-        len("Title"),
-        max(len(e.meeting_title) if e.meeting_title else len("(untitled)") for e in entries),
+    print_sessions_table(
+        entries, total=total, limit=limit, indexed_known=indexed_known
     )
-    title_w = min(title_w, 40)  # cap so the People column has room
-
-    participants_strs = [_fmt_participants(e.participants) for e in entries]
-    people_w = max(len("People"), max(len(s) for s in participants_strs))
-    people_w = min(people_w, 30)
-
-    header = (
-        f"{'ID':<{id_w}}  {'Started':<16}  {'Dur':>8}  "
-        f"{'Spk':>3}  L S I  {'Title':<{title_w}}  {'People':<{people_w}}"
-    )
-    print(header)
-    print("-" * len(header))
-
-    def _check(b: bool | None) -> str:
-        if b is True:
-            return "✓"
-        if b is False:
-            return "✗"
-        return "?"  # unknown
-
-    for e, ppl in zip(entries, participants_strs):
-        started = e.started_at[:16].replace("T", " ") if e.started_at else (e.date or "")
-        dur = format_hms(e.duration_s) if e.duration_s else "—"
-        title = e.meeting_title or "(untitled)"
-        if len(title) > title_w:
-            title = title[: title_w - 1] + "…"
-        if len(ppl) > people_w:
-            ppl = ppl[: people_w - 1] + "…"
-        line = (
-            f"{e.session_id:<{id_w}}  {started:<16}  {dur:>8}  "
-            f"{e.n_speakers:>3}  {_check(e.labeled)} {_check(e.summarized)} "
-            f"{_check(e.indexed)}  {title:<{title_w}}  {ppl:<{people_w}}"
-        )
-        print(line)
-
-    # Summary line + legend.
-    shown = len(entries)
-    untitled = sum(1 for e in entries if not e.meeting_title)
-    unlabeled = sum(1 for e in entries if not e.labeled)
-    unsummarized = sum(1 for e in entries if not e.summarized)
-    unindexed = sum(1 for e in entries if not e.indexed)
-
-    print()
-    truncated = f" of {total} total (use --all to see all)" if limit and total > shown else ""
-    print(f"{shown} session(s){truncated}.")
-    pending_bits: list[str] = []
-    if untitled:
-        pending_bits.append(f"{untitled} untitled")
-    if unlabeled:
-        pending_bits.append(f"{unlabeled} unlabeled")
-    if unsummarized:
-        pending_bits.append(f"{unsummarized} unsummarized")
-    if unindexed:
-        pending_bits.append(f"{unindexed} unindexed")
-    if pending_bits:
-        print(f"Pending: {', '.join(pending_bits)}.")
-    print(
-        "Legend: L=labeled  S=summarized  I=indexed in RAG  "
-        + ("(? = no RAG index yet)" if not indexed_known else "")
-    )
-    print()
-    print("Tips:")
-    print("  • Rename an untitled session:  ./jarvis-cli --set-title <id> --title \"...\"")
-    print("  • Label speakers:              ./jarvis-cli --label-speakers <id>")
-    print("  • Summarize (after labeling):  ./jarvis-cli --summarize <id>")
-    print("  • Add unindexed to RAG:        ./jarvis-cli --reindex")
 
 
 def _maybe_notify(md_path) -> None:

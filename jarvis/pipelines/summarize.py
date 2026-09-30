@@ -29,25 +29,47 @@ import hashlib
 import json
 import re
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
 from ..config import Config
 from ..llm import (
-    LLMAuthError,
     LLMClient,
-    LLMConfigError,
     LLMError,
-    LLMRateLimitError,
-    LLMTransientError,
-    LLMTransportError,
     Response,
     make_client,
 )
+from ..skills import load_skill
 from ..storage import resolve_session_dir
+from .architecture import (
+    DEFAULT_ARCHITECTURE_SYSTEM_PROMPT,
+    ArchitectureResult,
+    _ArchitecturePayload,
+    summarize_architecture_session,
+)
+from .architecture import (
+    architecture_payload_has_content as _architecture_payload_has_content,
+)
+from .architecture import (
+    generate_architecture_brief as _generate_architecture_brief,
+)
+from .architecture import (
+    remove_architecture_outputs as _remove_architecture_outputs,
+)
+from .architecture import (
+    write_architecture_outputs as _write_architecture_outputs,
+)
+from .retries import complete_with_transient_backoff as _complete_with_transient_backoff
+from .topic_synthesis import (
+    generate_topic_syntheses_best_effort as _generate_topic_syntheses_best_effort,
+)
+from .topic_synthesis import (
+    warn_topic_duplicates as _warn_topic_duplicates,
+)
 
 JSON_SEPARATOR = "---JSON---"
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.MULTILINE)
@@ -84,60 +106,6 @@ class _Payload(BaseModel):
     topics: list[str] = Field(default_factory=list)
 
 
-class _ArchitectureTopic(BaseModel):
-    id: str
-    title: str
-    summary: str
-    evidence: Literal["explicit", "inferred"]
-    source_ts: str | None = None
-
-
-class _ArchitectureDecision(BaseModel):
-    id: str
-    text: str
-    status: Literal["decided", "proposed", "pending"]
-    evidence: Literal["explicit", "inferred"]
-    rationale: str | None = None
-    owner: str | None = None
-    source_ts: str | None = None
-
-
-class _ArchitectureTask(BaseModel):
-    id: str
-    task: str
-    priority: Literal["high", "medium", "low"]
-    rationale: str
-    evidence: Literal["explicit", "inferred"]
-    owner: str | None = None
-    due: str | None = None
-    source_ts: str | None = None
-
-
-class _ArchitectureRisk(BaseModel):
-    id: str
-    risk: str
-    impact: str
-    mitigation: str | None = None
-    evidence: Literal["explicit", "inferred"]
-    source_ts: str | None = None
-
-
-class _ArchitectureQuestion(BaseModel):
-    id: str
-    question: str
-    why_it_matters: str
-    evidence: Literal["explicit", "inferred"]
-    source_ts: str | None = None
-
-
-class _ArchitecturePayload(BaseModel):
-    architecture_topics: list[_ArchitectureTopic] = Field(default_factory=list)
-    architecture_decisions: list[_ArchitectureDecision] = Field(default_factory=list)
-    architecture_tasks: list[_ArchitectureTask] = Field(default_factory=list)
-    risks: list[_ArchitectureRisk] = Field(default_factory=list)
-    open_questions: list[_ArchitectureQuestion] = Field(default_factory=list)
-
-
 # ---------------------------------------------------------------------------
 # Result + custom exceptions
 # ---------------------------------------------------------------------------
@@ -170,17 +138,6 @@ class SummaryResult:
     topics: list[str] = field(default_factory=list)
     architecture_md: str = ""
     architecture: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class ArchitectureResult:
-    architecture_md: str
-    architecture: dict[str, Any]
-    outputs: dict[str, Path]
-    response: Response
-    retries: int = 0
-    schema_errors: list[str] = field(default_factory=list)
-    skipped: bool = False
 
 
 class SummarizeError(Exception):
@@ -271,157 +228,6 @@ EXISTING TOPICS (re-use these when relevant; one per line):
 
 _USER_PROMPT_TEMPLATE = """Meeting transcript follows. Produce the summary and the JSON as instructed.
 
-{transcript_md}"""
-
-
-DEFAULT_TOPIC_SYNTHESIS_SYSTEM_PROMPT = """You maintain living synthesis notes for project topics. Each topic has an existing synthesis (prose summarizing what has been decided about that topic so far, across many meetings). A NEW meeting just happened; your job is to fold its content into each affected topic's synthesis AND classify each topic into its project.
-
-Return ONLY one JSON object — nothing else, no markdown fences:
-
-{{
-  "topics": {{
-    "<Topic Name>": "<updated synthesis prose>"
-  }},
-  "assignments": {{
-    "<Topic Name>": "<Project Name>"
-  }}
-}
-
-`topics`: one entry per topic listed in the user prompt, keyed EXACTLY as listed.
-`assignments`: one entry per topic as well, value = the project name picked VERBATIM from the PROJECTS list in the user prompt.
-
-Rules for each synthesis:
-- ENGLISH prose, 3-8 sentences.
-- Emphasize concrete decisions: state each decision with its meeting date, e.g. "On 2026-09-23 it was decided that ...".
-- Merge the NEW meeting's decisions/findings into the existing synthesis: keep still-valid prior decisions, supersede or extend ones the new meeting changed (say so explicitly with both dates), and add what is new.
-- Reference 1-3 key meetings by title as Obsidian wikilinks, e.g. [[2026-09-23 PT IdP and architecture decisions]].
-- Do not invent decisions that are not in the provided material. If the existing synthesis is empty, write a fresh one from the meeting content alone.
-- Keep the prose compact: this note is the canonical "what did we decide about X" answer.
-
-Rules for assignments:
-- Each project in the PROJECTS list has a one-paragraph description. Match the TOPIC to the project whose description covers its subject matter.
-- Use the project name EXACTLY as listed (it is a note name; renaming breaks links).
-- Every topic must get exactly one assignment. When genuinely torn between two, pick the more specific fit; only fall back to the default project if none of the descriptions covers the topic at all.
-"""
-
-
-DEFAULT_ARCHITECTURE_SYSTEM_PROMPT = """You are a senior software architect reviewing a meeting transcript for architecture-relevant content.
-
-Output language: {language}.
-
-Your job:
-- Detect architecture topics, risks, trade-offs, decisions, pending decisions, and concrete architecture tasks.
-- Include both explicit meeting content and useful architect-level inferences.
-- NEVER present inferred recommendations as decisions that were already made.
-- Mark every item with "evidence": "explicit" or "inferred".
-- Prefer source timestamps when the transcript provides them; otherwise use null.
-- Speaker names should match the transcript when an owner is known.
-- If the meeting does not contain meaningful architecture-relevant content,
-  return ALL JSON arrays empty. Do NOT invent architecture work from generic
-  project management, scheduling, status updates, bug triage, or low-level
-  implementation details unless they materially affect system design,
-  cross-service contracts, non-functional requirements, technology choices,
-  integration boundaries, data flows, security, scalability, reliability,
-  deployment architecture, or long-term technical debt.
-
-OUTPUT FORMAT (STRICT — follow exactly):
-
-1. First, a markdown architecture brief in {language}. Use these sections when relevant:
-   # Architecture Brief
-   ## Architecture Topics
-   ## Decisions And Pending Decisions
-   ## Risks And Trade-offs
-   ## Architecture Tasks
-   ## Open Questions
-
-2. Then, on its own line, the literal separator:
-{separator}
-
-3. Then, ONE JSON object — and nothing else after it — with this exact shape:
-
-{{
-  "architecture_topics": [
-    {{
-      "id": "at1",
-      "title": "Short architecture topic title (in {language})",
-      "summary": "Why this is architecturally relevant (in {language})",
-      "evidence": "explicit OR inferred",
-      "source_ts": "Timestamp HH:MM:SS OR null"
-    }}
-  ],
-  "architecture_decisions": [
-    {{
-      "id": "ad1",
-      "text": "Decision made or decision candidate (in {language})",
-      "status": "decided OR proposed OR pending",
-      "evidence": "explicit OR inferred",
-      "rationale": "Context or trade-off behind it (in {language}) OR null",
-      "owner": "Speaker name OR null",
-      "source_ts": "Timestamp HH:MM:SS OR null"
-    }}
-  ],
-  "architecture_tasks": [
-    {{
-      "id": "aa1",
-      "task": "Concrete task for the architect or architecture track (in {language})",
-      "priority": "high OR medium OR low",
-      "rationale": "Why this task matters (in {language})",
-      "evidence": "explicit OR inferred",
-      "owner": "Speaker name OR null",
-      "due": "Explicit due date if mentioned OR null",
-      "source_ts": "Timestamp HH:MM:SS OR null"
-    }}
-  ],
-  "risks": [
-    {{
-      "id": "ar1",
-      "risk": "Architecture risk, constraint, or technical debt (in {language})",
-      "impact": "Expected impact if ignored (in {language})",
-      "mitigation": "Potential mitigation (in {language}) OR null",
-      "evidence": "explicit OR inferred",
-      "source_ts": "Timestamp HH:MM:SS OR null"
-    }}
-  ],
-  "open_questions": [
-    {{
-      "id": "aq1",
-      "question": "Question the architect should resolve (in {language})",
-      "why_it_matters": "Why it affects architecture or delivery (in {language})",
-      "evidence": "explicit OR inferred",
-      "source_ts": "Timestamp HH:MM:SS OR null"
-    }}
-  ]
-}}
-
-RULES:
-- The markdown brief AND JSON values must be in {language}.
-- If a category has no relevant items, return an empty list for it.
-- If there is no meaningful architecture-relevant content, return empty lists
-  for EVERY category. A short markdown note saying no architecture content was
-  detected is acceptable before the separator.
-- Use sequential ids with prefixes: at, ad, aa, ar, aq.
-- Do NOT wrap the JSON in ```code fences```.
-- Do NOT add text after the JSON object.
-"""
-
-
-_ARCHITECTURE_USER_PROMPT_TEMPLATE = """Analyze this meeting for architecture-relevant content.
-
-Use the transcript as the source of truth. The existing summary artifacts are context only.
-
-EXISTING SUMMARY:
-{summary_md}
-
-EXISTING DECISIONS JSON:
-{decisions_json}
-
-EXISTING ACTION ITEMS JSON:
-{actions_json}
-
-EXISTING TOPICS JSON:
-{topics_json}
-
-MEETING TRANSCRIPT:
 {transcript_md}"""
 
 
@@ -522,12 +328,22 @@ def summarize_session(
         else "(none yet — invent fresh topics that follow the rules above)"
     )
 
-    system_prompt = (cfg.summarize.system_prompt or DEFAULT_SYSTEM_PROMPT).format(
-        language=language,
-        separator=JSON_SEPARATOR,
-        existing_topics=existing_topics_block,
+    skill = load_skill("summarize", fallback_prompt=DEFAULT_SYSTEM_PROMPT)
+    if cfg.summarize.system_prompt:
+        system_prompt = cfg.summarize.system_prompt.format(
+            language=language,
+            separator=JSON_SEPARATOR,
+            existing_topics=existing_topics_block,
+        )
+    else:
+        system_prompt = skill.render_system(
+            language=language,
+            separator=JSON_SEPARATOR,
+            existing_topics=existing_topics_block,
+        )
+    user_prompt = skill.render_user(transcript_md=transcript_md) or _USER_PROMPT_TEMPLATE.format(
+        transcript_md=transcript_md
     )
-    user_prompt = _USER_PROMPT_TEMPLATE.format(transcript_md=transcript_md)
 
     summary_md, payload, response, retries, schema_errors = _call_with_retries(
         client,
@@ -690,114 +506,6 @@ def summarize_session(
         topics=list(payload.topics),
         architecture_md=architecture_md,
         architecture=architecture_payload.model_dump() if architecture_payload else {},
-    )
-
-
-def summarize_architecture_session(
-    cfg: Config,
-    session_id: str,
-    *,
-    client: LLMClient | None = None,
-    printer: Callable[[str], None] = print,
-) -> ArchitectureResult:
-    """Generate only `<session>.architecture.md/json` for an existing session.
-
-    This is intentionally independent from `summarize_session()` idempotency:
-    it never rewrites the existing summary, decisions, action items, topics,
-    metrics, hash, RAG index, or Obsidian notes. It is meant for backfilling
-    architecture artifacts across older sessions.
-    """
-    session_dir = resolve_session_dir(cfg.paths.sessions_dir, session_id)
-    transcript_path = session_dir / f"{session_id}.md"
-    metadata_path = session_dir / f"{session_id}.json"
-
-    if not transcript_path.exists():
-        raise FileNotFoundError(
-            f"Transcript not found at {transcript_path}. "
-            f"Has the session been finalized?"
-        )
-
-    transcript_md = transcript_path.read_text(encoding="utf-8")
-    language = cfg.summarize.language
-    if language.strip().lower() == "auto":
-        language = _detect_language(metadata_path) or "the transcript language"
-
-    max_in = cfg.summarize.max_input_tokens or cfg.llm.max_input_tokens
-    max_out = (
-        cfg.summarize.architecture.max_output_tokens
-        or cfg.summarize.max_output_tokens
-        or cfg.llm.max_output_tokens
-    )
-
-    est_tokens = len(transcript_md) // 4
-    if est_tokens > max_in:
-        raise SummarizeError(
-            f"Transcript estimated at {est_tokens:,} tokens, which exceeds "
-            f"max_input_tokens={max_in:,}. Split the session or raise the "
-            f"summarize max input token limit before generating architecture."
-        )
-
-    summary_md = _load_optional_text(session_dir / f"{session_id}.summary.md")
-    payload = _load_existing_payload(session_dir, session_id)
-
-    client = client or make_client(cfg)
-    printer(
-        f"🏛️  Generating architecture artifacts for {session_id} "
-        f"(≈{est_tokens:,} input tokens, lang={language}) ..."
-    )
-    architecture_md, architecture_payload, response, retries, schema_errors = (
-        _generate_architecture_brief(
-            client,
-            cfg=cfg,
-            language=language,
-            transcript_md=transcript_md,
-            summary_md=summary_md,
-            payload=payload,
-            max_output_tokens=max_out,
-            max_retries=cfg.summarize.max_retries,
-            printer=printer,
-        )
-    )
-    if not _architecture_payload_has_content(architecture_payload):
-        _remove_architecture_outputs(session_dir, session_id)
-        printer(
-            f"↷ Architecture skipped for {session_id}: "
-            f"no architecture-relevant content detected. No files written."
-        )
-        return ArchitectureResult(
-            architecture_md="",
-            architecture={},
-            outputs={},
-            response=response,
-            retries=retries,
-            schema_errors=schema_errors,
-            skipped=True,
-        )
-
-    outputs = _write_architecture_outputs(
-        session_dir,
-        session_id,
-        architecture_md,
-        architecture_payload,
-    )
-
-    printer(
-        f"✓ Architecture written for {session_id}: "
-        f"{response.input_tokens} in / {response.output_tokens} out, "
-        f"{response.latency_ms:.0f} ms"
-        + (f", ${response.cost_usd:.4f}" if response.cost_usd else "")
-        + (f", {retries} retry/ies" if retries else "")
-    )
-    for kind, path in outputs.items():
-        printer(f"   • {kind}: {path}")
-
-    return ArchitectureResult(
-        architecture_md=architecture_md,
-        architecture=architecture_payload.model_dump(),
-        outputs=outputs,
-        response=response,
-        retries=retries,
-        schema_errors=schema_errors,
     )
 
 
@@ -1081,336 +789,6 @@ def _load_json_string_list(path: Path) -> list[str]:
     return out
 
 
-def _generate_architecture_brief(
-    client: LLMClient,
-    *,
-    cfg: Config,
-    language: str,
-    transcript_md: str,
-    summary_md: str,
-    payload: _Payload,
-    max_output_tokens: int,
-    max_retries: int,
-    printer: Callable[[str], None],
-) -> tuple[str, _ArchitecturePayload, Response, int, list[str]]:
-    """Run the architecture-focused second pass over a summarized session."""
-    system_prompt = (
-        cfg.summarize.architecture.system_prompt
-        or DEFAULT_ARCHITECTURE_SYSTEM_PROMPT
-    ).format(
-        language=language,
-        separator=JSON_SEPARATOR,
-    )
-    user_prompt = _ARCHITECTURE_USER_PROMPT_TEMPLATE.format(
-        summary_md=summary_md,
-        decisions_json=json.dumps(
-            [d.model_dump() for d in payload.decisions],
-            ensure_ascii=False,
-            indent=2,
-        ),
-        actions_json=json.dumps(
-            [a.model_dump() for a in payload.action_items],
-            ensure_ascii=False,
-            indent=2,
-        ),
-        topics_json=json.dumps(list(payload.topics), ensure_ascii=False, indent=2),
-        transcript_md=transcript_md,
-    )
-
-    errors: list[str] = []
-    prompt = user_prompt
-    last_response: Response | None = None
-    last_error: str | None = None
-
-    for attempt in range(max_retries + 1):
-        if attempt > 0:
-            printer(
-                f"   ↻ Retry {attempt}/{max_retries} after architecture schema error..."
-            )
-            prompt = (
-                f"{user_prompt}\n\n"
-                f"--- IMPORTANT ---\n"
-                f"Your previous architecture response was invalid. "
-                f"Error: {last_error}\n"
-                f"Return ONLY the markdown architecture brief, then the "
-                f"literal separator `{JSON_SEPARATOR}` on its own line, "
-                f"then a single valid JSON object with the schema described "
-                f"in the system prompt. Do NOT include anything else."
-            )
-
-        last_response = _complete_with_transient_backoff(
-            client,
-            prompt=prompt,
-            system_prompt=system_prompt,
-            max_output_tokens=max_output_tokens,
-            printer=printer,
-        )
-
-        try:
-            brief, arch_payload = _parse_architecture_response(last_response.text)
-            return brief, arch_payload, last_response, attempt, errors
-        except (SummarySchemaError, ValidationError) as e:
-            last_error = str(e)[:400]
-            errors.append(last_error)
-
-    raise SummarySchemaError(
-        f"LLM architecture response failed schema validation after "
-        f"{max_retries + 1} attempt(s). Last error: {last_error}"
-    )
-
-
-def _read_existing_topic_synthesis(topic: str, topics_dir: Path) -> str:
-    """Return the current synthesis prose of `Topics/<Topic>.md`, or "".
-
-    Reads the text between the managed `synthesis` markers — the same
-    block the Obsidian exporter maintains. Missing file or missing
-    markers → "" (fresh synthesis will be written from scratch).
-    """
-    note = topics_dir / f"{topic}.md"
-    try:
-        text = note.read_text(encoding="utf-8")
-    except OSError:
-        return ""
-    start = "<!-- jarvis:managed:start:synthesis -->"
-    end = "<!-- jarvis:managed:end:synthesis -->"
-    s = text.find(start)
-    e = text.find(end, s + len(start)) if s != -1 else -1
-    if s == -1 or e == -1:
-        return ""
-    body = text[s + len(start) : e].strip()
-    # Drop the heading and surrounding whitespace the exporter writes.
-    return body.removeprefix("## Synthesis").strip()
-
-
-def _read_project_catalog(cfg: Config) -> list[tuple[str, str]]:
-    """Read the Projects/ hub notes: `[(name, overview)]` per project.
-
-    The overview text is whatever hand-written prose sits between the
-    `# Title` line and the first managed marker — that's where the
-    human describes what the project is. Missing vault/disabled
-    Projects → empty list (the LLM prompt then has no catalog and
-    assignments fall back to `default_project`).
-    """
-    try:
-        from jarvis.export_obsidian import resolve_paths
-
-        projects_dir = resolve_paths(cfg).projects_dir
-    except Exception:  # noqa: BLE001 — catalog is optional input
-        return []
-    if str(projects_dir) in {"", "."} or not projects_dir.is_dir():
-        return []
-    catalog: list[tuple[str, str]] = []
-    for p in sorted(projects_dir.glob("*.md")):
-        try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        m = re.search(r"(?m)^# (.+)$", text)
-        if not m:
-            continue
-        name = m.group(1).strip()
-        # Overview: between the H1 line and the first managed marker,
-        # with the "(add description here)" placeholder filtered out.
-        after_title = text[m.end():]
-        first_marker = after_title.find("<!-- jarvis:managed:start:")
-        overview = (after_title[:first_marker] if first_marker != -1
-                    else after_title).strip()
-        overview = re.sub(r"_\([^)]*\)_", "", overview).strip()
-        if name and overview:
-            catalog.append((name, overview[:600]))
-    return catalog
-
-
-def _warn_topic_duplicates(
-    cfg: Config,
-    topics: list[str],
-    printer: Callable[[str], None],
-) -> None:
-    """Warn when a topic label is fuzzy-close to an existing one.
-
-    Topic equality is casefolded EXACT match, so near-duplicates
-    ("Order Line Items" vs "Order Line Item Management") silently
-    fork the graph. This is only a warning — the reuse policy lives
-    in the LLM prompt; a human decides if a fork is real.
-    """
-    import difflib
-
-    try:
-        from jarvis.export_obsidian import resolve_paths
-
-        topics_dir = resolve_paths(cfg).topics_dir
-        if str(topics_dir) in {"", "."} or not topics_dir.is_dir():
-            return
-        existing = [p.stem for p in topics_dir.glob("*.md")]
-    except Exception:  # noqa: BLE001 — warning only, never fail
-        return
-    for t in topics:
-        if t in existing:
-            continue
-        for e in existing:
-            if difflib.SequenceMatcher(None, t.casefold(), e.casefold()).ratio() >= 0.85:
-                printer(
-                    f"⚠️  Topic '{t}' is very similar to existing '{e}' — "
-                    f"consider reusing '{e}' verbatim (topics match "
-                    f"case-insensitively and exactly)."
-                )
-                break
-
-
-def _generate_topic_syntheses(
-    client: LLMClient,
-    *,
-    cfg: Config,
-    summary_md: str,
-    payload: _Payload,
-    max_output_tokens: int,
-    max_retries: int,
-    printer: Callable[[str], None],
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Fold the new meeting's content into every touched topic's synthesis
-    and classify each topic into a project.
-
-    One LLM call per session: the prompt carries the meeting summary,
-    decisions, each topic's current synthesis, and the project catalog
-    (name + hand-written description). The model returns a JSON
-    `{topics: {<name>: <prose>}, assignments: {<name>: <project>}}`
-    mapping. Assignments are normalized against the catalog (unknown
-    project names → `default_project`). Raises SummarySchemaError when
-    the response never parses — callers run this best-effort.
-    """
-    system_prompt = (
-        cfg.summarize.topic_synthesis.system_prompt
-        or DEFAULT_TOPIC_SYNTHESIS_SYSTEM_PROMPT
-    )
-
-    from jarvis.export_obsidian import resolve_paths
-
-    paths = resolve_paths(cfg)
-    topics_dir = paths.topics_dir
-    catalog = _read_project_catalog(cfg)
-
-    topic_blocks = []
-    for topic in payload.topics:
-        existing = _read_existing_topic_synthesis(topic, topics_dir)
-        topic_blocks.append(
-            f"### {topic}\n{existing or '(no prior synthesis — write a fresh one)'}"
-        )
-
-    project_block = ""
-    if catalog:
-        project_block = (
-            "PROJECTS (assign every topic to one of these, name VERBATIM):\n"
-            + "\n".join(f"- {n}: {d}" for n, d in catalog)
-            + "\n\n"
-        )
-
-    user_prompt = (
-        "TOPICS DISCUSSED IN THIS MEETING:\n"
-        f"{json.dumps(list(payload.topics), ensure_ascii=False)}\n\n"
-        f"{project_block}"
-        f"MEETING SUMMARY:\n{summary_md}\n\n"
-        "MEETING DECISIONS:\n"
-        f"{json.dumps([d.model_dump() for d in payload.decisions], ensure_ascii=False, indent=2)}\n\n"
-        "TOPICS TO UPDATE (one JSON entry per topic, keyed exactly):\n"
-        + "\n\n".join(topic_blocks)
-    )
-
-    errors: list[str] = []
-    prompt = user_prompt
-    last_error: str | None = None
-
-    for attempt in range(max_retries + 1):
-        if attempt > 0:
-            printer(
-                f"   ↻ Retry {attempt}/{max_retries} after topic-synthesis "
-                f"schema error..."
-            )
-            prompt = (
-                f"{user_prompt}\n\n--- IMPORTANT ---\nYour previous response "
-                f"was invalid. Error: {last_error}\nReturn ONLY one JSON "
-                f'object: {{"topics": {{"<Topic Name>": "<prose>"}}, '
-                f'"assignments": {{"<Topic Name>": "<Project Name>"}}}}.'
-            )
-
-        response = _complete_with_transient_backoff(
-            client,
-            prompt=prompt,
-            system_prompt=system_prompt,
-            max_output_tokens=max_output_tokens,
-            printer=printer,
-        )
-
-        try:
-            raw = response.text.strip()
-            if raw.startswith("```"):
-                raw = raw.split("```")[1]
-                if raw.startswith("json"):
-                    raw = raw[4:]
-            data = json.loads(raw)
-            topics = data["topics"]
-            if not isinstance(topics, dict):
-                raise ValueError("`topics` must be an object")
-            known = {n for n, _ in catalog}
-            default = cfg.summarize.topic_synthesis.default_project
-            raw_assignments = data.get("assignments") or {}
-            if not isinstance(raw_assignments, dict):
-                raise ValueError("`assignments` must be an object")
-            assignments: dict[str, str] = {}
-            for t in topics:
-                given = str(raw_assignments.get(t) or "")
-                assignments[str(t)] = given if given in known else default
-            return (
-                {str(k): str(v) for k, v in topics.items() if str(v).strip()},
-                assignments,
-            )
-        except Exception as e:  # noqa: BLE001 — parse/shape errors drive retries
-            last_error = str(e)[:400]
-            errors.append(last_error)
-
-    raise SummarySchemaError(
-        f"LLM topic-synthesis response failed validation after "
-        f"{max_retries + 1} attempt(s). Last error: {last_error}"
-    )
-
-
-def _generate_topic_syntheses_best_effort(
-    client: LLMClient,
-    *,
-    session_id: str,
-    cfg: Config,
-    summary_md: str,
-    payload: _Payload,
-    max_output_tokens: int,
-    printer: Callable[[str], None],
-) -> tuple[dict[str, str], dict[str, str]] | None:
-    """Run `_generate_topic_syntheses` best-effort; any failure → None.
-
-    Mirrors the architecture pass: the synthesis is a secondary artifact
-    and must never sink the (already generated and paid-for) summary.
-    """
-    if not payload.topics:
-        return None
-    try:
-        printer(
-            f"🧠 Synthesizing topics for {session_id}: "
-            f"{', '.join(payload.topics)} ..."
-        )
-        return _generate_topic_syntheses(
-            client,
-            cfg=cfg,
-            summary_md=summary_md,
-            payload=payload,
-            max_output_tokens=max_output_tokens,
-            max_retries=cfg.summarize.max_retries,
-            printer=printer,
-        )
-    except Exception as e:  # noqa: BLE001 — best-effort by design
-        printer(
-            f"⚠️  Topic synthesis failed (summary is unaffected): {e}"
-        )
-        return None
-
-
 def _call_with_retries(
     client: LLMClient,
     *,
@@ -1489,75 +867,6 @@ def _call_with_retries(
     )
 
 
-# How many transient-overload retries we accept before giving up. Six
-# attempts with the backoff schedule (1+2+4+8+16+30) waits ~60 s total
-# in the worst case before erroring out — long enough to ride out a
-# typical Gemini "high demand" spike, short enough to not look hung.
-_TRANSIENT_MAX_RETRIES = 6
-_TRANSIENT_BASE_DELAY_S = 1.0
-_TRANSIENT_MAX_DELAY_S = 30.0
-
-
-def _complete_with_transient_backoff(
-    client: LLMClient,
-    *,
-    prompt: str,
-    system_prompt: str,
-    max_output_tokens: int,
-    printer: Callable[[str], None],
-) -> Response:
-    """Call `client.complete()` retrying transient 5xx with exp backoff.
-
-    Wraps `LLMClient.complete()` so any retry-aware pipeline can use
-    the same policy by calling this helper instead. Lives here rather
-    than in the client because the retry policy is a *pipeline*
-    decision (how aggressively to wait) — the client should classify
-    errors, not decide how long to sleep.
-
-    Backoff schedule: 1s, 2s, 4s, 8s, 16s, 30s (capped). This matches
-    OpenAI's published guidance and Anthropic's recommended pattern.
-
-    Non-transient errors propagate immediately so a config issue
-    doesn't get hidden behind 30s of pointless retrying.
-    """
-    last_exc: LLMTransientError | None = None
-    for transient_attempt in range(_TRANSIENT_MAX_RETRIES + 1):
-        try:
-            return client.complete(
-                prompt,
-                system=system_prompt,
-                max_tokens=max_output_tokens,
-            )
-        except LLMTransientError as e:
-            last_exc = e
-            if transient_attempt >= _TRANSIENT_MAX_RETRIES:
-                break
-            delay = min(
-                _TRANSIENT_BASE_DELAY_S * (2 ** transient_attempt),
-                _TRANSIENT_MAX_DELAY_S,
-            )
-            printer(
-                f"   ⏳ Provider overloaded (HTTP 5xx). Retrying in "
-                f"{delay:.0f}s "
-                f"(attempt {transient_attempt + 1}/{_TRANSIENT_MAX_RETRIES})..."
-            )
-            time.sleep(delay)
-
-    # Out of transient retries — surface a friendly message that makes
-    # clear this is provider capacity, NOT a billing issue.
-    assert last_exc is not None
-    raise LLMTransientError(
-        f"Provider stayed overloaded after "
-        f"{_TRANSIENT_MAX_RETRIES} retries (~"
-        f"{int(_TRANSIENT_BASE_DELAY_S * (2 ** _TRANSIENT_MAX_RETRIES - 1))}s "
-        f"of backoff). This is a provider-side capacity issue, not a "
-        f"billing problem — your API key and quota are fine. Try again "
-        f"in a few minutes, or switch to a less-loaded model "
-        f"(e.g. `[llm.openai_compat].model` to a flash/mini tier).\n"
-        f"Last error: {last_exc}"
-    ) from last_exc
-
-
 def _parse_response(text: str) -> tuple[str, _Payload]:
     """Split `text` on `---JSON---` and parse the JSON tail with pydantic."""
     if JSON_SEPARATOR not in text:
@@ -1587,50 +896,6 @@ def _parse_response(text: str) -> tuple[str, _Payload]:
 
     payload = _Payload.model_validate(raw)
     return summary, payload
-
-
-def _parse_architecture_response(text: str) -> tuple[str, _ArchitecturePayload]:
-    """Split an architecture brief response and validate its JSON tail."""
-    if JSON_SEPARATOR not in text:
-        raise SummarySchemaError(
-            f"Architecture response missing the `{JSON_SEPARATOR}` separator line. "
-            f"Got {len(text)} chars; first 200 chars: {text[:200]!r}"
-        )
-    brief, json_str = text.split(JSON_SEPARATOR, 1)
-    brief = brief.strip()
-    if not brief:
-        raise SummarySchemaError(
-            "Architecture brief (before the separator) is empty."
-        )
-
-    json_str = _CODE_FENCE_RE.sub("", json_str).strip()
-    if not json_str:
-        raise SummarySchemaError("Architecture JSON payload is empty.")
-
-    try:
-        raw = json.loads(json_str)
-    except json.JSONDecodeError as e:
-        raise SummarySchemaError(f"Architecture JSON decode error: {e}") from e
-
-    if not isinstance(raw, dict):
-        raise SummarySchemaError(
-            f"Architecture JSON payload must be an object, got {type(raw).__name__}."
-        )
-
-    payload = _ArchitecturePayload.model_validate(raw)
-    return brief, payload
-
-
-def _architecture_payload_has_content(payload: _ArchitecturePayload) -> bool:
-    return any(
-        (
-            payload.architecture_topics,
-            payload.architecture_decisions,
-            payload.architecture_tasks,
-            payload.risks,
-            payload.open_questions,
-        )
-    )
 
 
 def _write_outputs(
@@ -1720,43 +985,6 @@ def _write_outputs(
         "metrics": metrics_path,
         "hash": hash_path,
     }
-
-
-def _write_architecture_outputs(
-    session_dir: Path,
-    session_id: str,
-    architecture_md: str,
-    architecture_payload: _ArchitecturePayload,
-) -> dict[str, Path]:
-    base = session_dir / session_id
-    architecture_md_path = base.with_name(f"{session_id}.architecture.md")
-    architecture_json_path = base.with_name(f"{session_id}.architecture.json")
-
-    _atomic_write_text(architecture_md_path, architecture_md.rstrip() + "\n")
-    _atomic_write_text(
-        architecture_json_path,
-        json.dumps(
-            architecture_payload.model_dump(),
-            indent=2,
-            ensure_ascii=False,
-        ) + "\n",
-    )
-    return {
-        "architecture": architecture_md_path,
-        "architecture_json": architecture_json_path,
-    }
-
-
-def _remove_architecture_outputs(session_dir: Path, session_id: str) -> None:
-    base = session_dir / session_id
-    for path in (
-        base.with_name(f"{session_id}.architecture.md"),
-        base.with_name(f"{session_id}.architecture.json"),
-    ):
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            continue
 
 
 def _atomic_write_text(path: Path, content: str) -> None:

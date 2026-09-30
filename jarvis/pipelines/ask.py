@@ -57,6 +57,7 @@ from jarvis.rag.transcripts import (
     format_transcripts_for_prompt,
     load_full_transcripts,
 )
+from jarvis.skills import load_skill
 
 logger = logging.getLogger(__name__)
 
@@ -399,8 +400,17 @@ def ask(
         return result
 
     # --- Build the prompt (either chunked context OR wide context) ---
-    raw_prompt = (cfg.rag.ask_system_prompt or _DEFAULT_SYSTEM_PROMPT).strip()
-    system_prompt = _format_system_prompt(raw_prompt)
+    ask_skill = load_skill("ask", fallback_prompt=_DEFAULT_SYSTEM_PROMPT)
+    if cfg.rag.ask_system_prompt:
+        raw_prompt = cfg.rag.ask_system_prompt.strip()
+        system_prompt = _format_system_prompt(raw_prompt)
+    else:
+        today = date.today()
+        system_prompt = ask_skill.render_system(
+            today_date=today.isoformat(),
+            yesterday_date=(today - timedelta(days=1)).isoformat(),
+            week_ago_date=(today - timedelta(days=7)).isoformat(),
+        )
     if wide_result and wide_result.transcripts:
         context = format_transcripts_for_prompt(wide_result)
     else:

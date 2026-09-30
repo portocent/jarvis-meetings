@@ -35,9 +35,17 @@ _IDENTIFIER_PATTERN = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 
 
 def _interpolate(template: str, kwargs: dict[str, Any]) -> str:
-    """Safely replace `{key}` with `str(value)` without breaking literal JSON braces.
+    """Substitute `{key}` placeholders with `str(value)`.
 
-    Also unescapes `{{` -> `{` and `}}` -> `}` for compatibility with Python format strings.
+    Literal braces are safe: only `{identifier}` patterns are touched, so
+    JSON schema braces in the template survive verbatim.
+
+    Double braces are un-escaped **on the template only, before
+    substitution**, so the Python-format-style constants we keep as
+    fallbacks (`DEFAULT_SYSTEM_PROMPT` and friends) render correctly.
+    Doing the un-escape after substitution would corrupt the *injected*
+    values — a transcript containing Jinja (`{{ var }}`) or nested JSON
+    (`}}`) would reach the model silently mangled.
     """
     if not template:
         return ""
@@ -48,12 +56,9 @@ def _interpolate(template: str, kwargs: dict[str, Any]) -> str:
             return str(kwargs[key])
         return match.group(0)
 
-    # Replace declared / provided kwargs
-    rendered = _IDENTIFIER_PATTERN.sub(replacer, template)
-    # Unescape double braces if present
-    if "{{" in rendered or "}}" in rendered:
-        rendered = rendered.replace("{{", "{").replace("}}", "}")
-    return rendered
+    if "{{" in template or "}}" in template:
+        template = template.replace("{{", "{").replace("}}", "}")
+    return _IDENTIFIER_PATTERN.sub(replacer, template)
 
 
 @dataclass

@@ -60,7 +60,8 @@ def handle_export_obsidian(cfg: Config, args: argparse.Namespace) -> None:
         )
     print(
         "   Open the vault in Obsidian to see the meeting note, "
-        "participants graph, and action items aggregated by the Tasks plugin."
+        "participants graph, and (when you enable the plugin) action "
+        "items aggregated by the Tasks plugin."
     )
     sys.exit(0)
 

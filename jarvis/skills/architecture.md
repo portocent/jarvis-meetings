@@ -6,6 +6,7 @@ author: "Jarvis Core"
 model_settings:
   temperature: 0.2
   max_output_tokens: 4000
+  separator: "---JSON---"
 parameters:
   - language
   - separator

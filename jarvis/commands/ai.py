@@ -404,7 +404,20 @@ def handle_run_skill(
     session_id: str,
     client: Any = None,
 ) -> None:
-    """Execute an arbitrary Markdown skill against a session transcript."""
+    """Execute an arbitrary Markdown skill against a session transcript.
+
+    Generic prompt runner: renders the skill, calls the LLM once, and
+    writes the raw response to `<session_id>.<skill>.md`. It performs NO
+    schema validation and writes NO side artifacts — the structured
+    pipelines (`--summarize`, `--architecture`) remain the canonical path
+    for the built-in skills. Use this for community skills that only need
+    the transcript in context.
+
+    ponytail: the `separator` is a best-effort fill for skills that
+    reference it. Built-ins that need the real `---JSON---` separator are
+    better served by their dedicated flags; swap in
+    `model_settings.separator` here if a skill ever needs a custom one.
+    """
     from ..llm import make_client
     from ..skills import load_skill
     from ..storage import resolve_session_dir
@@ -439,9 +452,10 @@ def handle_run_skill(
     print(f"🎯 Running skill '{skill.name}' v{skill.version} on {session_id}...")
     llm = client or make_client(cfg)
 
+    separator = skill.model_settings.get("separator", "---OUTPUT---")
     system_prompt = skill.render_system(
         language=language,
-        separator="---OUTPUT---",
+        separator=separator,
     )
     user_prompt = skill.render_user(
         transcript_md=transcript_md,
@@ -458,6 +472,7 @@ def handle_run_skill(
     out_file = session_dir / f"{session_id}.{skill.name}.md"
     out_file.write_text(response.text.strip() + "\n", encoding="utf-8")
     print(f"✓ Output written to: {out_file}")
+    print("   (raw LLM response — no schema validation, no side artifacts)")
     print()
     print(response.text.strip())
     sys.exit(0)

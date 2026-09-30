@@ -6,14 +6,11 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ..people import Person, resolve_canonical
 from ..storage import resolve_session_dir
 from .paths import _safe_filename
-
-if TYPE_CHECKING:
-    pass
 
 
 @dataclass
@@ -237,12 +234,19 @@ def _meetings_for_topic(
 
 
 def _meetings_for_date(meetings: list[MeetingRef], date: str) -> list[MeetingRef]:
-    """Return every meeting that occurred on `date` (YYYY-MM-DD), sorted ascending."""
-    target = date.strip()
-    if not target:
+    """Return every meeting that happened on `date` (YYYY-MM-DD), in time order.
+
+    `list_sessions()` returns DESC; flip to ASC so the daily note reads
+    top-to-bottom chronologically. Falls back to `session_id` when a
+    meeting has no `started_at`, so untitled/legacy sessions still sort
+    deterministically *among* the real timestamps instead of jumping to
+    the top of the day.
+    """
+    if not date:
         return []
-    matches = [m for m in meetings if m.date == target]
-    return sorted(matches, key=lambda m: (m.started_at or "", m.session_id))
+    bucket = [m for m in meetings if m.date == date]
+    bucket.sort(key=lambda m: (m.started_at or m.session_id))
+    return bucket
 
 
 def _collect_daily_stats(

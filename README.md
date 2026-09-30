@@ -155,7 +155,13 @@ jarvis/
 │   ├── jarvis_audio_helper.swift  # macOS CoreAudio helper (compiled on demand)
 │   ├── run_whisperx.py       # official subprocess used by diarize_whisperx
 │   ├── compare_llm.py        # benchmark LLM models on real session pipelines
-│   └── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
+│   ├── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
+│   ├── spike_whisperx.py     # standalone WhisperX runner over any WAV
+│   └── eval_voiceid_loo.py   # leave-one-out evaluation for voice fingerprinting
+├── docker/
+│   ├── Dockerfile.test-cpu   # validate reproducibility without GPU
+│   ├── Dockerfile.test-gpu   # validate with NVIDIA
+│   └── test-reproducibility.sh
 ├── requirements/
 │   ├── base.in / base.lock   # Python deps + WhisperX (versioned in git)
 │   ├── cuda.in / cuda.lock   # CUDA libs (optional, override)
@@ -254,10 +260,17 @@ The 10 you actually need. The full cheat sheet lives at the bottom in
 | Rename a session after the fact | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
 | List sessions with status (triage the backlog) | `./jarvis-cli --list-sessions` |
 | List available LLM skills in Markdown | `./jarvis-cli --list-skills` |
-| Run an arbitrary Markdown skill on a session | `./jarvis-cli --run-skill <skill> <id>` |
+| Run a community Markdown skill on a session | `./jarvis-cli --run-skill <skill> <id>` |
 | LLM summary of a session | `./jarvis-cli --summarize <id>` |
 | Ask questions across ALL meetings (RAG) | `./jarvis-cli --ask "qué decidimos hoy?"` |
 | Diagnose anything that "doesn't work" | `.venv/bin/python tools/doctor.py` |
+
+> **Note on `--run-skill`**: it is a *generic prompt runner* — it renders the
+> skill, makes one LLM call, and writes the raw response to
+> `<session_id>.<skill>.md`. It does **no schema validation** and writes no
+> side artifacts. For the built-in skills always prefer the dedicated flags
+> (`--summarize`, `--architecture`), which validate the JSON payload and emit
+> `.decisions.json` / `.action_items.json` / `.topics.json`.
 
 ## Compatibility
 

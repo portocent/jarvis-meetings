@@ -52,59 +52,52 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
-from .people import (
-    Person,
-    default_people_path,
-    is_unknown_label,
-    load_people,
-    resolve_canonical,
+from .obsidian.index import (
+    DailyStats,
+    MeetingRef,
+    _build_meeting_ref,
+    _collect_daily_stats,
+    _date_from_session_id,
+    _format_hms,
+    _load_json_list,
+    _load_json_object,
+    _load_meeting_index,
+    _load_session_topics,
+    _load_speakers_toml,
+    _meeting_title_for_ref,
+    _meetings_for_date,
+    _meetings_for_person,
+    _meetings_for_topic,
+    _yaml_list,
+    _yaml_str,
 )
-from .storage import resolve_session_dir
+from .obsidian.managed import (
+    _TASK_LINE_RE,
+    _managed_markers,
+    _preserve_checked_states,
+    _replace_managed_section,
+)
 from .obsidian.paths import (
     ExportPaths,
     ObsidianExportError,
-    resolve_paths,
     _safe_filename,
     _safe_wikilink_text,
-)
-from .obsidian.managed import (
-    _managed_markers,
-    _replace_managed_section,
-    _preserve_checked_states,
-    _TASK_LINE_RE,
+    resolve_paths,
 )
 from .obsidian.wikilinks import (
     Participant,
-    _resolve_participants,
-    _name_to_participant_index,
+    _embed_transcript,
     _extended_name_lookup,
-    _wikilink_names_in_text,
+    _extract_transcript_block,
+    _name_to_participant_index,
+    _resolve_participants,
     _wikilink,
     _wikilink_name,
-    _extract_transcript_block,
+    _wikilink_names_in_text,
     _wikilink_transcript,
-    _embed_transcript,
 )
-from .obsidian.index import (
-    MeetingRef,
-    DailyStats,
-    _meeting_title_for_ref,
-    _load_session_topics,
-    _build_meeting_ref,
-    _load_meeting_index,
-    _meetings_for_person,
-    _meetings_for_topic,
-    _meetings_for_date,
-    _collect_daily_stats,
-    _format_hms,
-    _date_from_session_id,
-    _yaml_str,
-    _yaml_list,
-    _load_json_list,
-    _load_json_object,
-    _load_speakers_toml,
-)
-
+from .people import Person, default_people_path, load_people
+from .storage import resolve_session_dir
 
 # ---------- Session input loading ----------
 
@@ -194,55 +187,6 @@ def _load_session_inputs(session_dir: Path, session_id: str) -> SessionInputs:
         inputs.md_path = md_path
 
     return inputs
-
-
-def _load_json_list(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(data, list):
-        return []
-    return [d for d in data if isinstance(d, dict)]
-
-
-def _load_json_object(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return data
-
-
-def _load_speakers_toml(path: Path) -> dict[str, str]:
-    """Parse `[speakers]` mapping from `<id>.speakers.toml`."""
-    if not path.exists():
-        return {}
-    try:
-        try:
-            import tomllib
-        except ImportError:  # pragma: no cover
-            import tomli as tomllib  # type: ignore[no-redef]
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
-    except Exception:
-        return {}
-    raw = data.get("speakers", data)
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for k, v in raw.items():
-        if isinstance(k, str) and v is not None:
-            name = str(v).strip()
-            if name:
-                out[k] = name
-    return out
 
 
 # ---------- Meeting note rendering ----------
@@ -483,7 +427,7 @@ def _render_bookmarks(
         return ""
     parts = ["## Bookmarks", ""]
     for i, bm in enumerate(bookmarks, start=1):
-        bits = [f"- "]
+        bits = ["- "]
         offset_s = bm.get("offset_s")
         if isinstance(offset_s, (int, float)) and offset_s > 0:
             bits.append(f"`[{_format_hms(float(offset_s))}]` ")
@@ -1327,7 +1271,7 @@ def _set_topic_frontmatter_project(text: str, project: str) -> str:
             insert_at = i + 1
             break
     lines.insert(insert_at, f"project: {project}")
-    return f"---\n" + "\n".join(lines) + "\n---\n" + text[m.end():]
+    return "---\n" + "\n".join(lines) + "\n---\n" + text[m.end():]
 
 
 def _read_topic_frontmatter_project(note: Path) -> str:
@@ -1438,8 +1382,8 @@ def _upsert_project_note(
 
 def _update_decisions_ledger(
     sessions_root: Path,
-    paths: "ExportPaths",
-    meeting_index: list["MeetingRef"],
+    paths: ExportPaths,
+    meeting_index: list[MeetingRef],
     membership: dict[str, str] | None = None,
 ) -> Path:
     """Maintain `Jarvis/Decisions.md` — a grouped, grep-able decision ledger.
@@ -1561,7 +1505,7 @@ def _update_decisions_ledger(
     return target
 
 
-def _update_index(paths: "ExportPaths") -> Path:
+def _update_index(paths: ExportPaths) -> Path:
     """Maintain the managed `toc` block of `Jarvis/Index.md`.
 
     The Index note is the vault's map of content: a compact, always-fresh
@@ -2170,12 +2114,48 @@ def export_sessions_to_obsidian(
 __all__ = [
     "ArchitectureExportResult",
     "BatchExportResult",
+    "DailyStats",
     "ExportPaths",
     "ExportResult",
     "MeetingRef",
     "ObsidianExportError",
+    "Participant",
     "export_architecture_to_obsidian",
     "export_session_to_obsidian",
     "export_sessions_to_obsidian",
     "resolve_paths",
+    # Re-exported from `jarvis.obsidian.*` — the historical import path
+    # used by the test suite and by anyone who scripted against Jarvis.
+    # Listing them in `__all__` is what stops `ruff check --fix` from
+    # deleting them as "unused imports" and breaking 130 tests.
+    "_TASK_LINE_RE",
+    "_build_meeting_ref",
+    "_collect_daily_stats",
+    "_date_from_session_id",
+    "_embed_transcript",
+    "_extended_name_lookup",
+    "_extract_transcript_block",
+    "_format_hms",
+    "_load_json_list",
+    "_load_json_object",
+    "_load_meeting_index",
+    "_load_session_topics",
+    "_load_speakers_toml",
+    "_managed_markers",
+    "_meeting_title_for_ref",
+    "_meetings_for_date",
+    "_meetings_for_person",
+    "_meetings_for_topic",
+    "_name_to_participant_index",
+    "_preserve_checked_states",
+    "_replace_managed_section",
+    "_resolve_participants",
+    "_safe_filename",
+    "_safe_wikilink_text",
+    "_wikilink",
+    "_wikilink_name",
+    "_wikilink_names_in_text",
+    "_wikilink_transcript",
+    "_yaml_list",
+    "_yaml_str",
 ]

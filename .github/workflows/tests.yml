@@ -42,9 +42,17 @@ jobs:
           # Dev dependencies (pytest, ruff)
           uv pip install --python .venv/bin/python -r requirements-dev.txt
 
-      - name: Lint skills and core changes
+      - name: Lint refactored modules
         run: |
-          .venv/bin/ruff check jarvis/skills jarvis/commands jarvis/obsidian tests/test_skills.py tests/test_cli_parser.py tests/test_query_planner.py tests/test_run_skill.py
+          # Lint every package the refactor touched, not just the new ones:
+          # export_obsidian.py is the backwards-compat facade and the most
+          # regression-prone file in the repo.
+          .venv/bin/ruff check \
+            jarvis/skills jarvis/commands jarvis/obsidian jarvis/pipelines \
+            jarvis/export_obsidian.py \
+            tests/test_skills.py tests/test_cli_parser.py \
+            tests/test_query_planner.py tests/test_run_skill.py \
+            tests/test_export_obsidian_crosssession.py
 
       - name: Run tests
         run: |

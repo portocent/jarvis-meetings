@@ -143,3 +143,95 @@ def test_parse_skill_text_without_frontmatter():
     assert skill.name == "unnamed"
     assert skill.system_prompt == text
     assert skill.render_system(variable="value") == "Just a raw system prompt with value."
+
+
+# ---------------------------------------------------------------------------
+# Regression: injected values must never be mutated by the loader
+# ---------------------------------------------------------------------------
+
+
+def test_injected_double_braces_survive_substitution():
+    """Transcripts carry Jinja/Ansible templates and nested JSON verbatim.
+
+    `_interpolate` un-escapes `{{` -> `{` to support the Python-format
+    fallback constants. If that un-escape runs *after* substitution it
+    corrupts the injected transcript, so the model would be reasoning
+    about mangled evidence (silently, with no error).
+    """
+    skill = parse_skill_text("TRANSCRIPT:\n{transcript_md}")
+    injected = 'Alice: add "{{ variable }}" to the playbook. Also {"cfg": {"a": 1}}'
+    assert skill.render_system(transcript_md=injected) == f"TRANSCRIPT:\n{injected}"
+
+
+def test_injected_nested_json_closing_braces_survive():
+    """`}}` inside injected content is common and must not collapse to `}`."""
+    skill = parse_skill_text("DATA: {payload}")
+    injected = '{"topics": {"AWS": "active"}, "decisions": [{"id": "d1"}]}'
+    assert skill.render_system(payload=injected) == f"DATA: {injected}"
+
+
+def test_template_double_braces_are_unescaped():
+    """The un-escape applies to the *template* only, for Python-format constants.
+
+    `DEFAULT_SYSTEM_PROMPT` in `pipelines/summarize.py` is written in
+    `str.format` style (14 `{{` pairs) and is used as a `load_skill`
+    fallback. Rendering it must collapse the escapes to single braces.
+    """
+    skill = parse_skill_text('Emit {{{{ "k": 1 }}}} for {name}.')
+    assert skill.render_system(name="Alice") == 'Emit {{ "k": 1 }} for Alice.'
+
+
+def test_builtin_summarize_fallback_renders_single_braces():
+    """The real fallback constant must render valid JSON, not `{{`. """
+    from jarvis.pipelines.summarize import DEFAULT_SYSTEM_PROMPT
+
+    skill = parse_skill_text(DEFAULT_SYSTEM_PROMPT)
+    out = skill.render_system(
+        language="es", separator="---JSON---", existing_topics="- AWS"
+    )
+    assert "{{" not in out
+    assert '"decisions": [' in out
+    assert "Output language: es." in out
+
+
+def test_builtin_skills_render_without_residual_placeholders():
+    """Every `{identifier}` left in a rendered built-in prompt must be intended.
+
+    Guards against typos in the frontmatter `parameters` list silently
+    shipping literal `{foo}` to the model.
+    """
+    from jarvis.skills.loader import _IDENTIFIER_PATTERN
+
+    context = {
+        "summarize": {
+            "language": "es",
+            "separator": "---JSON---",
+            "existing_topics": "- AWS",
+        },
+        "architecture": {"language": "en", "separator": "---JSON---"},
+        "ask": {
+            "today_date": "2026-09-30",
+            "yesterday_date": "2026-09-29",
+            "week_ago_date": "2026-09-23",
+        },
+        "query_planner": {
+            "today_date": "2026-09-30",
+            "weekday": "Wednesday",
+            "yesterday_date": "2026-09-29",
+            "week_ago_date": "2026-09-23",
+            "month_start": "2026-09-01",
+            "month_end_estimate": "2026-10-01",
+            "known_sessions": "- session_1",
+            "known_people": "- Bob",
+        },
+        "topic_synthesis": {},
+        "judge": {"transcript": "T", "summary": "S", "structured": "{}"},
+    }
+    for name, kwargs in context.items():
+        rendered = load_skill(name).render_system(**kwargs)
+        # A `{...}` surviving in a rendered prompt must be JSON punctuation,
+        # never a bare identifier — the loader leaves unknown ones untouched.
+        for leftover in _IDENTIFIER_PATTERN.findall(rendered):
+            assert leftover not in kwargs, (
+                f"skill '{name}' left an unsubstituted placeholder: {leftover}"
+            )

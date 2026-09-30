@@ -50,7 +50,6 @@ from .commands import (
     handle_search,
     handle_set_title,
     handle_summarize,
-    print_sessions_table,
 )
 from .config import (
     Config,
@@ -2366,18 +2365,6 @@ def _make_master_chunk(path, speaker: str, timestamp: str):
     from .transcribe import make_master_chunk
 
     return make_master_chunk(path, speaker, timestamp)
-
-
-def _print_sessions_table(
-    entries: list,
-    *,
-    total: int,
-    limit: int,
-    indexed_known: bool,
-) -> None:
-    print_sessions_table(
-        entries, total=total, limit=limit, indexed_known=indexed_known
-    )
 
 
 def _maybe_notify(md_path) -> None:

@@ -19,6 +19,7 @@ from jarvis.voiceid import (
     VoiceMatch,
     VoiceStore,
     VoiceStoreModelMismatch,
+    _print_match_summary,
     cosine,
     load_sidecar,
     normalize,
@@ -217,3 +218,145 @@ class TestSidecar:
 
     def test_missing_sidecar(self, tmp_path):
         assert load_sidecar(tmp_path, "nope") == {}
+
+
+# ---------------------------------------------------------------------------
+# Never stay silent when nothing clears the suggest threshold
+# ---------------------------------------------------------------------------
+
+
+class TestMatchSummaryIsNeverSilent:
+    """A missed name must be visible; silence turns it into a manual hunt.
+
+    Regression: `session_20261001_100652` matched at 0.5737 (suggest=0.70) and
+    the summary printed nothing at all, so the reason had to be dug out of the
+    sidecar by hand.
+    """
+
+    def test_reports_best_miss_with_threshold(self):
+        lines: list[str] = []
+        _print_match_summary(
+            [VoiceMatch("SPEAKER_00", "benny", "Benny S", 0.5737,
+                        applied=False, suggested=False, n_crops=3,
+                        crops_seconds=64.6)],
+            lines.append, suggest_threshold=0.70, enrolled=46,
+        )
+        out = " ".join(lines)
+        assert "Benny S" in out
+        assert "0.57" in out
+        assert "0.70" in out          # the threshold it missed
+        assert "46 enrolled" in out   # the size of the candidate set
+        assert "thin evidence" in out # 3 crops is the known weak case
+
+    def test_healthy_match_still_reports_nothing_about_misses(self):
+        lines: list[str] = []
+        _print_match_summary(
+            [VoiceMatch("SPEAKER_00", "alice", "Alice", 0.91,
+                        applied=True, suggested=False)],
+            lines.append, suggest_threshold=0.70, enrolled=46,
+        )
+        assert "thin evidence" not in " ".join(lines)
+
+    def test_reports_best_miss_alongside_a_successful_match(self):
+        lines: list[str] = []
+        _print_match_summary(
+            [
+                VoiceMatch("SPEAKER_00", "alice", "Alice", 0.91, True, False),
+                VoiceMatch("SPEAKER_01", "benny", "Benny", 0.57, False, False,
+                           n_crops=2, crops_seconds=12.0),
+            ],
+            lines.append, suggest_threshold=0.70, enrolled=46,
+        )
+        out = " ".join(lines)
+        assert "Alice" in out
+        assert "Benny" in out
+        assert "thin evidence" in out
+
+    def test_no_candidate_at_all_stays_quiet(self):
+        lines: list[str] = []
+        _print_match_summary(
+            [VoiceMatch("SPEAKER_00", None, None, 0.0,
+                        applied=False, suggested=False)],
+            lines.append, suggest_threshold=0.70, enrolled=0,
+        )
+        assert lines == []
+
+
+class TestSidecarBackCompat:
+    def test_old_sidecar_without_crop_fields_still_loads(self, tmp_path):
+        """149 sidecars predate n_crops/crops_seconds; they must not break."""
+        import json
+        sid = "session_20260101_000000"
+        (tmp_path / f"{sid}.voiceid.json").write_text(
+            json.dumps({"session_id": sid, "matches": [
+                {"speaker_id": "SPEAKER_00", "slug": "alice", "canonical": "Alice",
+                 "score": 0.91, "applied": True, "suggested": False},
+            ]}),
+            encoding="utf-8",
+        )
+        m = load_sidecar(tmp_path, sid)["SPEAKER_00"]
+        assert m.canonical == "Alice" and m.applied is True
+        assert m.n_crops == 0 and m.crops_seconds == 0.0
+
+    def test_round_trip_preserves_crop_provenance(self, tmp_path):
+        sid = "session_20260101_000000"
+        _write_sidecar(tmp_path, sid, [
+            VoiceMatch("SPEAKER_00", "alice", "Alice", 0.91, True, False,
+                       n_crops=7, crops_seconds=41.5),
+        ])
+        m = load_sidecar(tmp_path, sid)["SPEAKER_00"]
+        assert m.n_crops == 7 and m.crops_seconds == 41.5
+
+
+class TestLabelerReportsMissWithSuccessfulMatch:
+    def test_best_miss_is_reported_and_includes_thin_evidence(self, tmp_path):
+        from io import StringIO
+        from types import SimpleNamespace
+
+        from rich.console import Console
+
+        from jarvis.label_speakers import Labeler
+
+        class Store:
+            entries = {"alice": object(), "benny": object()}
+
+            def is_empty(self):
+                return False
+
+            def check_model(self, model):
+                pass
+
+            def match(self, embedding):
+                if embedding[0] > 0:
+                    return "alice", 0.74
+                return "benny", 0.57
+
+        output = StringIO()
+        labeler = object.__new__(Labeler)
+        labeler._cfg = SimpleNamespace(diarize=SimpleNamespace(voiceid=
+            SimpleNamespace(model="test", threshold=0.80, suggest_threshold=0.70)))
+        labeler.speakers = [
+            SimpleNamespace(id="SPEAKER_00", current_name=""),
+            SimpleNamespace(id="SPEAKER_01", current_name=""),
+        ]
+        labeler._voice_store = lambda: Store()
+        labeler._session_embeddings = lambda: {
+            "SPEAKER_00": np.array([1.0]),
+            "SPEAKER_01": np.array([-1.0]),
+        }
+        labeler.people = {
+            "alice": SimpleNamespace(canonical="Alice"),
+            "benny": SimpleNamespace(canonical="Benny"),
+        }
+        labeler._voice_hint = {}
+        labeler._session_crop_info = {"SPEAKER_01": (2, 12.0)}
+        labeler.mapping = {}
+        labeler.console = Console(file=output, force_terminal=False)
+
+        labeler._auto_prefill_unassigned()
+
+        rendered = output.getvalue()
+        assert "SPEAKER_00" in rendered and "Alice" in rendered
+        assert "SPEAKER_01" in rendered and "Benny" in rendered
+        assert "0.57" in rendered and "0.70" in rendered
+        assert "thin evidence" in rendered and "2 crops/12s" in rendered

@@ -67,6 +67,11 @@ STORE_VERSION = 1
 # labeler can surface medium-confidence suggestions without recomputing.
 VOICEID_SIDECAR_SUFFIX = ".voiceid.json"
 
+# A fingerprint built from this many crops or fewer is weak evidence: on a long
+# 1-on-1 the selection budget can be spent on a couple of atypical monologues
+# (see tools/eval_voiceid_selection.py), which lands every candidate score low.
+THIN_EVIDENCE_CROPS = 3
+
 # Shared with the WhisperX runner (`tools/run_whisperx.py`): a per-repo map of
 # `{repo_id: unix_ts}` recording the last time we verified a model online. Lets
 # the embedding model honor the SAME "check Hugging Face at most once a month"
@@ -526,6 +531,10 @@ class VoiceEmbedder:
         self._inference: Any = None
         self._dim: int | None = None
         self._device_used = "cpu"
+        # Provenance of the last embed_speakers() call: speaker_id ->
+        # (n_crops, total_seconds). Fingerprint quality depends heavily on how
+        # much audio this was, so it is recorded in the sidecar and surfaced.
+        self.last_crops: dict[str, tuple[int, float]] = {}
 
     @property
     def model_name(self) -> str:
@@ -708,6 +717,7 @@ class VoiceEmbedder:
             return {}
         if not wav_path.exists() or wav_path.stat().st_size <= 44:
             return {}
+        self.last_crops = {}
         try:
             inference = self._load()
         except RuntimeError as e:
@@ -746,6 +756,7 @@ class VoiceEmbedder:
             if self._dim is None:
                 self._dim = int(centroid.shape[0])
             out[sid] = centroid
+            self.last_crops[sid] = (len(vecs), round(total, 2))
         return out
 
 
@@ -803,6 +814,8 @@ class VoiceMatch:
     score: float
     applied: bool      # auto-written into speakers.toml (>= threshold)
     suggested: bool    # surfaced as a suggestion only (suggest_threshold..threshold)
+    n_crops: int = 0       # how many audio crops backed this fingerprint
+    crops_seconds: float = 0.0  # total audio behind it
 
 
 def auto_match_session(
@@ -868,6 +881,7 @@ def auto_match_session(
         suggested = bool(
             slug and canonical and vcfg.suggest_threshold <= score < vcfg.threshold
         )
+        n_crops, crops_s = embedder.last_crops.get(sid, (0, 0.0))
         matches.append(
             VoiceMatch(
                 speaker_id=sid,
@@ -876,6 +890,8 @@ def auto_match_session(
                 score=round(score, 4),
                 applied=applied,
                 suggested=suggested,
+                n_crops=n_crops,
+                crops_seconds=crops_s,
             )
         )
 
@@ -888,26 +904,58 @@ def auto_match_session(
             session_dir, session_id, profiles, auto_names
         )
 
-    _print_match_summary(matches, printer)
+    _print_match_summary(
+        matches,
+        printer,
+        suggest_threshold=vcfg.suggest_threshold,
+        enrolled=len(store.entries),
+    )
     return matches
 
 
-def _print_match_summary(matches: list[VoiceMatch], printer) -> None:
+def _print_match_summary(
+    matches: list[VoiceMatch],
+    printer,
+    *,
+    suggest_threshold: float | None = None,
+    enrolled: int = 0,
+) -> None:
     applied = [m for m in matches if m.applied]
     suggested = [m for m in matches if m.suggested]
-    if not applied and not suggested:
+    if applied or suggested:
+        printer("🔎 Voice fingerprinting:")
+        for m in applied:
+            printer(
+                f"   ✓ {m.speaker_id} → {m.canonical} (voiceid {m.score:.2f}) "
+                f"auto-written to speakers.toml — verify"
+            )
+        for m in suggested:
+            printer(
+                f"   ~ {m.speaker_id} looks like {m.canonical} (voiceid {m.score:.2f}) "
+                f"— confirm in --label-speakers"
+            )
+
+    # A successful match for one speaker must not hide a miss for another.
+    ranked = sorted(
+        (m for m in matches if m.slug and not m.applied and not m.suggested),
+        key=lambda m: -m.score,
+    )
+    if not ranked:
         return
-    printer("🔎 Voice fingerprinting:")
-    for m in applied:
-        printer(
-            f"   ✓ {m.speaker_id} → {m.canonical} (voiceid {m.score:.2f}) "
-            f"auto-written to speakers.toml — verify"
+    best = ranked[0]
+    if not applied and not suggested:
+        printer("🔎 Voice fingerprinting: nothing cleared the suggest threshold")
+    line = f"   · {best.speaker_id} → {best.canonical} at {best.score:.2f}"
+    if suggest_threshold is not None:
+        line += f" (suggest needs {suggest_threshold:.2f})"
+    if 0 < best.n_crops <= THIN_EVIDENCE_CROPS:
+        line += (
+            f" — thin evidence: only {best.n_crops} crop"
+            f"{'' if best.n_crops == 1 else 's'}/{best.crops_seconds:.0f}s"
         )
-    for m in suggested:
-        printer(
-            f"   ~ {m.speaker_id} looks like {m.canonical} (voiceid {m.score:.2f}) "
-            f"— confirm in --label-speakers"
-        )
+    if enrolled:
+        line += f" · {enrolled} enrolled"
+    printer(line)
 
 
 # ----- speakers.toml merge (non-destructive) -----
@@ -1011,6 +1059,8 @@ def _write_sidecar(
                 "score": m.score,
                 "applied": m.applied,
                 "suggested": m.suggested,
+                "n_crops": m.n_crops,
+                "crops_seconds": m.crops_seconds,
             }
             for m in matches
         ],
@@ -1050,6 +1100,8 @@ def load_sidecar(session_dir: Path, session_id: str) -> dict[str, VoiceMatch]:
             score=float(m.get("score", 0.0) or 0.0),
             applied=bool(m.get("applied")),
             suggested=bool(m.get("suggested")),
+            n_crops=int(m.get("n_crops", 0) or 0),
+            crops_seconds=float(m.get("crops_seconds", 0.0) or 0.0),
         )
     return out
 

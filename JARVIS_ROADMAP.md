@@ -634,6 +634,11 @@ in a small registry in `jarvis/llm/__init__.py`.
       caller. We already unload Whisper before the WhisperX subprocess
       via `Transcriber.unload()`
 
+> **Stale (2026-09-30)**: §5.18 *does* exist now, so the "no caller"
+> justification no longer holds. In practice `cli.py:2096-2099` unloads
+> only when `diarize.backend` is `whisperx` or `pyannote` — with the
+> default `noop` the model stays resident through summarization. See §9.
+
 ### 5.18 Post-session pipeline (`jarvis/pipelines/summarize.py`) — **✅ COMPLETED 2026-05-19**
 
 Single-shot pipeline: `transcript.md` + metadata → `summary.md` +
@@ -1351,3 +1356,418 @@ Migration plan if attempted: add a `--system-audio tap` experimental mode
 supplying the `others` stream as a PCM pipe (parallel to the avfoundation
 ffmpeg path in `capture.py`), probe RMS at startup, and fall back
 automatically to the BlackHole/MOD path with a permissions message.
+
+---
+
+## 9. Transcription vs state of the art — **researched 2026-09-30, ranked backlog**
+
+Full write-up with all sources: vault note
+`Research/2026-09-30-jarvis-transcription-sota.md`. Every claim below is
+sourced there; this section is only the ordered punch list.
+
+**Context that reframes the whole section.** On the Open ASR Leaderboard's
+19 Sep 2026 snapshot, Whisper large-v3 scores **13.63% WER on AMI meeting
+audio — 55th of 66 systems** (best open-weight: 6.96%; median: 9.66%; 0 of
+66 systems below 5%). But the same model on the same meetings scores 16.9%
+from headset mics vs **36.4% from one distant room mic**. **Mic placement
+dominates every model choice on this list.** Spanish read-speech WER spans
+only 3.22–3.72% across Canary/Whisper/Qwen3/Parakeet, so the `{es, en}`
+restriction is costing us nothing — the AMI gap is conversational domain,
+not language.
+
+### 9.1 Near-free fixes (no architecture change, no new dependency)
+
+> **Status 2026-09-30: this section was written for the wrong usage pattern
+> and is superseded.** `jarvis-record` runs `--mode single --diarize
+> whisperx`, which per its own comment means *"no VAD, no live Whisper"* —
+> the live pass is discarded at close, so items 1, 2 and 4 below never touch
+> the transcript. The mic is a Jabra headset, so the "distant mic doubles
+> the error" finding was already exploited. Items 3 and 5 stand, and a new
+> §9.5 records what actually got done. Do not work from this list without
+> reading §9.5 first.
+
+- [ ] **Move `proper_nouns` to the *end* of `initial_prompt`** and truncate
+      with the Whisper tokenizer (≤224 tokens), not `prompt[-900:]`.
+      `transcribe.py:355-367`. Whisper consumes only the trailing ~224
+      prompt tokens and *later tokens dominate* — the current code puts the
+      highest-value tokens in the weakest position. Context biasing cuts
+      biased-WER by 37–88% relative; distractors cost up to 55%.
+- [ ] **Stop double-applying the decoder thresholds.** `transcribe.py:260-263`
+      re-applies `log_prob_threshold` / `no_speech_threshold`, which
+      faster-whisper already used internally to drive temperature fallback
+      (`faster.py:160-162`). The re-application discards segments that
+      *recovered* via escalation — the fallback is cancelled by the filter
+      meant to observe it.
+- [ ] **Keep the word-level data.** WhisperX computes per-word text and
+      timings (`tools/run_whisperx.py:487-497`) and the consumer throws them
+      away, collapsing to segment boundaries (`diarize_whisperx.py:505-543`).
+      Add `words[]` to `TranscribedSegment` and the session JSON. Turns
+      existing spend into precise seeking, per-word speaker, and subtitle
+      word-highlighting.
+- [ ] **`beam_size` 10 → 5** (Whisper/faster-whisper default is 5; 10 is
+      undocumented here and doubles latency). Also surface the backend
+      divergence: `beam_size` and `vad_min_silence_ms` are *silently ignored*
+      by the MLX backend, `beam_size` by WhisperX.
+- [ ] **`[diarize] pyannote`: `speaker-diarization-3.1` → `community-1`.**
+      Config-only. 3.1 is worse on all 12 published benchmarks
+      (AMI-IHM 18.8 → 17.0%, CALLHOME 28.5 → 26.7%). The WhisperX path
+      already defaults to community-1; the standalone pyannote path does not.
+
+### 9.2 Needs measurement first
+
+- [ ] **Add a WER/CER + DER harness over real recorded sessions.** This
+      gates everything below. There is no WER harness in CI today;
+      `tools/compare_models.py` measures vocabulary Jaccard, not WER, and
+      the single diarization benchmark used "clean turn-taking without real
+      overlap" and is self-flagged insufficient (`§1` historical spike).
+      See the open item already tracked under the WhisperX word-level spike.
+- [ ] **Benchmark `large-v3` against Granite Speech 4.1 2B, Qwen3-ASR 1.7B
+      and Parakeet TDT 0.6B v3 on our own meetings.** Split by platform —
+      on Mac, Parakeet TDT v3 via CoreML hits 117× realtime at 2.37% WER and
+      Qwen3-ASR 1.7B via MLX scores 1.52%, both ahead of the MLX Whisper path.
+      On Linux/CUDA, Parakeet TDT is RTFx 3332 vs Whisper's 145 (23×), which
+      would shrink the `1.68× realtime CPU` WhisperX cost.
+- [ ] **Replace the RMS chunker with Silero VAD** (`capture.py:154-240`).
+      Measured: RMS MCC 0.11 vs Silero 0.72, ROC-AUC 0.97 vs ~0.8 on
+      multi-domain validation. Silero is *already installed* via
+      faster-whisper (`silero_vad_v6.onnx`), so no new dependency. Separately:
+      expose the five `VadOptions` that faster-whisper currently locks
+      (`threshold`, `neg_threshold`, `min_speech_duration_ms`,
+      `max_speech_duration_s`, `speech_pad_ms`).
+- [ ] **Evaluate Nemotron 3 Diarization** (8 speakers, free, OpenMDW 1.1).
+      19% average DER vs community-1's 28% across 11 datasets. **But** it
+      loses to the free community-1 on Earnings-21 (20% vs 10%), the closest
+      analogue to a Jarvis meeting — so measure, do not assume.
+
+### 9.3 Optional, higher effort
+
+- [ ] **LLM-generated second-pass `initial_prompt`** (topic + canonical names
+      + jargon, confidence-filtered, ≤224 tokens). 17.0% relative WER
+      reduction, p<0.001 on domain commentary; notably *prompting beat
+      post-correction* in that study. Reuses the existing `LLMClient`.
+- [ ] **Constrained LLM post-correction with an acceptance filter.** On real
+      council meetings, LLM correction moved normalized WER 0.715 → 0.578.
+      The AMI study is the guardrail: unconstrained rewriting *compromises
+      lexical fidelity*; target WER **parity** plus artifact removal, not a
+      WER reduction.
+- [ ] **Swap the WhisperX aligner for `Qwen3-ForcedAligner-0.6B`** — only
+      worth it *after* 9.1's word-data fix, since alignment quality alone
+      only affects speaker attribution. WhisperX ranks **last of ten** forced
+      aligners on conversational speech (80.9 ms MAE vs Qwen3-FA's 39.5 and
+      MFA's 25.3). **Do not use `torchaudio.functional.forced_align`** —
+      deprecated in 2.8, removed in 2.9; the `torch<2.9` pin keeps us on the
+      last release that has it (CTranslate2 needs CUDA 12).
+- [ ] **Drop the forced single-language WhisperX pass.** Enabling
+      `--diarize whisperx` forces one session-wide language (majority vote,
+      else `en`) because WhisperX's batched pipeline has no auto-detect
+      (`cli.py:2108-2114`) — enabling the high-quality path currently
+      *regresses* language handling for a code-switched es/en meeting.
+- [ ] **Label the live vs final numbers as different systems.** With
+      `--diarize whisperx` the live output is fully discarded
+      (`cli.py:2130-2133`); the live pass exists only as UX. The streaming
+      and quality numbers describe two different engines and should not be
+      compared or reported as one.
+
+### 9.4 Explicitly not changing
+
+- **The `{es, en}` restriction** (`config.py:63`, `cli.py:112`). Read-speech
+  Spanish is within 0.5 WER across four competing models; a multilingual
+  model adds integration cost and buys nothing here. (The recordings are
+  147/148 English anyway.)
+- **The two-pass live/final architecture.** Unusual but honest, and the live
+  pass's whole job is UX latency.
+
+### 9.5 What was actually done, and what the measurements said (2026-09-30)
+
+§9.1–9.4 were written from the public literature. Reading the real launcher
+and the 148 recorded sessions changed most of the conclusions, so this
+section is the one to trust. Full write-up with sources in the vault note
+`Research/2026-09-30-jarvis-transcription-sota.md`.
+
+**Usage reality.** `jarvis-record` runs `--mode single --diarize whisperx`
+with `--lang en` on a Jabra Evolve 30 II headset, recording Acme Meet
+for 30–60 min (median 37, mean 44, 108 h total). No live Whisper, no
+chunker, no VAD. Everything in §9.1 items 1/2/4 and all of §9.2's Silero
+work is dead code for this user.
+
+**Shipped** (all measured, 324→337 tests):
+
+- [x] **`avg_logprob` propagated** through the WhisperX path. It was
+      emitted by `align()` and dropped by the runner, then hardcoded `0.0`
+      in three places — so every `avg_logprob_histogram` in the corpus is
+      fiction. Real range now −0.271 to −0.036.
+- [x] **`None` ≠ `0.0`.** `no_speech_prob` / `avg_logprob` are now
+      `float | None`; a signal no pipeline reported yields a `null`
+      histogram plus `segments_with_*` coverage counters, not a confident
+      reading. `_histogram`, `is_low_confidence` and both JSON loaders
+      updated. Note 147/148 existing sessions keep a literal `0.0` that
+      cannot be distinguished from a real reading — the fix applies
+      forward only.
+- [x] **Re-pass timings persisted** to `metrics.json` under `repass`, with
+      `rtfx` per stream. They were printed to stderr and died with the
+      window. Measured: **54 s for 28.7 min, RTFx ≈ 32×** on CUDA — the
+      `1.68× realtime CPU` in the spike above is a CPU figure.
+- [x] **Real level metrics in `--mode single`** via `measure_wav_levels()`
+      (same `frame_ms` and `silence_rms`, tagged `source: "wav_scan"`).
+- [x] **`proper_nouns` reaches the transcript** as faster-whisper `hotwords`
+      (300-char budget; `hotwords` and `initial_prompt` must not both be
+      full size or `get_prompt` raises `ValueError`).
+- [x] **`tools/eval_transcription.py`** — quality harness over stored
+      sessions: name-spelling variants, unattributed speech, turn rate,
+      confidence coverage, and optional WER when a hand reference exists.
+- [x] **`tools/eval_ami.py`** — AMI-IHM ground-truth fixture (CC BY 4.0,
+      fetched on demand, no new dependency).
+- [x] **§5.17 marked stale** — the summarize pipeline it was deferred
+      "until there is a caller" now exists.
+
+**Two real defects the metrics fix exposed:**
+
+- [x] **Mic gain: `1.5` → `1.0`, so the OS is the single level authority.**
+      The gain chain had three stages, two of them already the user's:
+      Jabra `Mic` capture at 8/8 = +6.00 dB (maxed), PipeWire at 1.00, and
+      Jarvis adding +3.5 dB — so moving the OS volume changed nothing, because
+      Jarvis undid it. **This is a simplification, not an accuracy fix:** the
+      clipping that prompted it turned out to be negligible (see below), and
+      Whisper normalizes internally, so the level does not move WER in either
+      direction. At 1.0 the mic sits at p99.9 ≈ 14,500 with zero clipping.
+- [ ] **3 of 15 sessions are 100% silent on both streams** (dead capture).
+      Previously reported as `peak_rms: 0.0`, identical to a quiet meeting.
+      Worth finding out which device state produces it.
+
+**Correction to an earlier reading of this same work:** the first pass
+concluded "12 of 15 sessions clip the mic at full scale" from `peak_rms`.
+That was wrong — `peak` is hit by a single impulsive sample. Measuring the
+distribution instead: **0.015% of mic samples at full scale, in 4,220
+separate runs, longest 15 samples (0.94 ms)**, p99.9 = 21,744 (~6 dB
+headroom), and the `others` stream never clips at all. Transient clicks, not
+saturation. `measure_wav_levels()` now reports `p99_9`, `clipped_pct`,
+`clip_runs` and `longest_clip_ms` so this cannot be misread a third time,
+and those fields are emitted only for `wav_scan` streams — the live chunker
+has no per-sample view and must not report `clipped_pct: 0.0`.
+
+**Measured, then rejected:**
+
+- **Per-meeting hotwords via fingerprinting.** The biasing mechanism works
+      (`osmar`×4 → 0, correct `Ottmar` 6 → 15 on `20260903_100533`), but a
+      *static* list inserts names that are not in the meeting: on
+      `20260520_142928` `Ottmar` and `Zelenko` both appeared 0 → 1, and
+      the one present name got worse. Ceiling for all name work is
+      **0.036% of transcript words** (276 of 769,350) versus ~6 WER points
+      for the best open model — 0.6% of what a model swap is worth. Not
+      worth the circular dependency it would need.
+- **Changing diarizer.** Unattributed remote speech is 0.2% of talk time
+      (median). Nemotron 3's 19%-vs-28% DER gap does not translate into a
+      measurable problem here.
+- **Changing model.** `large-v3` 21.22% vs `medium` 21.94% on AMI
+      single-headset streams — 0.73 points, and the AMI absolute (21% vs the
+      leaderboard's 13.63%) does not reconcile, so it cannot arbitrate.
+
+**Voice printing is fine; the `Unknown` labels conflate two causes.**
+`tools/eval_voiceid_loo.py`: 99.4% top-1, 99.8% precision in the auto-write
+band. But the 63 clusters manually renamed `Unknown` split by how much talk
+time they cover: **59 are under 2%** (a single unfamiliar voice, i.e. not
+enrolled — an enrolment task, not an engineering one), 3 are 2–4%, and
+**exactly 1 is over 10%** (`20260617_100732`, 10.3%) which is several people
+genuinely merged by the diarizer. Median 0.30%, p90 1.09%, total **0.39% of
+81.2 h**. So "38% of sessions carry an Unknown" was right in its arithmetic
+and wrong in its implication: a merged-voice diarization defect appears in
+**one session out of 145**, which does not justify changing the diarizer.
+A DER harness against the AMI reference turns would settle it properly if
+that ever becomes the question.
+
+**The remaining gap needs a human.** Every number above is a public
+benchmark or a proxy against a self-referential transcript. ~10 min of hand
+transcription per session is what turns the WER question into a decision;
+`tools/eval_transcription.py --reference-dir` reads it.
+
+### 9.6 Fingerprint crop selection — hypothesis tested and rejected (2026-10-01)
+
+**The miss.** `session_20261001_100652`, 1-on-1 with Cody Hale, correctly
+diarized to one remote speaker, matched at **0.5737** (suggest=0.70,
+auto=0.80) so it was never suggested. The obvious suspect was a regression
+from `mic_gain` 1.5 → 1.0, and the second was the crop selection: production
+takes the **longest** segments first, and that session's 60 s fingerprint came
+from 3 crops out of 300 segments — 5.5% of the speaker's audio, at minutes
+47.5, 44.1 and 12.8, i.e. the 1% longest tail of a 64-min call.
+
+**`mic_gain` is ruled out on both counts.** No code path reaches it:
+`embed_session` embeds only `<id>.others.wav`, and `mic_gain` is applied only
+to the mic ffmpeg (`capture.py:614`); the monitor uses `system_gain`, which
+was not changed. Empirically the level is unremarkable — `others` RMS spans
+**56.5–74.1 dBFS over 152 sessions** and the session sits at 60.3, second
+lowest but inside the range. Spectral centroid spans 0–4027 Hz against 2195
+here, with 17 sessions higher. (An earlier reading of "much brighter, 5×
+more silence" was an artifact of comparing against three September sessions;
+the corpus is far more varied.)
+
+**The crop hypothesis is also wrong, and measurably so.**
+`tools/eval_voiceid_selection.py` re-embeds all 739 labeled samples under four
+selection strategies, leave-one-session-out, bucketed by the variable the
+mechanism depends on — pool size, i.e. how much a "top 12 longest" cut
+actually removes:
+
+| bucket | n | longest (prod) | median | spread | median_spread |
+|---|---|---|---|---|---|
+| pool < 20 | 129 | **0.772** / 98.4% / 51.2% | 0.765 / 96.9% / 48.1% | 0.727 / 97.7% / 39.5% | 0.605 / 81.0% / 16.7% |
+| pool 20–99 | 298 | **0.873** / 99.3% / 87.6% | 0.803 / 98.7% / 60.4% | 0.854 / 99.0% / 81.5% | 0.747 / 95.6% / 44.3% |
+| pool 100+ | 250 | **0.884** / 99.2% / 94.4% | 0.847 / 100% / 81.2% | 0.889 / 100% / 94.4% | 0.844 / 99.2% / 81.6% |
+| solo 1-on-1 | 5 | 0.709 / 80% / 20% | 0.791 / 100% / 40% | **0.823** / 100% / 40% | 0.800 / 100% / 40% |
+| ALL | 677 | **0.858** / 99.1% / 83.2% | 0.812 / 98.8% / 65.7% | 0.843 / 99.1% / 78.3% | 0.756 / 94.2% / 53.0% |
+
+*(mean best cosine / top-1 % / auto-write %)*
+
+The bucket the hypothesis predicted would be worst — `pool 100+`, where 12
+crops are a 4% tail cut — is the **best** bucket under production
+selection, and the alternatives match or lose. `median_spread` is actively
+harmful (`pool < 20` drops to 0.605 / 81% / 16.7%). The only bucket an
+alternative wins is `solo 1-on-1` at **n = 5**, where 80% vs 100% top-1 is a
+one-sample difference.
+
+**So `voiceid.py:522-524` is left alone**, per the decision rule written
+before the run. The harness's cached centroid is verified bit-identical to
+production `embed_speakers` (max abs diff 0.0), so this is a real comparison
+and not a reimplementation artifact.
+
+**What the 99% top-1 in §9.5 actually measured — correction.** Those headline
+numbers are leave-one-session-out, which **excludes anyone appearing in only
+one session**. The local voice-store manifest has 46 identities, a median of
+**2 enrollment samples**, and **27/46 (59%) have ≤2**; **18/46 (39%) have
+exactly one**. These are manifest counts, not counts of all labeled sessions
+available on disk. Cody has 3 (first enrolled 2026-07-28). The high accuracy is measured on the
+well-enrolled minority, so it does not describe the case that actually bit:
+a 3-sample centroid, where the same person scores 0.88 in five sessions and
+0.46 in a sixth. The initial interpretation was that enrollment breadth was
+the binding constraint; §9.7 qualifies that conclusion. Prioritize the 27 thin
+store profiles as an enrollment task, but do not expect that to resolve every
+low-score acoustic outlier or change crop selection based on this case.
+
+**Two defects fixed instead**, both from the same miss:
+
+- [x] **Voice printing now says nothing only when it has nothing to say.**
+      `_print_match_summary` returned early whenever no cluster cleared the
+      suggest threshold, and `label_speakers` skipped its whole report block
+      in the same case — so a 0.57 miss (correctly) produced no output at
+      all. Both now report the closest miss even when another speaker matched,
+      with its score, the threshold it missed, the enrolled candidate count,
+      and a "thin evidence" flag when the fingerprint came from ≤3 crops.
+      Today's session now reads
+      `SPEAKER_00 → Benny at 0.57 (suggest needs 0.70) — thin evidence: only
+      3 crops/65s · 46 enrolled` instead of nothing.
+- [x] **Crop provenance recorded.** `VoiceMatch` carries `n_crops` and
+      `crops_seconds`, written to the sidecar, so any future odd match is
+      explainable from the sidecar alone. The 149 pre-existing sidecars lack
+      the fields and still load (defaults; covered by a test).
+
+Tests 337 → **361** (one skipped, macOS). `tools/eval_voiceid_selection.py`
+is a measurement harness, not a runtime dependency.
+
+### 9.7 How many enrollment samples a voice needs — controlled replay (2026-10-01)
+
+This replay tests how reference depth changes matching, but it is not a
+production-store benchmark. `tools/eval_voiceid_enrollment.py` embedded 686
+speaker samples from 147 labeled sessions across 46 identities. The replay
+archive has a median of 4 usable samples per identity and 18/46 identities with
+≤2; the store manifest instead has a median of 2 enrollments and 27/46 with
+≤2. Do not treat these two counts as interchangeable.
+
+Panels A and B use the same paired cohort: **607 held-out samples**, each with
+at least six other labeled reference samples. Each held-out sample has equal
+weight at every k. This excludes thin profiles from the main comparison, so
+the curve describes well-covered identities, not the 27 thin store profiles.
+
+**Stability vs k** (held-out audio vs k other labeled samples; no competitors):
+
+| k | n | mean cos | p10 |
+|---|---:|---:|---:|
+| 1 | 607 | 0.761 | 0.628 |
+| 2 | 607 | 0.808 | 0.681 |
+| 3 | 607 | 0.825 | 0.713 |
+| 4 | 607 | 0.834 | 0.714 |
+| 5 | 607 | 0.839 | 0.722 |
+| 6 | 607 | 0.844 | 0.732 |
+
+On this paired cohort, k=3 captures about **77%** of the k=1→6 similarity gain.
+
+**Closed-set recognition in the labeled archive.** Competitor centroids use all
+available labeled samples outside the held-out session; they are not limited to
+the production store's `n_samples`. Thresholds: suggest=0.70, auto=0.80.
+“Suggest” and “auto” are rates at which the best candidate falls in those
+production score bands; “auto P” is precision among auto-threshold cases,
+averaged over held-out samples with at least one such match. “P n” is the count
+of held-out samples used for that precision value. This contains known
+identities only; false acceptance of an unenrolled voice is not measured.
+
+| k | cos truth | margin | top-1 | suggest | auto | auto P | P n |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.761 | 0.245 | 94.9% | 28.2% | 49.7% | 99.8% | 525 |
+| 2 | 0.808 | 0.292 | 97.9% | 20.5% | 67.0% | 99.8% | 538 |
+| 3 | 0.825 | 0.309 | 98.4% | 16.4% | 74.1% | 99.8% | 535 |
+| 4 | 0.834 | 0.318 | 98.4% | 12.9% | 78.2% | 99.8% | 536 |
+| 5 | 0.839 | 0.323 | 98.6% | 12.1% | 79.4% | 99.8% | 534 |
+| 6 | 0.844 | 0.327 | 98.8% | 11.4% | 80.7% | 99.8% | 533 |
+
+On this paired cohort, k=1→3 moves the auto-score rate from 49.7% to 74.1%
+(+24.4 points) and top-1 from 94.9% to 98.4%. This supports testing a
+three-reference target, but does **not** quantify the expected gain for thin
+profiles: those cases are excluded by the six-reference cohort requirement.
+The 27 profiles with ≤2 store enrollments remain an operational priority, not
+a measured +24-point improvement claim.
+
+**Maximum-budget crop-spreading probe** (12 identities with ≥11 labeled
+samples; whole crop embeddings cannot be shortened after inference):
+
+| upper budget | 1 session | 2 | 3 | 5 | 8 |
+|---|---:|---:|---:|---:|---:|
+| 15 s | 0.667 / 14 s (n=1691) | 0.625 / 8 s (n=1350) | 0.586 / 6 s (n=1396) | 0.479 / 5 s (n=1290) | 0.368 / 3 s (n=1491) |
+| 30 s | 0.724 / 25 s (n=2308) | 0.722 / 21 s (n=2150) | 0.682 / 15 s (n=2018) | 0.625 / 11 s (n=1700) | 0.551 / 7 s (n=1813) |
+| 60 s | 0.763 / 50 s (n=2308) | 0.788 / 52 s (n=2308) | 0.795 / 48 s (n=2291) | 0.751 / 33 s (n=2118) | 0.694 / 21 s (n=2061) |
+
+Each cell is mean cosine / mean seconds actually used / sample count. These
+are upper bounds, not equal-duration budgets: at 15 s, the 8-session split
+uses only 3 s on average versus 14 s for one session. The scores therefore are
+not comparable across splits and **do not show that spreading crops is better**.
+A valid test must re-embed crops sized to the allocated duration or compare
+only cases with matched actual seconds. Keep production crop selection
+unchanged until then.
+
+**§9.6's conclusion was too strong.** It called enrollment breadth "the
+binding constraint" and implied enrolling thin centroids would have prevented
+the `20261001_100652` miss. Tested directly on Cody's six sessions, that
+session scores **0.427 / 0.450 / 0.457 / 0.464 against his own centroid at
+k=1 / 2 / 3 / 5** — even a perfect 5-session reference stays below the 0.70
+suggest line. A session that worked the same day climbs 0.756 → 0.900. So
+there are two separate findings:
+
+1. More reference samples improve the matched 607-case archive cohort, but
+      this run does not quantify the expected gain for the 27 thin store profiles.
+2. `20261001_100652` is an acoustic outlier for Cody at *any* reference size
+      (3 crops, 65 s, unlike his other sessions). No reference depth fixes it —
+      the same class as the one genuinely merged cluster in §9.5.
+
+The average gain cannot be applied to the specific miss that started this.
+
+**Method notes that mattered:**
+
+- `enroll` is **not a flat mean** — it re-normalizes at every step
+  (`normalize(c*n + v)`, `voiceid.py:313`), which makes the centroid
+  order-dependent. An earlier harness normalized once at the end; the test
+  caught it. Pools are sorted by session id for reproducibility.
+- **A real hang.** `subsets()` built the full `itertools.combinations` list
+  before sampling; for a 91-session identity at k=45 that is ~10²⁶ tuples. It
+  froze the process and killed the terminal. Now samples by rejection with
+  lazy dedup, pinned by
+  `test_huge_combination_space_does_not_explode`.
+- **The first bucketing measured the wrong people.** Requiring ≥11 sessions
+  per identity (to hold the candidate set fixed) selected exactly the 12
+  well-recorded identities, where k=1→4 is flat (0.867 → 0.868) — the thin
+  identities were excluded by construction. The corrected Panel B now uses a
+  paired cohort and excludes the held-out session from every identity, but its
+  competitor centroids still use all labeled archive samples, not production
+  store counts.
+- **Panel C is not budget-matched.** Whole crop vectors cannot be shortened;
+  the harness now reports seconds actually used and labels the budget as an
+  upper bound. The current output is inconclusive about crop spreading.
+- Embeddings are cached (`--cache`) on model, caps and session list: ~5 min of
+  CPU once, then instant.
+
+Review follow-up full suite: **387 passed, 1 skipped** (macOS end-to-end).

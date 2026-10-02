@@ -220,7 +220,10 @@ def run_judge(judge_entry: str, cfg: Config, md_text: str, summary_md: str,
         model=model, base_url=base_url, api_key_env=api_key_env,
         extra_headers=headers,
     )
-    prompt = JUDGE_PROMPT.format(
+    from jarvis.skills import load_skill
+
+    judge_skill = load_skill("judge", fallback_prompt=JUDGE_PROMPT)
+    prompt = judge_skill.render_system(
         transcript=md_text[:120_000],
         summary=summary_md[:8000],
         structured=json.dumps(structured, ensure_ascii=False, indent=1)[:8000],

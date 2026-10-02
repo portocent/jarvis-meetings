@@ -39,8 +39,20 @@ jobs:
           else
             uv pip sync --python .venv/bin/python requirements/base.lock
           fi
-          # pytest is a dev dependency (requirements-dev.txt), not in the lock.
-          uv pip install --python .venv/bin/python "pytest>=8.0"
+          # Dev dependencies (pytest, ruff)
+          uv pip install --python .venv/bin/python -r requirements-dev.txt
+
+      - name: Lint refactored modules
+        run: |
+          # Lint every package the refactor touched, not just the new ones:
+          # export_obsidian.py is the backwards-compat facade and the most
+          # regression-prone file in the repo.
+          .venv/bin/ruff check \
+            jarvis/skills jarvis/commands jarvis/obsidian jarvis/pipelines \
+            jarvis/export_obsidian.py \
+            tests/test_skills.py tests/test_cli_parser.py \
+            tests/test_query_planner.py tests/test_run_skill.py \
+            tests/test_export_obsidian_crosssession.py
 
       - name: Run tests
         run: |

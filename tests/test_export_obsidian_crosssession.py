@@ -21,7 +21,6 @@ from jarvis.export_obsidian import (
     _meetings_for_topic,
 )
 
-
 # ---------------------------------------------------------------------------
 # Fixture: a small in-memory meeting list
 # ---------------------------------------------------------------------------
@@ -215,6 +214,68 @@ class TestMeetingsForDate:
 
     def test_unknown_date_returns_empty(self, meetings: list[MeetingRef]) -> None:
         assert _meetings_for_date(meetings, "2099-01-01") == []
+
+    def test_missing_started_at_is_not_hoisted_to_top_of_day(
+        self, meetings: list[MeetingRef]
+    ) -> None:
+        """Regression: a meeting with no `started_at` must NOT lead the day.
+
+        Recovered / migrated sessions can lack `started_at`. Sorting on
+        `(started_at or "", session_id)` sorts the empty string before
+        every ISO timestamp ("") so those meetings get hoisted to the
+        head of the daily note, misreporting the day's chronology.
+
+        The historical key is `(started_at or session_id)`, which keeps
+        the empty-timestamp entries grouped with the other non-ISO keys
+        and ordered deterministically among themselves.
+        """
+        undated_a = MeetingRef(
+            session_id="session_20260521_110000",
+            date="2026-05-21",
+            started_at="",
+            duration_s=60.0,
+            title="(untitled - 20260521_110000)",
+            wikilink_target="2026-05-21 (untitled - 20260521_110000)",
+        )
+        undated_b = MeetingRef(
+            session_id="session_20260521_120000",
+            date="2026-05-21",
+            started_at="",
+            duration_s=60.0,
+            title="(untitled - 20260521_120000)",
+            wikilink_target="2026-05-21 (untitled - 20260521_120000)",
+        )
+        out = _meetings_for_date([*meetings, undated_a, undated_b], "2026-05-21")
+        ids = [m.session_id for m in out]
+        assert len(ids) == 5
+
+        # The three timestamped meetings keep chronological order.
+        assert ids[:3] == [
+            "session_20260521_090000",
+            "session_20260521_140000",
+            "session_20260521_160000",
+        ]
+        # Undated ones are NOT first, and are deterministic among themselves.
+        assert ids[3:] == ["session_20260521_110000", "session_20260521_120000"]
+
+    def test_all_undated_meetings_still_sorted_deterministically(self) -> None:
+        refs = [
+            MeetingRef(
+                session_id=sid,
+                date="2026-05-21",
+                started_at="",
+                duration_s=1.0,
+                title="t",
+                wikilink_target="t",
+            )
+            for sid in ("session_20260521_160000", "session_20260521_090000")
+        ]
+        # Input order is deliberately reversed vs. expected output.
+        out = _meetings_for_date(refs, "2026-05-21")
+        assert [m.session_id for m in out] == [
+            "session_20260521_090000",
+            "session_20260521_160000",
+        ]
 
 
 # ---------------------------------------------------------------------------

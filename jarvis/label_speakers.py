@@ -422,6 +422,7 @@ class Labeler:
         self._cfg = cfg
         self._store: Any = None            # lazily-loaded VoiceStore (or None)
         self._session_embs: Any = None     # lazily-computed {speaker_id: vec}
+        self._session_crop_info: dict[str, tuple[int, float]] = {}
         # Voice-match hints per speaker_id from the startup auto-assign pass:
         # {sid: (canonical, score, applied)}. `applied` = pre-filled into the
         # mapping (>= threshold); otherwise it's a medium-confidence suggestion.
@@ -864,6 +865,7 @@ class Labeler:
         if self._session_embs is not None:
             return self._session_embs
         self._session_embs = {}
+        self._session_crop_info = {}
         if self._cfg is None:
             return self._session_embs
         try:
@@ -883,9 +885,11 @@ class Labeler:
             )
             embedder = VoiceEmbedder(vc)
             self._session_embs = embedder.embed_speakers(self.others_wav, intervals)
+            self._session_crop_info = embedder.last_crops.copy()
         except Exception as e:
             self.console.print(f"[dim]  (voice-print unavailable: {e})[/]")
             self._session_embs = {}
+            self._session_crop_info = {}
         return self._session_embs
 
     def _default_suggestions(self, sp: SpeakerInfo, sample_text: str) -> None:
@@ -1001,7 +1005,7 @@ class Labeler:
             return
         vcfg = self._cfg.diarize.voiceid
         try:
-            from .voiceid import VoiceStoreModelMismatch
+            from .voiceid import THIN_EVIDENCE_CROPS, VoiceStoreModelMismatch
 
             try:
                 store.check_model(vcfg.model)
@@ -1015,6 +1019,7 @@ class Labeler:
 
             applied: list[tuple[str, str, float]] = []
             suggested: list[tuple[str, str, float]] = []
+            best_miss: tuple[str, str, float] | None = None
             for sp in unnamed:
                 # The diarizer's `SPEAKER_UNKNOWN` is the cluster of
                 # words/segments pyannote couldn't attribute — frequently
@@ -1041,6 +1046,8 @@ class Labeler:
                 elif score >= vcfg.suggest_threshold:
                     self._voice_hint[sp.id] = (canonical, score, False)
                     suggested.append((sp.id, canonical, score))
+                elif best_miss is None or score > best_miss[2]:
+                    best_miss = (sp.id, canonical, score)
 
             if applied:
                 write_speakers_toml(
@@ -1059,6 +1066,22 @@ class Labeler:
                         f"(voiceid {score:.2f}) [dim]— confirm below[/]"
                     )
                 self.console.print()
+            if best_miss is not None:
+                # Keep the closest miss visible even if another speaker matched.
+                sid, name, score = best_miss
+                line = (
+                    f"🔎 voice fingerprinting: nothing cleared the suggest "
+                    f"threshold — closest was {sid} → {name} at {score:.2f} "
+                    f"(needs {vcfg.suggest_threshold:.2f})"
+                )
+                n_crops, crops_seconds = self._session_crop_info.get(sid, (0, 0.0))
+                if 0 < n_crops <= THIN_EVIDENCE_CROPS:
+                    line += (
+                        f" — thin evidence: {n_crops} crop"
+                        f"{'' if n_crops == 1 else 's'}/{crops_seconds:.0f}s"
+                    )
+                line += f" · {len(store.entries)} enrolled"
+                self.console.print(f"[dim]{line}[/]")
         except Exception as e:  # best-effort; never block labeling
             self.console.print(f"[dim](voice auto-assign skipped: {e})[/]")
 

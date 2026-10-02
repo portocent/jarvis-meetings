@@ -57,6 +57,7 @@ from jarvis.llm import (
     LLMTransportError,
     make_client,
 )
+from jarvis.skills import load_skill
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,7 @@ def plan_query(
     *,
     sessions_root: Path | None = None,
     max_known_sessions: int = 20,
+    client: Any = None,
 ) -> QueryPlan:
     """Ask the configured LLM to plan retrieval for ``question``.
 
@@ -270,24 +272,38 @@ def plan_query(
     known = _format_known_sessions(sessions_root, limit=max_known_sessions)
     people = _format_known_people(cfg)
 
-    template = (cfg.rag.planner_system_prompt or _DEFAULT_PLANNER_PROMPT).strip()
-    system_prompt = template.format(
-        today_date=today.isoformat(),
-        yesterday_date=yesterday.isoformat(),
-        week_ago_date=week_ago.isoformat(),
-        month_start=month_start,
-        month_end_estimate=month_end,
-        weekday=today.strftime("%A"),
-        known_sessions=known,
-        known_people=people,
-    )
+    planner_skill = load_skill("query_planner", fallback_prompt=_DEFAULT_PLANNER_PROMPT)
+    if cfg.rag.planner_system_prompt:
+        template = cfg.rag.planner_system_prompt.strip()
+        system_prompt = template.format(
+            today_date=today.isoformat(),
+            yesterday_date=yesterday.isoformat(),
+            week_ago_date=week_ago.isoformat(),
+            month_start=month_start,
+            month_end_estimate=month_end,
+            weekday=today.strftime("%A"),
+            known_sessions=known,
+            known_people=people,
+        )
+    else:
+        system_prompt = planner_skill.render_system(
+            today_date=today.isoformat(),
+            yesterday_date=yesterday.isoformat(),
+            week_ago_date=week_ago.isoformat(),
+            month_start=month_start,
+            month_end_estimate=month_end,
+            weekday=today.strftime("%A"),
+            known_sessions=known,
+            known_people=people,
+        )
 
     t0 = time.monotonic()
-    try:
-        client = make_client(cfg)
-    except (LLMConfigError, LLMAuthError) as e:
-        logger.info("Query planner skipped (LLM not configured: %s)", e)
-        return QueryPlan(query=question, used_planner=False)
+    if client is None:
+        try:
+            client = make_client(cfg)
+        except (LLMConfigError, LLMAuthError) as e:
+            logger.info("Query planner skipped (LLM not configured: %s)", e)
+            return QueryPlan(query=question, used_planner=False)
 
     user_prompt = f'User question:\n"""\n{question.strip()}\n"""\n\nOutput the JSON plan now:'
 

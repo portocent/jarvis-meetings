@@ -108,8 +108,13 @@ class TranscribedSegment:
     text: str
     lang: str
     timestamp: str
-    no_speech_prob: float
-    avg_logprob: float
+    # Decoder signals. `None` means "this pipeline did not report it", which is
+    # NOT the same as 0.0 (= measured, fully confident). The WhisperX re-pass
+    # reports avg_logprob but never no_speech_prob, and the live backends
+    # report both — collapsing the two states made every metrics histogram
+    # read as 100% confidence on the WhisperX path.
+    no_speech_prob: float | None
+    avg_logprob: float | None
     # Anonymous or named ID produced by diarization (e.g. "SPEAKER_00" or "Carlos").
     # None until diarization has run on the session.
     speaker_id: str | None = None

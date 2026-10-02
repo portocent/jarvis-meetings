@@ -34,15 +34,20 @@ from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from .capture import measure_wav_levels
 from .diarize import (
     DIARIZER_UNKNOWN_ID,
     SPEAKERS_TOML_SUFFIX,
     SpeakerProfile,
+    as_float_or_none,
     is_diarizer_unknown_id,
 )
 from .transcribe import TranscribedSegment
+
+if TYPE_CHECKING:
+    from .config import AudioConfig
 
 
 # ---------- Session directory resolution (legacy + nested) ----------
@@ -145,24 +150,43 @@ def migrate_session_to_nested(
 _AVG_LOGPROB_BINS: tuple[float, ...] = (-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0)
 _NO_SPEECH_BINS: tuple[float, ...] = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)
 
+# A segment is "low confidence" when the decoder's mean token log-probability
+# falls below this. Segments whose pipeline never reported avg_logprob (None)
+# are NOT flagged: absence of a measurement is not evidence of a bad decode.
+LOW_CONF_LOGPROB = -1.0
+
+
+def is_low_confidence(seg: TranscribedSegment) -> bool:
+    """True when `seg` was decoded below `LOW_CONF_LOGPROB`."""
+    return seg.avg_logprob is not None and seg.avg_logprob < LOW_CONF_LOGPROB
+
 
 def _bin_label(low: float, high: float) -> str:
     """Human-readable label for a '[low,high)' bin."""
     return f"[{low:.2f},{high:.2f})"
 
 
-def _histogram(values: list[float], edges: tuple[float, ...]) -> dict[str, int]:
+def _histogram(values: list[float | None], edges: tuple[float, ...]) -> dict[str, int] | None:
     """Count how many values fall into each bin defined by `edges`.
 
     Includes '<= edges[0]' and '> edges[-1]' bins so outliers are not lost.
+
+    Returns None when no pipeline reported this signal at all (every value
+    is None). A WhisperX session reports avg_logprob but never
+    no_speech_prob, and binning its absent values as 0.0 produced a
+    histogram asserting "100% of segments fully confident" — worse than
+    no reading, because it looks like data.
     """
+    measured = [v for v in values if v is not None]
+    if not measured:
+        return None
     if not edges:
         return {}
     out: dict[str, int] = {f"<={edges[0]:.2f}": 0}
     for i in range(len(edges) - 1):
         out[_bin_label(edges[i], edges[i + 1])] = 0
     out[f">{edges[-1]:.2f}"] = 0
-    for v in values:
+    for v in measured:
         if v <= edges[0]:
             out[f"<={edges[0]:.2f}"] += 1
             continue
@@ -182,7 +206,11 @@ def write_metrics(
     capture_metrics: dict[str, dict[str, float | int]],
     transcriber_metrics: dict[str, Any],
     session_id: str,
-    duration_s: float,
+duration_s: float,
+    whisperx_timings: dict[str, dict[str, float]] | None = None,
+    master_wavs: dict[str, Path] | None = None,
+    audio_cfg: "AudioConfig | None" = None,
+    dead_stream: dict[str, Any] | None = None,
 ) -> Path:
     """Write `session_*.metrics.json` with the session's consolidated stats.
 
@@ -191,10 +219,29 @@ def write_metrics(
       - vad: silence_ratio and per-stream chunker health
       - audio: per-stream RMS stats
       - hallucinations: total + breakdown by blacklist pattern
+      - repass: per-stream WhisperX wall clock + realtime factor (only when
+        the whisperx backend ran; it used to be printed to stderr only)
+
+    Streams the chunker never touched (`--mode single` writes master WAVs
+    with no VAD at all) are back-filled from the WAV itself, because a
+    reported `peak_rms: 0.0` has to mean "this stream is silent", never
+    "nothing measured it".
     """
-    avg_logprobs = [s.avg_logprob for s in segments]
-    no_speech_probs = [s.no_speech_prob for s in segments]
-    low_conf = sum(1 for v in avg_logprobs if v < -1.0)
+    capture_metrics = dict(capture_metrics)
+    if audio_cfg is not None:
+        for label, wav_path in (master_wavs or {}).items():
+            entry = capture_metrics.setdefault(label, {})
+            if entry.get("frames_total"):
+                continue  # chunker ran; its numbers are the live ones
+            scanned = measure_wav_levels(wav_path, audio_cfg)
+            if scanned is not None:
+                entry.update(scanned)
+            else:
+                entry["source"] = "unavailable"
+    avg_logprobs: list[float | None] = [s.avg_logprob for s in segments]
+    no_speech_probs: list[float | None] = [s.no_speech_prob for s in segments]
+    measured_lp = [v for v in avg_logprobs if v is not None]
+    low_conf = sum(1 for v in measured_lp if v < -1.0)
 
     data: dict[str, Any] = {
         "session_id": session_id,
@@ -203,6 +250,10 @@ def write_metrics(
         "whisper": {
             "avg_logprob_histogram": _histogram(avg_logprobs, _AVG_LOGPROB_BINS),
             "no_speech_prob_histogram": _histogram(no_speech_probs, _NO_SPEECH_BINS),
+            "segments_with_avg_logprob": len(measured_lp),
+            "segments_with_no_speech_prob": sum(
+                1 for v in no_speech_probs if v is not None
+            ),
             "low_confidence_count": low_conf,
             "temperature_fallback_count": transcriber_metrics.get(
                 "temperature_fallback_count", 0
@@ -213,21 +264,39 @@ def write_metrics(
         },
         "vad": {
             label: {
-                "silence_ratio": cap["silence_ratio"],
-                "active_s": cap["active_s"],
-                "chunks_emitted": cap["chunks_emitted"],
-                "chunks_at_max_cap": cap["chunks_at_max_cap"],
-                "avg_chunk_duration_ms": cap["avg_chunk_duration_ms"],
+                "silence_ratio": cap.get("silence_ratio"),
+                "active_s": cap.get("active_s"),
+                "chunks_emitted": cap.get("chunks_emitted"),
+                "chunks_at_max_cap": cap.get("chunks_at_max_cap"),
+                "avg_chunk_duration_ms": cap.get("avg_chunk_duration_ms"),
+                "source": cap.get("source", "vad"),
             }
             for label, cap in capture_metrics.items()
         },
         "audio": {
             label: {
-                "peak_rms": cap["peak_rms"],
-                "rms_mean": cap["rms_mean"],
-                "rms_p50": cap["rms_p50"],
-                "rms_p95": cap["rms_p95"],
-                "frames_total": cap["frames_total"],
+                "peak_rms": cap.get("peak_rms"),
+                "rms_mean": cap.get("rms_mean"),
+                "rms_p50": cap.get("rms_p50"),
+                "rms_p95": cap.get("rms_p95"),
+                "p99_9": cap.get(
+                    "p99_9", None if cap.get("source") == "unavailable" else 0
+                ),
+                "frames_total": cap.get("frames_total"),
+                "source": cap.get("source", "vad"),
+                # Only meaningful when the levels came from a WAV scan: the
+                # live chunker has no per-sample view, so these are absent
+                # rather than reported as zero (zero would read as "no
+                # clipping", which is a claim it cannot support).
+                **(
+                    {
+                        "clipped_pct": cap["clipped_pct"],
+                        "clip_runs": cap["clip_runs"],
+                        "longest_clip_ms": cap["longest_clip_ms"],
+                    }
+                    if cap.get("source") == "wav_scan"
+                    else {}
+                ),
             }
             for label, cap in capture_metrics.items()
         },
@@ -241,6 +310,19 @@ def write_metrics(
         },
         "languages": dict(Counter(s.lang for s in segments)),
     }
+
+    if whisperx_timings:
+        data["repass"] = {
+            "backend": "whisperx",
+            "streams": dict(sorted(whisperx_timings.items())),
+        }
+
+    if dead_stream:
+        # Persisted so the harness can trend how often this happens; the
+        # signal is also checkable after the fact from `audio.<stream>`:
+        # a monitor with peak 0 but a live mic had nothing to loop back.
+        data["capture_fault"] = dict(dead_stream)
+        data["capture_fault"]["watched_stream"] = "monitor"
 
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
@@ -342,7 +424,7 @@ class SessionWriter:
             n = len(self.segments)
             you = sum(1 for s in self.segments if s.speaker == "you")
             others = sum(1 for s in self.segments if s.speaker == "others")
-            low = sum(1 for s in self.segments if s.avg_logprob < -1.0)
+            low = sum(1 for s in self.segments if is_low_confidence(s))
         return {"total": n, "you": you, "others": others, "low_conf": low}
 
     def finalize(self) -> dict[str, Path]:
@@ -452,7 +534,7 @@ class SessionWriter:
     def _write_md(self, f, segs: list[TranscribedSegment]) -> None:
         md = self.metadata
         n_segs = len(segs)
-        n_lowconf = sum(1 for s in segs if s.avg_logprob < -1.0)
+        n_lowconf = sum(1 for s in segs if is_low_confidence(s))
         you_count = sum(1 for s in segs if s.speaker == "you")
         others_count = sum(1 for s in segs if s.speaker == "others")
         duration = float(md.get("duration_s", segs[-1].end if segs else 0.0))
@@ -532,7 +614,7 @@ class SessionWriter:
                 last_key = key
             f.write(f"`[{format_hms(s.start)}]` **{key}**: {s.text}\n")
 
-        flags = [s for s in segs if s.avg_logprob < -1.0]
+        flags = [s for s in segs if is_low_confidence(s)]
         if flags:
             f.write("\n## Quality flags\n\n")
             f.write("Segments with avg_logprob < -1.0 (review before citing):\n\n")
@@ -590,8 +672,8 @@ def re_finalize_session(
             text=s.get("text", ""),
             lang=s.get("lang", ""),
             timestamp=s.get("timestamp", ""),
-            no_speech_prob=float(s.get("no_speech_prob", 0.0)),
-            avg_logprob=float(s.get("avg_logprob", 0.0)),
+            no_speech_prob=as_float_or_none(s.get("no_speech_prob")),
+            avg_logprob=as_float_or_none(s.get("avg_logprob")),
             speaker_id=s.get("speaker_id"),
         )
         for s in raw_segments

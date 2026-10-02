@@ -16,8 +16,11 @@ meetings.
 - **Audio pre-processing** in ffmpeg (`highpass → afftdn → dynaudnorm`)
   tuned for heterogeneous accents and far-field voices on calls.
 - **Custom vocabulary** (`proper_nouns`): names and domain-specific terms
-  injected into the `initial_prompt` to recognize words in another language
-  (e.g. "Jacobo" on an English call) without polluting the output.
+  that bias decoding — via Whisper's `initial_prompt` in the live pass, and
+  via faster-whisper's native `hotwords` when the WhisperX re-pass is on
+  (where it is the only channel that reaches the final transcript, since
+  the live pass is discarded). `tools/eval_transcription.py` ranks the names
+  your own sessions actually get wrong.
 - **Post-Whisper anti-hallucination filter**: drops signature phrases from
   the subtitle dataset ("Subtitles by …", "Thanks for watching", "♪").
 - **External configuration** at `~/.config/jarvis/config.toml` (XDG-aware)
@@ -101,26 +104,52 @@ jarvis/
 │   ├── label_speakers.py     # interactive TUI for --label-speakers
 │   ├── voiceid.py            # §3.9B voice fingerprinting: VoiceStore + auto-match + --learn-voices
 │   ├── people.py             # ~/.config/jarvis/people.toml catalog + alias resolver
-│   ├── export_obsidian.py    # --export-obsidian / --export-obsidian-all (§5.20)
+│   ├── skills/               # Markdown skills layer (prompts + schemas)
+│   │   ├── loader.py         #   layer-aware resolver (~/.config/jarvis/skills/ override)
+│   │   ├── summarize.md      #   meeting summary, decisions, actions, topics
+│   │   ├── architecture.md   #   architecture brief, risks, tasks, questions
+│   │   ├── topic_synthesis.md#   living-topic synthesis across meetings
+│   │   ├── ask.md            #   RAG assistant prompt with exact citations
+│   │   ├── query_planner.md  #   NL-to-filter query planner
+│   │   └── judge.md          #   LLM-as-a-judge faithfulness evaluator
+│   ├── commands/             # modular CLI command dispatchers
+│   │   ├── sessions.py       #   --list-sessions, --set-title, --migrate, --re-finalize
+│   │   ├── people.py         #   --list-people, --recompute-people
+│   │   ├── voiceid.py        #   --learn-voices, --list-voices, --forget-voice
+│   │   ├── obsidian.py       #   --export-obsidian, --export-obsidian-all, architecture
+│   │   ├── ai.py             #   --summarize, --architecture, --ask, --search, --run-skill
+│   │   └── diarize.py        #   --reprocess-whisperx, --reprocess-pyannote
+│   ├── obsidian/             # modular Obsidian vault exporter
+│   │   ├── paths.py          #   vault layout and filename sanitization
+│   │   ├── managed.py        #   managed HTML comment markers and checkbox preservation
+│   │   ├── wikilinks.py      #   participant wikilink resolution and rewriting
+│   │   └── index.py          #   cross-session MeetingRef index and daily stats
+│   ├── export_obsidian.py    # facade re-exporting obsidian/ for backwards compatibility
 │   ├── llm/                  # AI layer (§5.17): provider-agnostic client
 │   │   ├── client.py         #   LLMClient ABC + Response + 5 exceptions
-│   │   ├── openai_compat.py  #   OpenAICompatibleClient (covers OpenAI /
-│   │   │                     #   OpenRouter / Ollama / vLLM / LM Studio)
+│   │   ├── openai_compat.py  #   OpenAICompatibleClient (covers OpenAI / OpenRouter / Ollama)
 │   │   ├── presets.py        #   16 built-in LLMPresets + resolver
-│   │   ├── mock.py           #   MockLLMClient (deterministic, for iteration)
+│   │   ├── mock.py           #   MockLLMClient (deterministic, for tests)
 │   │   └── audit.py          #   append-only JSONL log of every call
 │   ├── pipelines/            # post-session pipelines (§5.18+)
-│   │   ├── summarize.py      #   summary.md + decisions.json + action_items.json + topics.json
-│   │   ├── ask.py            #   §5.19: RAG retrieval → LLM → answer + sources
-│   │   └── query_planner.py  #   §5.19: NL → typed filters (LLM query planner)
+│   │   ├── summarize.py      #   meeting summary coordinator and JSON validator
+│   │   ├── architecture.py   #   architecture analysis pass
+│   │   ├── topic_synthesis.py#   living synthesis updates across topics
+│   │   ├── retries.py        #   exponential backoff on transient HTTP 5xx errors
+│   │   ├── ask.py            #   RAG retrieval → LLM → answer + sources
+│   │   └── query_planner.py  #   NL → typed filters (LLM query planner)
 │   ├── rag/                  # cross-session RAG (§5.19): LEANN wrapper
 │   │   ├── chunker.py        #   structure-aware chunks per session
 │   │   ├── index.py          #   bootstrap / append / rebuild
 │   │   ├── search.py         #   typed results + prompt-ready formatter
 │   │   └── transcripts.py    #   wide-mode loader: full transcripts + filters
-│   └── cli.py                # argparse + orchestration
-├── tests/                    # pytest suite (197 tests, see "Running tests")
+│   └── cli.py                # argparse + orchestration router
+├── tests/                    # pytest suite (254 tests, see "Running tests")
 │   ├── conftest.py           # fixtures: tmp vault, session_factory, people catalog
+│   ├── test_skills.py        # skills loader and markdown prompt rendering
+│   ├── test_run_skill.py     # generic skill runner execution
+│   ├── test_cli_parser.py    # CLI flags, mutual exclusions, and preset overrides
+│   ├── test_query_planner.py # retrieval planner heuristics with MockLLMClient
 │   ├── test_export_obsidian_*.py  # exporter coverage (helpers / managed / wikilink / stats / e2e)
 │   ├── test_detect_macos_devices.py  # avfoundation parsing + device-name resolution
 │   └── test_macos_audio.py   # Multi-Output creation + session output switcher
@@ -128,22 +157,25 @@ jarvis/
 │   ├── doctor.py             # environment diagnostics (Python/CUDA/deps + macOS audio chain)
 │   ├── jarvis_audio_helper.swift  # macOS CoreAudio helper (compiled on demand)
 │   ├── run_whisperx.py       # official subprocess used by diarize_whisperx
-│   ├── spike_whisperx.py     # standalone runner for spikes
-│   └── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
-├── requirements/
-│   ├── base.in / base.lock   # Python deps + WhisperX (versioned in git)
-│   ├── cuda.in / cuda.lock   # CUDA libs (optional, override)
-│   └── README.md             # compile → sync workflow
-├── requirements-dev.txt      # pytest + dev tooling (not needed at runtime)
-├── pytest.ini                # pytest config (pythonpath=., markers)
-├── scripts/
-│   ├── setup.sh              # idempotent cross-platform bootstrap
-│   ├── setup-macos.sh        # macOS extras: brew stack + hotkey launcher
-│   └── jarvis-record-macos   # global-hotkey recorder (skhd/Raycast)
+│   ├── compare_llm.py        # benchmark LLM models on real session pipelines
+│   ├── compare_models.py     # benchmark Whisper large-v3 vs medium vs small
+│   ├── spike_whisperx.py     # standalone WhisperX runner over any WAV
+│   └── eval_voiceid_loo.py   # leave-one-out evaluation for voice fingerprinting
 ├── docker/
 │   ├── Dockerfile.test-cpu   # validate reproducibility without GPU
 │   ├── Dockerfile.test-gpu   # validate with NVIDIA
 │   └── test-reproducibility.sh
+├── requirements/
+│   ├── base.in / base.lock   # Python deps + WhisperX (versioned in git)
+│   ├── cuda.in / cuda.lock   # CUDA libs (optional, override)
+│   └── README.md             # compile → sync workflow
+├── requirements-dev.txt      # pytest + ruff (developer tooling)
+├── pyproject.toml            # standard PEP 518/621 packaging, pytest & ruff config
+├── CONTRIBUTING.md           # guide for contributors and skill authors
+├── scripts/
+│   ├── setup.sh              # idempotent cross-platform bootstrap
+│   ├── setup-macos.sh        # macOS extras: brew stack + hotkey launcher
+│   └── jarvis-record-macos   # global-hotkey recorder (skhd/Raycast)
 ├── config.example.toml       # exhaustive reference for every field
 ├── JARVIS_ROADMAP.md         # improvements checklist
 └── README.md
@@ -230,9 +262,18 @@ The 10 you actually need. The full cheat sheet lives at the bottom in
 | Name the speakers after a meeting (TUI) | `./jarvis-cli --label-speakers <id>` |
 | Rename a session after the fact | `./jarvis-cli --set-title <id> --title "Sprint Retro Q3"` |
 | List sessions with status (triage the backlog) | `./jarvis-cli --list-sessions` |
+| List available LLM skills in Markdown | `./jarvis-cli --list-skills` |
+| Run a community Markdown skill on a session | `./jarvis-cli --run-skill <skill> <id>` |
 | LLM summary of a session | `./jarvis-cli --summarize <id>` |
 | Ask questions across ALL meetings (RAG) | `./jarvis-cli --ask "qué decidimos hoy?"` |
 | Diagnose anything that "doesn't work" | `.venv/bin/python tools/doctor.py` |
+
+> **Note on `--run-skill`**: it is a *generic prompt runner* — it renders the
+> skill, makes one LLM call, and writes the raw response to
+> `<session_id>.<skill>.md`. It does **no schema validation** and writes no
+> side artifacts. For the built-in skills always prefer the dedicated flags
+> (`--summarize`, `--architecture`), which validate the JSON payload and emit
+> `.decisions.json` / `.action_items.json` / `.topics.json`.
 
 ## Compatibility
 

@@ -52,388 +52,52 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
-from .people import (
-    Person,
-    default_people_path,
-    is_unknown_label,
-    load_people,
-    resolve_canonical,
+from .obsidian.index import (
+    DailyStats,
+    MeetingRef,
+    _build_meeting_ref,
+    _collect_daily_stats,
+    _date_from_session_id,
+    _format_hms,
+    _load_json_list,
+    _load_json_object,
+    _load_meeting_index,
+    _load_session_topics,
+    _load_speakers_toml,
+    _meeting_title_for_ref,
+    _meetings_for_date,
+    _meetings_for_person,
+    _meetings_for_topic,
+    _yaml_list,
+    _yaml_str,
 )
+from .obsidian.managed import (
+    _TASK_LINE_RE,
+    _managed_markers,
+    _preserve_checked_states,
+    _replace_managed_section,
+)
+from .obsidian.paths import (
+    ExportPaths,
+    ObsidianExportError,
+    _safe_filename,
+    _safe_wikilink_text,
+    resolve_paths,
+)
+from .obsidian.wikilinks import (
+    Participant,
+    _embed_transcript,
+    _extended_name_lookup,
+    _extract_transcript_block,
+    _name_to_participant_index,
+    _resolve_participants,
+    _wikilink,
+    _wikilink_name,
+    _wikilink_names_in_text,
+    _wikilink_transcript,
+)
+from .people import Person, default_people_path, load_people
 from .storage import resolve_session_dir
-
-
-# ---------- Errors ----------
-
-
-class ObsidianExportError(Exception):
-    """Raised on unrecoverable export errors (vault missing, IO failure)."""
-
-
-# ---------- Path resolution ----------
-
-
-@dataclass
-class ExportPaths:
-    """All the directories the exporter writes into for one run.
-
-    Each is an absolute, expanded `Path`. The exporter creates any
-    missing parent directories at write time so a brand-new vault works
-    on first run.
-    """
-
-    vault_root: Path           # e.g. /home/me/obsidian_vault
-    jarvis_root: Path          # e.g. /home/me/obsidian_vault/Jarvis
-    meetings_dir: Path         # e.g. /home/me/obsidian_vault/Jarvis/Meetings
-    people_dir: Path           # e.g. /home/me/obsidian_vault/Jarvis/People
-    daily_dir: Path            # e.g. /home/me/obsidian_vault/Jarvis/Daily
-    # Empty Path("") means topic notes are disabled (config flag
-    # `topics_subdir = ""`). The exporter still writes the topics to
-    # meeting frontmatter + inline `**Topics:**` line; only the
-    # standalone `Topics/<Name>.md` notes are skipped.
-    topics_dir: Path           # e.g. /home/me/obsidian_vault/Jarvis/Topics
-    # Empty Path("") means standalone architecture notes are disabled
-    # (`architecture_subdir = ""`). Only written by --export-architecture.
-    architecture_dir: Path = Path()  # e.g. …/Jarvis/Architecture
-    # Empty Path("") means project hub notes are disabled
-    # (`projects_subdir = ""`). Maintained on every session export when
-    # the session touches topics mapped via `project_map`.
-    projects_dir: Path = Path()  # e.g. …/Jarvis/Projects
-
-
-def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths:
-    """Compute and return the full set of paths from config + CLI override.
-
-    Args:
-        cfg: loaded Jarvis config (uses `cfg.export.obsidian.*`).
-        vault_override: when non-empty, replaces `cfg.export.obsidian.vault_path`.
-            Comes from `--vault PATH` on the CLI; lets the user one-shot
-            export to a scratch vault for testing.
-
-    Raises:
-        ObsidianExportError: when the resolved vault_path is empty.
-    """
-    obs = cfg.export.obsidian
-    raw_vault = (vault_override or obs.vault_path or "").strip()
-    if not raw_vault:
-        raise ObsidianExportError(
-            "Obsidian vault path is empty. Set `[export.obsidian].vault_path` "
-            "in your config.toml or pass `--vault PATH` on the CLI."
-        )
-    vault_root = Path(raw_vault).expanduser().resolve()
-    jarvis_root = vault_root / obs.subfolder if obs.subfolder else vault_root
-    meetings_dir = jarvis_root / obs.meetings_subdir
-    people_dir = jarvis_root / obs.people_subdir
-    daily_dir = jarvis_root / obs.daily_subdir
-    # `topics_subdir = ""` is the documented way to disable topic
-    # notes; we model that as an empty Path() the upserter checks for.
-    topics_dir = (
-        jarvis_root / obs.topics_subdir if obs.topics_subdir else Path("")
-    )
-    architecture_dir = (
-        jarvis_root / obs.architecture_subdir
-        if obs.architecture_subdir
-        else Path("")
-    )
-    projects_dir = (
-        jarvis_root / obs.projects_subdir
-        if getattr(obs, "projects_subdir", "")
-        else Path("")
-    )
-    return ExportPaths(
-        vault_root=vault_root,
-        jarvis_root=jarvis_root,
-        meetings_dir=meetings_dir,
-        people_dir=people_dir,
-        daily_dir=daily_dir,
-        topics_dir=topics_dir,
-        architecture_dir=architecture_dir,
-        projects_dir=projects_dir,
-    )
-
-
-# ---------- Filename / wikilink sanitization ----------
-
-
-# Characters illegal on at least one major filesystem (Windows is the
-# strictest) plus a couple Obsidian dislikes inside wikilinks: '#' starts
-# a heading link, '[' / ']' break the [[…]] syntax, '|' is the alias
-# separator. We strip them from BOTH filenames and the visible part of
-# wikilinks so the same name renders consistently.
-_ILLEGAL_FS_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_ILLEGAL_LINK_CHARS = re.compile(r"[\[\]|#^]")
-_MULTI_SPACE = re.compile(r"\s+")
-
-
-def _safe_filename(name: str, *, fallback: str = "untitled") -> str:
-    """Render `name` as a safe filename component (no extension).
-
-    - Strips characters illegal on Windows / macOS / Linux.
-    - Collapses whitespace runs and trims edges.
-    - Removes trailing dots and spaces (Windows hates those).
-    - Replaces empty results with `fallback`.
-
-    Output is never empty and never contains a path separator, so the
-    caller can safely do `directory / (out + ".md")`.
-    """
-    cleaned = _ILLEGAL_FS_CHARS.sub("-", name or "")
-    cleaned = _MULTI_SPACE.sub(" ", cleaned).strip(" .")
-    return cleaned or fallback
-
-
-def _safe_wikilink_text(name: str) -> str:
-    """Strip characters that would corrupt an Obsidian `[[…]]` link."""
-    return _ILLEGAL_LINK_CHARS.sub("", name or "").strip()
-
-
-# ---------- Cross-session meeting index ----------
-
-
-@dataclass
-class MeetingRef:
-    """A pointer to one meeting note we either wrote or could write.
-
-    Used to populate the auto-generated lists inside `People/<X>.md`
-    ("here is every meeting where this person participated") and inside
-    `Daily/<YYYY-MM-DD>.md` ("here are the meetings of this day"). The
-    `wikilink_target` matches the meeting note filename without ".md"
-    so we can build `[[…]]` links that resolve in Obsidian.
-
-    `participants` carries canonical names (post-`people.toml`
-    resolution); the user themselves is recorded as the literal string
-    "You" so the lookup logic in `_meetings_for_person()` stays simple.
-    """
-
-    session_id: str
-    date: str                          # YYYY-MM-DD
-    started_at: str                    # ISO 8601 from metadata, possibly empty
-    duration_s: float
-    title: str                         # display title, with "(untitled - …)" fallback
-    wikilink_target: str               # filename-without-extension (e.g. "2026-05-21 Benny catchup")
-    participants: list[str] = field(default_factory=list)
-    # Lowercase-comparison list of topics tagged on this meeting.
-    # Source: the session's `.topics.json` (one of the artifacts
-    # written by `summarize_session()`). Empty when the session has
-    # not been re-summarized with the new topic-aware prompt yet.
-    topics: list[str] = field(default_factory=list)
-
-
-def _meeting_title_for_ref(session_id: str, raw_title: str) -> str:
-    """Mirror of the title rendered into the meeting filename.
-
-    Keeps wikilink targets and the visible titles in sync. Empty raw
-    titles become "(untitled - <short_id>)" so each untitled meeting
-    has a unique, stable label even when several happen on the same
-    day.
-    """
-    rt = (raw_title or "").strip()
-    if rt:
-        return rt
-    short_id = session_id.replace("session_", "")
-    return f"(untitled - {short_id})"
-
-
-def _load_session_topics(session_dir: Path, session_id: str) -> list[str]:
-    """Return the topics list persisted by `summarize_session()` for a session.
-
-    Reads `<session_dir>/<session_id>.topics.json`, which is a flat
-    JSON list of topic name strings. Tolerates:
-      - missing file (older sessions not yet re-summarized) → []
-      - corrupt / non-list JSON → [] with a swallowed error
-      - non-string entries → filtered out
-
-    Topics are stripped and de-duplicated case-insensitively so the
-    upstream graph stays clean even if the LLM emits "AWS migration"
-    and "AWS Migration" in the same response.
-    """
-    path = session_dir / f"{session_id}.topics.json"
-    if not path.exists():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(raw, list):
-        return []
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in raw:
-        if not isinstance(item, str):
-            continue
-        name = item.strip()
-        if not name:
-            continue
-        key = name.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(name)
-    return out
-
-
-def _build_meeting_ref(
-    entry: Any,
-    *,
-    sessions_root: Path | None = None,
-) -> MeetingRef:
-    """Build a MeetingRef from a `storage.SessionListEntry`.
-
-    `entry.participants` is already canonicalized through `people.toml`
-    by `list_sessions()` — we don't re-resolve here. The wikilink target
-    is computed the same way `_meeting_filename()` computes the file
-    name, minus the ".md" extension.
-
-    When `sessions_root` is provided, also loads the session's topics
-    list (best-effort) so the cross-session topic index can be built
-    without re-walking sessions later.
-    """
-    title = _meeting_title_for_ref(entry.session_id, entry.meeting_title)
-    date = entry.date or _date_from_session_id(entry.session_id) or "0000-00-00"
-    target = f"{date} {_safe_filename(title)}"
-    topics: list[str] = []
-    if sessions_root is not None:
-        try:
-            sdir = resolve_session_dir(
-                sessions_root, entry.session_id, must_exist=False
-            )
-            topics = _load_session_topics(sdir, entry.session_id)
-        except Exception:  # noqa: BLE001 — never let topic IO break list_sessions
-            topics = []
-    return MeetingRef(
-        session_id=entry.session_id,
-        date=date,
-        started_at=entry.started_at or "",
-        duration_s=float(entry.duration_s or 0.0),
-        title=title,
-        wikilink_target=target,
-        participants=list(entry.participants or []),
-        topics=topics,
-    )
-
-
-def _load_meeting_index(
-    sessions_root: Path,
-    people_path: Path,
-) -> list[MeetingRef]:
-    """Scan every session under `sessions_root` and return MeetingRefs.
-
-    Delegated to `storage.list_sessions()` so we reuse the exact same
-    title/date/participant resolution that powers `--list-sessions` —
-    including alias collapsing via the cross-session people catalog.
-    Sorted most-recent-first (matching `list_sessions()`'s contract).
-    """
-    from .storage import list_sessions
-
-    entries = list_sessions(sessions_root, people_path=people_path)
-    return [_build_meeting_ref(e, sessions_root=sessions_root) for e in entries]
-
-
-def _meetings_for_person(
-    meetings: list[MeetingRef],
-    canonical: str,
-) -> list[MeetingRef]:
-    """Return every meeting whose participants include `canonical`.
-
-    Case-insensitive match against the (already-canonicalized)
-    participant names. The "You" pseudo-participant is intentionally
-    excluded: the recorder is not a node in their own graph.
-    """
-    needle = canonical.strip().lower()
-    if not needle or needle == "you":
-        return []
-    out: list[MeetingRef] = []
-    for m in meetings:
-        for p in m.participants:
-            if p.strip().lower() == needle:
-                out.append(m)
-                break
-    return out
-
-
-def _meetings_for_topic(
-    meetings: list[MeetingRef],
-    topic: str,
-) -> list[MeetingRef]:
-    """Return every meeting tagged with `topic` (case-insensitive).
-
-    Matches against the (raw, as-written) topic strings stored in the
-    session's `.topics.json`. Topic equality is purely case-folded —
-    we do NOT do fuzzy matching here because the topic-reuse policy
-    lives in the LLM prompt; if the model produced two near-duplicate
-    spellings the user can either merge them in their vault or
-    `--re-summarize` to consolidate.
-
-    Sorted most-recent-first to match `list_sessions()`'s default.
-    """
-    needle = topic.strip().casefold()
-    if not needle:
-        return []
-    out: list[MeetingRef] = []
-    for m in meetings:
-        for t in m.topics:
-            if t.strip().casefold() == needle:
-                out.append(m)
-                break
-    return out
-
-
-def _meetings_for_date(meetings: list[MeetingRef], date: str) -> list[MeetingRef]:
-    """Return every meeting that happened on `date` (YYYY-MM-DD), in time order."""
-    if not date:
-        return []
-    bucket = [m for m in meetings if m.date == date]
-    # `list_sessions()` returns DESC; flip to ASC for the daily so the
-    # log reads top-to-bottom chronologically. Use `started_at` when
-    # available (with the time component) and fall back to session_id
-    # so untitled sessions still sort deterministically.
-    bucket.sort(key=lambda m: (m.started_at or m.session_id))
-    return bucket
-
-
-# ---------- Managed-section helper ----------
-
-
-def _managed_markers(name: str) -> tuple[str, str]:
-    """Return the `(start, end)` HTML comment markers for `name`.
-
-    Centralized so the exact wording lives in one place — if we ever
-    need to rename the namespace (currently `jarvis:managed:`), no
-    existing markup gets orphaned.
-    """
-    return (
-        f"<!-- jarvis:managed:start:{name} -->",
-        f"<!-- jarvis:managed:end:{name} -->",
-    )
-
-
-def _replace_managed_section(text: str, name: str, body: str) -> str:
-    """Return `text` with the `[start … end]` block named `name` replaced.
-
-    Behavior:
-      - If both markers are found and `start` precedes `end`, replace
-        the contents (everything between them, exclusive) with `body`,
-        keeping the markers themselves intact.
-      - If the markers are missing or out of order, **append** a fresh
-        managed block at the end of `text` (preceded by a blank line
-        for readability). This is what makes the export idempotent
-        when the user later removes / corrupts the markers by hand:
-        we re-add them rather than refusing to write.
-
-    `body` is wrapped to make sure exactly one newline separates it
-    from each marker, so re-running the export doesn't grow blank
-    lines unboundedly.
-    """
-    start, end = _managed_markers(name)
-    start_idx = text.find(start)
-    end_idx = text.find(end, start_idx + len(start)) if start_idx != -1 else -1
-
-    new_block = f"{start}\n{body.strip()}\n{end}"
-
-    if start_idx != -1 and end_idx != -1:
-        return text[:start_idx] + new_block + text[end_idx + len(end):]
-
-    sep = "\n\n" if text and not text.endswith("\n") else ("\n" if text else "")
-    return text + sep + new_block + "\n"
-
 
 # ---------- Session input loading ----------
 
@@ -525,435 +189,6 @@ def _load_session_inputs(session_dir: Path, session_id: str) -> SessionInputs:
     return inputs
 
 
-def _load_json_list(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
-    if not isinstance(data, list):
-        return []
-    return [d for d in data if isinstance(d, dict)]
-
-
-def _load_json_object(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return data
-
-
-def _load_speakers_toml(path: Path) -> dict[str, str]:
-    """Parse `[speakers]` mapping from `<id>.speakers.toml`."""
-    if not path.exists():
-        return {}
-    try:
-        try:
-            import tomllib
-        except ImportError:  # pragma: no cover
-            import tomli as tomllib  # type: ignore[no-redef]
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
-    except Exception:
-        return {}
-    raw = data.get("speakers", data)
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, str] = {}
-    for k, v in raw.items():
-        if isinstance(k, str) and v is not None:
-            name = str(v).strip()
-            if name:
-                out[k] = name
-    return out
-
-
-# ---------- Participants resolution ----------
-
-
-@dataclass
-class Participant:
-    """One human participant of a meeting, post-canonicalization.
-
-    `display_name` is what we render inside a wikilink (`[[<display_name>]]`)
-    and what the People note is filenamed after. `aliases` carries the
-    raw names found in the session for downstream debugging / future
-    "alternate names" sections.
-
-    For the user themselves (speaker == "you") we record `is_self=True`
-    and skip wikilinking and skip writing a People note — see module
-    docstring for rationale.
-    """
-
-    display_name: str
-    is_self: bool = False
-    aliases: list[str] = field(default_factory=list)
-    person: Person | None = None    # the entry from the cross-session catalog, if any
-
-
-def _resolve_participants(
-    speakers_map: dict[str, str],
-    people_catalog: dict[str, Person],
-    me_name: str = "",
-) -> list[Participant]:
-    """Turn a `{SPEAKER_XX: "name"}` mapping into deduped, canonicalized Participants.
-
-    - Empty / unknown names (SPEAKER_UNKNOWN, missing label) are dropped.
-    - "you" (case-insensitive) is recognized as the recorder and gets
-      `is_self=True`.
-    - All other names are passed through `resolve_canonical()` so aliases
-      collapse to one canonical entry.
-    - Order is preserved (the speakers.toml is already sorted by talk
-      time in the writer, so the most-spoken participant ends up first).
-    """
-    seen: dict[str, Participant] = {}      # canonical_lower → Participant
-    for raw_name in speakers_map.values():
-        name = (raw_name or "").strip()
-        if not name:
-            continue
-        # Drop the Unknown sentinel: it means "the diarizer mixed several
-        # voices and the user couldn't identify them", so it is neither a
-        # real participant nor a catalog entry. Letting it through would
-        # create a `[[Unknown]]` wikilink and a People note for it.
-        if is_unknown_label(name):
-            continue
-        if name.lower() == "you":
-            key = "__self__"
-            if key not in seen:
-                seen[key] = Participant(display_name=me_name or "You", is_self=True)
-            continue
-        canonical, person = resolve_canonical(name, people_catalog)
-        display = canonical or name
-        key = display.lower()
-        if key in seen:
-            if name not in seen[key].aliases and name.lower() != display.lower():
-                seen[key].aliases.append(name)
-            continue
-        seen[key] = Participant(
-            display_name=display,
-            person=person,
-            aliases=[name] if name.lower() != display.lower() else [],
-        )
-    return list(seen.values())
-
-
-def _name_to_participant_index(
-    participants: list[Participant],
-) -> dict[str, Participant]:
-    """Build a case-insensitive lookup that resolves any alias to its Participant.
-
-    Used while rendering the transcript so a turn labeled with a raw
-    alias still gets wikilinked to the canonical name. Includes the
-    canonical itself, every alias collected at resolve time, and every
-    alias known to the catalog entry — covering both "raw name we saw in
-    this session" and "anything the catalog says is the same person".
-    """
-    out: dict[str, Participant] = {}
-    for p in participants:
-        for name in [p.display_name, *p.aliases]:
-            if name:
-                out[name.lower()] = p
-        if p.is_self:
-            # The recorder is also reachable under the internal role keys —
-            # segments can still carry the raw "you"/"self" labels when no
-            # me-name was configured.
-            out.setdefault("you", p)
-            out.setdefault("self", p)
-        if p.person is not None:
-            for alias in p.person.aliases:
-                if alias:
-                    out[alias.lower()] = p
-    return out
-
-
-def _extended_name_lookup(
-    participants: list[Participant],
-    people_catalog: dict[str, Person],
-) -> dict[str, Participant]:
-    """Like `_name_to_participant_index` but also includes non-participants.
-
-    Why: action items and decisions often *mention* people who weren't
-    in the meeting (e.g. "Add a comment to Benny" said by you when
-    Benny wasn't on the call). We still want those mentions to become
-    `[[Benny]]` wikilinks in Obsidian so the graph stays connected.
-
-    The trick is: those non-participant names exist in `people.toml`
-    but not in the per-session `participants` list. We fabricate a
-    lightweight `Participant` for each catalog entry so the same
-    `_wikilink_name()` machinery works uniformly — `is_self` stays
-    `False` (the catalog never contains "You" by convention), and
-    aliases come straight from the Person.
-
-    Participants take precedence over catalog-only entries: if "Bob"
-    is both a meeting participant AND a catalog alias for someone
-    else (rare but possible), the participant version wins because
-    it has the correct alias resolution for this session.
-    """
-    out = _name_to_participant_index(participants)
-    for person in people_catalog.values():
-        # Fabricate a stand-in. `aliases` mirrors the catalog so
-        # `_wikilink_name()` falls through to `_wikilink()` which
-        # uses display_name. `is_self=False` because the catalog
-        # never represents the recorder.
-        synthetic = Participant(
-            display_name=person.canonical,
-            is_self=False,
-            aliases=list(person.aliases),
-            person=person,
-        )
-        for name in [person.canonical, *person.aliases]:
-            key = (name or "").strip().lower()
-            if not key:
-                continue
-            out.setdefault(key, synthetic)
-    return out
-
-
-# Regex that finds existing `[[wikilinks]]` so we don't double-link
-# inside them. Non-greedy + a closing-bracket-free character class
-# keeps it safe even when wikilinks are stacked next to each other
-# (`[[A]][[B]]` shouldn't get caught as one big match).
-_WIKILINK_GUARD_RE = re.compile(r"\[\[[^\[\]]+\]\]")
-
-
-def _wikilink_names_in_text(
-    text: str,
-    lookup: dict[str, Participant],
-) -> str:
-    """Auto-wikilink participant names found inside a free-form text.
-
-    Scans `text` for substrings matching any name registered in
-    `lookup` (case-insensitive, word-boundary) and replaces them with
-    a wikilink via `_wikilink_name()`. The recorder ("You") is rendered
-    as bold **You** (not wikilinked), matching the rest of the exporter.
-
-    Design choices:
-
-    - **Longest match wins.** Names are tried longest-first so
-      "Mary Ann Smith" links before "Mary" or "Ann" inside the same
-      run of text. Without this, the obvious alphabetical/insertion
-      ordering would split a 3-word name into three separate links.
-    - **Word boundaries.** Uses `\\b` so "Bob" doesn't match inside
-      "Benny" or "Lobbybob". Side effect: names that start or end
-      with non-word chars (rare in human names) won't auto-link;
-      those still work as the speaker header in the transcript.
-    - **Skips existing wikilinks.** Carves the text into wikilink /
-      non-wikilink segments via `_WIKILINK_GUARD_RE` and only
-      processes the non-wikilink ones, so re-running the renderer
-      doesn't produce `[[[[Benny]]]]`.
-    - **Conservative.** Only matches against names registered in
-      `lookup` (participants + catalog entries). It does NOT capitalize-
-      detect arbitrary words — "Friday" never accidentally becomes
-      `[[Friday]]`.
-
-    `lookup` keys are expected lowercased (the convention used by
-    `_name_to_participant_index`); the function asserts that on first
-    use rather than fixing silently so callers learn the contract.
-    """
-    if not text or not lookup:
-        return text
-
-    # Build one regex with all candidate names as alternations, sorted
-    # longest-first. Compiling once per call is fine — the lookup has
-    # at most a few dozen entries even with a fully-populated catalog.
-    names_sorted = sorted(
-        (k for k in lookup if k),
-        key=len,
-        reverse=True,
-    )
-    if not names_sorted:
-        return text
-    pattern_alt = "|".join(re.escape(n) for n in names_sorted)
-    name_re = re.compile(rf"\b(?:{pattern_alt})\b", re.IGNORECASE)
-
-    # Carve the text so we don't touch what's already inside `[[...]]`.
-    # `re.split` with a capturing group keeps the matched delimiters in
-    # the resulting list at odd indices, so we can rebuild the text
-    # while only processing the non-wikilink segments.
-    segments = _WIKILINK_GUARD_RE.split(text)
-    delimiters = _WIKILINK_GUARD_RE.findall(text)
-
-    out_parts: list[str] = []
-    for i, seg in enumerate(segments):
-        if seg:
-            seg = name_re.sub(
-                lambda m: _wikilink_name(m.group(0), lookup),
-                seg,
-            )
-        out_parts.append(seg)
-        if i < len(delimiters):
-            out_parts.append(delimiters[i])
-    return "".join(out_parts)
-
-
-# ---------- Rendering helpers ----------
-
-
-def _format_hms(total_seconds: float) -> str:
-    """Format `1234.5` seconds as `HH:MM:SS` (e.g. `00:20:34`)."""
-    if total_seconds is None or total_seconds <= 0:
-        return "00:00:00"
-    s = int(round(total_seconds))
-    h, rem = divmod(s, 3600)
-    m, ss = divmod(rem, 60)
-    return f"{h:02d}:{m:02d}:{ss:02d}"
-
-
-def _date_from_session_id(session_id: str) -> str:
-    """Pull `YYYY-MM-DD` out of `session_YYYYMMDD_HHMMSS`. Empty on mismatch."""
-    m = re.match(r"^session_(\d{4})(\d{2})(\d{2})_", session_id)
-    if not m:
-        return ""
-    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
-
-
-def _yaml_str(value: str) -> str:
-    """Render a Python string as a double-quoted YAML scalar."""
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
-
-
-def _yaml_list(values: list[str]) -> str:
-    """Render a Python list of strings as a YAML flow sequence."""
-    if not values:
-        return "[]"
-    return "[" + ", ".join(_yaml_str(v) for v in values) + "]"
-
-
-def _wikilink(participant: Participant) -> str:
-    """Render a participant as the right Obsidian markup.
-
-    - The user themselves (`is_self`) is **not** linked; we render bold
-      "You" so the meeting note still reads naturally without putting
-      the user as a node in the graph.
-    - Anyone else becomes `[[Canonical]]`, sanitized to avoid breaking
-      the wikilink syntax on weird names.
-    """
-    if participant.is_self:
-        return f"**{participant.display_name}**"
-    text = _safe_wikilink_text(participant.display_name) or participant.display_name
-    return f"[[{text}]]"
-
-
-def _wikilink_name(name: str, lookup: dict[str, Participant]) -> str:
-    """Wikilink a raw name when we can resolve it; else render it bold.
-
-    `lookup` is the index built by `_name_to_participant_index`. Falling
-    back to bold means an unknown alias (e.g. someone the user never
-    labeled) still appears in the text but doesn't create a phantom
-    [[Phantom]] note in the graph.
-
-    The string "you" is recognized as the recorder even when no `you`
-    participant was derived from `speakers.toml` — the diarizer only
-    sees the "others" side of the call, so "you" can appear in the
-    transcript as a virtual speaker that never made it into the per-
-    session mapping. We normalize it to bold **You** for consistency.
-    """
-    raw = (name or "").strip()
-    key = raw.lower()
-    # The Unknown sentinel never wikilinks, regardless of whether a stale
-    # catalog or lookup happens to contain an entry for it. Treat it like
-    # an unresolvable raw name so the transcript shows plain **Unknown**.
-    if is_unknown_label(raw):
-        return "**Unknown**"
-    p = lookup.get(key)
-    if p is not None:
-        return _wikilink(p)
-    # A "you" label that didn't resolve to the recorder participant
-    # (no [speakers] me configured and no speakers.toml "you" entry)
-    # still renders as bold **You** for consistency.
-    if key == "you":
-        return "**You**"
-    safe = _safe_wikilink_text(name) or name
-    return f"**{safe}**"
-
-
-# ---------- Transcript embedding ----------
-
-
-def _extract_transcript_block(md_path: Path | None) -> str:
-    """Return the text under `## Transcript` in `<id>.md`, verbatim.
-
-    Mirrors `jarvis.rag.transcripts._extract_transcript_section`; kept
-    local so this module has no dep on the RAG package (which imports
-    LEANN). Returns an empty string if the file is missing or has no
-    transcript heading.
-    """
-    if md_path is None or not md_path.exists():
-        return ""
-    try:
-        lines = md_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-    out: list[str] = []
-    inside = False
-    for line in lines:
-        if line.startswith("## Transcript"):
-            inside = True
-            continue
-        if inside and line.startswith("## "):
-            break
-        if inside:
-            out.append(line)
-    return "\n".join(out).strip("\n")
-
-
-_TURN_HEADER = re.compile(r"^(`\[[^`]+\]`)\s+\*\*([^*]+)\*\*:(.*)$")
-
-
-def _wikilink_transcript(transcript: str, lookup: dict[str, Participant]) -> str:
-    """Rewrite `[ts] **Name**: text` lines so `**Name**` becomes a wikilink.
-
-    Only the speaker header is rewritten — body text is left alone, so
-    a transcript that happens to contain the literal word "Benny" in a
-    quote does NOT get linked. That's intentional: we want clean edges,
-    not noisy ones.
-    """
-    out_lines: list[str] = []
-    for line in transcript.splitlines():
-        m = _TURN_HEADER.match(line)
-        if not m:
-            out_lines.append(line)
-            continue
-        ts, speaker, rest = m.group(1), m.group(2), m.group(3)
-        linked = _wikilink_name(speaker, lookup)
-        out_lines.append(f"{ts} {linked}:{rest}")
-    return "\n".join(out_lines)
-
-
-def _embed_transcript(
-    transcript: str,
-    mode: str,
-) -> str:
-    """Wrap the transcript according to the configured `transcript_mode`.
-
-    - "collapsed" (default): folded Obsidian callout `> [!example]-`.
-      Each line is prefixed with `> ` so it stays inside the callout.
-    - "full": included expanded, no callout.
-    - "summary_only" / "none" / empty transcript: emits nothing.
-
-    Returns the empty string when nothing should be written — the
-    caller skips the section entirely so the meeting note doesn't end
-    on an empty heading.
-    """
-    if not transcript:
-        return ""
-    normalized = (mode or "collapsed").lower().strip()
-    if normalized in ("summary_only", "none"):
-        return ""
-    if normalized == "full":
-        return "## Transcript\n\n" + transcript + "\n"
-    # default: collapsed
-    body = "\n".join(("> " + line) if line else ">" for line in transcript.splitlines())
-    return "## Transcript\n\n> [!example]- Transcript\n" + body + "\n"
-
-
 # ---------- Meeting note rendering ----------
 
 
@@ -980,43 +215,6 @@ def _architecture_filename(inputs: SessionInputs) -> str:
     meeting note) and lives in its own folder.
     """
     return _meeting_filename(inputs)[: -len(".md")] + " (Architecture).md"
-
-
-_TASK_LINE_RE = re.compile(r"(?m)^- \[([ xX])\] (.+)$")
-
-
-def _preserve_checked_states(new_body: str, existing_note: str) -> str:
-    """Carry user checkbox states across a full-body meeting re-export.
-
-    Meeting notes are rewritten in full on every export, which used to
-    reset every action item to `- [ ]` — whatever the user had checked
-    off in Obsidian was silently lost. This harvests the `- [x]` task
-    lines from the existing note (matched on normalized task text) and
-    re-checks them in the freshly rendered body.
-
-    Task text matching is exact-after-normalization: whitespace
-    collapsed, casefolded. If Jarvis re-rendered the text (e.g. a
-    re-summarize rewrote the wording), the task re-appears unchecked —
-    acceptable, since the wording genuinely changed.
-    """
-    if not existing_note.strip():
-        return new_body
-    # `_TASK_LINE_RE.findall` yields (marker, text) tuples: keep `- [x]` ones.
-    checked = {
-        " ".join(t.casefold().split())
-        for mark, t in _TASK_LINE_RE.findall(existing_note)
-        if mark == "x"
-    }
-    if not checked:
-        return new_body
-
-    def _recheck(m: re.Match) -> str:
-        task = " ".join(m.group(2).casefold().split())
-        if task in checked:
-            return f"- [x] {m.group(2)}"
-        return m.group(0)
-
-    return _TASK_LINE_RE.sub(_recheck, new_body)
 
 
 def _find_existing_meeting(meetings_dir: Path, session_id: str) -> Path | None:
@@ -1229,7 +427,7 @@ def _render_bookmarks(
         return ""
     parts = ["## Bookmarks", ""]
     for i, bm in enumerate(bookmarks, start=1):
-        bits = [f"- "]
+        bits = ["- "]
         offset_s = bm.get("offset_s")
         if isinstance(offset_s, (int, float)) and offset_s > 0:
             bits.append(f"`[{_format_hms(float(offset_s))}]` ")
@@ -1676,213 +874,6 @@ def _upsert_person_note(
 # ---------- Daily note upsert ----------
 
 
-@dataclass
-class DailyStats:
-    """Aggregate numbers across every meeting that happened on one date.
-
-    Computed by `_collect_daily_stats()` and rendered into the
-    `stats` managed block of a Daily note. None of these are
-    derived from the LLM at aggregation time — we read what's
-    already on disk from `<session>.decisions.json`,
-    `<session>.action_items.json`, and `<session>.topics.json`.
-
-    Fields:
-        date: ISO YYYY-MM-DD of the bucket.
-        meetings_count: how many sessions started on this date.
-        total_duration_s: sum of `meta.duration_s` across all meetings.
-        decisions_count: total across all `.decisions.json` files.
-        action_items_count: total across all `.action_items.json` files.
-        user_action_items: list of `(task_text, meeting_wikilink_target)`
-            for every action where assignee resolves to "You".
-        unique_people: canonical names of every non-self participant
-            seen across all meetings, deduped via case-fold.
-        time_by_person: canonical_name → total seconds in meetings
-            where they participated. NOT talk-time — meeting-duration
-            (we don't have per-speaker time slices yet).
-        top_topics: list of `(topic, frequency)` sorted by frequency
-            DESC then alphabetically, truncated to 3 entries.
-    """
-
-    date: str
-    meetings_count: int = 0
-    total_duration_s: float = 0.0
-    decisions_count: int = 0
-    action_items_count: int = 0
-    user_action_items: list[tuple[str, str]] = field(default_factory=list)
-    unique_people: list[str] = field(default_factory=list)
-    time_by_person: dict[str, float] = field(default_factory=dict)
-    top_topics: list[tuple[str, int]] = field(default_factory=list)
-
-
-def _collect_daily_stats(
-    date: str,
-    meetings_on_date: list[MeetingRef],
-    sessions_root: Path,
-    people_catalog: dict[str, Person] | None = None,
-) -> DailyStats:
-    """Aggregate decisions, actions, topics, and people across `meetings_on_date`.
-
-    All IO is best-effort: a session with no `.decisions.json` yet
-    (unsummarized) contributes zero decisions, not an error. This is
-    the same forgiving stance the rest of the exporter takes — Daily
-    notes should populate gracefully even when half the day is still
-    awaiting `--summarize`.
-
-    `sessions_root` is required to locate the per-session artifact
-    files; the cross-session `MeetingRef` doesn't carry enough info
-    to find them on its own (we deliberately kept `MeetingRef` light).
-
-    `time_by_person` uses **talk time** (`speakers[*].talk_time_s` from
-    the session JSON), not meeting duration. This is the cumulative
-    seconds each person actually spent speaking across the day's
-    meetings — way more useful than "they attended a meeting of N
-    minutes" which is already obvious from the meeting list above.
-    Sessions whose `.json` lacks per-speaker timing (legacy / not
-    diarized) silently contribute zero to this metric — the section
-    just shrinks or disappears, never errors out.
-
-    `people_catalog` is optional. When provided, raw speaker names
-    are canonicalized through `resolve_canonical()` so aliases
-    collapse to one bucket. Without it we use raw names verbatim.
-    """
-    stats = DailyStats(
-        date=date,
-        meetings_count=len(meetings_on_date),
-        total_duration_s=sum(m.duration_s or 0.0 for m in meetings_on_date),
-    )
-
-    seen_people: dict[str, str] = {}            # casefold → display
-    topic_counter: dict[str, int] = {}
-    topic_display: dict[str, str] = {}          # casefold → display
-    time_display: dict[str, str] = {}           # casefold → canonical display for time_by_person
-
-    for meeting in meetings_on_date:
-        # unique_people uses the post-canonicalization participants
-        # list from MeetingRef. This is the same set the meeting list
-        # above renders, so the counts agree.
-        for p in meeting.participants:
-            if not p:
-                continue
-            if p.strip().lower() == "you":
-                continue
-            key = p.casefold()
-            seen_people.setdefault(key, p)
-
-        try:
-            sdir = resolve_session_dir(
-                sessions_root, meeting.session_id, must_exist=False
-            )
-        except Exception:  # noqa: BLE001 — never block stats on path glitches
-            continue
-
-        # --- Talk time per person ---
-        # Crossing two artifacts to get the (name, talk_time) pair:
-        #   1. `<id>.json -> speakers[]` has talk_time_s but its
-        #      `name` field is the BASELINE at writer-time and is
-        #      usually `None` until you run `--label-speakers`.
-        #   2. `<id>.speakers.toml` has the LATEST SPEAKER_XX → name
-        #      mapping (what `--label-speakers` writes).
-        # Joining on `id`/SPEAKER_XX gives us the labels the user
-        # actually chose. Sessions diarized but not labeled stay
-        # invisible in this section (good — naming "SPEAKER_03" in
-        # a daily review is noise).
-        speakers_map = _load_speakers_toml(
-            sdir / f"{meeting.session_id}.speakers.toml"
-        )
-        json_path = sdir / f"{meeting.session_id}.json"
-        try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = None
-        if isinstance(data, dict):
-            for entry in data.get("speakers") or []:
-                if not isinstance(entry, dict):
-                    continue
-                role = str(entry.get("role") or "").lower()
-                if role == "self":
-                    # Skip the recorder — Time-by-person is about
-                    # OTHERS, not you (and you talked the most, so
-                    # including yourself biases the chart).
-                    continue
-                speaker_id = str(entry.get("id") or "").strip()
-                # Resolve label: speakers.toml first, then the JSON's
-                # baseline `name` as fallback. Both can be missing —
-                # then we skip (raw SPEAKER_XX is not informative).
-                raw_name = (
-                    speakers_map.get(speaker_id)
-                    or entry.get("name")
-                    or ""
-                )
-                if not isinstance(raw_name, str) or not raw_name.strip():
-                    continue
-                if raw_name.strip().lower() == "you":
-                    continue
-                try:
-                    secs = float(entry.get("talk_time_s") or 0.0)
-                except (TypeError, ValueError):
-                    secs = 0.0
-                if secs <= 0:
-                    continue
-                # Canonicalize through the catalog so aliases collapse
-                # to one bucket. Falls back to the raw name when the
-                # catalog is absent (matches resolve_canonical's
-                # second return being None).
-                if people_catalog is not None:
-                    canonical, _ = resolve_canonical(raw_name, people_catalog)
-                    display = canonical or raw_name
-                else:
-                    display = raw_name
-                tkey = display.casefold()
-                time_display.setdefault(tkey, display)
-                stats.time_by_person[tkey] = (
-                    stats.time_by_person.get(tkey, 0.0) + secs
-                )
-
-        decisions = _load_json_list(sdir / f"{meeting.session_id}.decisions.json")
-        stats.decisions_count += len(decisions)
-
-        actions = _load_json_list(sdir / f"{meeting.session_id}.action_items.json")
-        stats.action_items_count += len(actions)
-        for a in actions:
-            task = str(a.get("task") or "").strip()
-            assignee = (
-                a.get("assignee") or ""
-                if isinstance(a.get("assignee"), str) else ""
-            ).strip()
-            # An action item belongs in the user's pending bucket when
-            # the LLM tagged the recorder as the assignee. We match
-            # case-insensitively against the literal "You" / "you".
-            if task and assignee.lower() == "you":
-                stats.user_action_items.append(
-                    (task, meeting.wikilink_target)
-                )
-
-        for raw in _load_session_topics(sdir, meeting.session_id):
-            t = raw.strip()
-            if not t:
-                continue
-            tkey = t.casefold()
-            topic_display.setdefault(tkey, t)
-            topic_counter[tkey] = topic_counter.get(tkey, 0) + 1
-
-    # Render-friendly sorted views. People go alphabetical by display;
-    # time_by_person stays a dict keyed by casefold for stable lookup
-    # at render time. We stash the display map into a private attr so
-    # the renderer can show "Benny" rather than "benny".
-    stats.unique_people = sorted(seen_people.values(), key=str.casefold)
-    stats._time_display = time_display  # type: ignore[attr-defined]
-
-    # Top topics: sort by (-freq, alpha) so ties break deterministically.
-    sorted_topics = sorted(
-        topic_counter.items(),
-        key=lambda kv: (-kv[1], topic_display[kv[0]].casefold()),
-    )
-    stats.top_topics = [
-        (topic_display[k], v) for k, v in sorted_topics[:3]
-    ]
-    return stats
-
-
 def _render_daily_stats_block_body(
     stats: DailyStats,
     lookup: dict[str, Participant] | None = None,
@@ -2280,7 +1271,7 @@ def _set_topic_frontmatter_project(text: str, project: str) -> str:
             insert_at = i + 1
             break
     lines.insert(insert_at, f"project: {project}")
-    return f"---\n" + "\n".join(lines) + "\n---\n" + text[m.end():]
+    return "---\n" + "\n".join(lines) + "\n---\n" + text[m.end():]
 
 
 def _read_topic_frontmatter_project(note: Path) -> str:
@@ -2391,8 +1382,8 @@ def _upsert_project_note(
 
 def _update_decisions_ledger(
     sessions_root: Path,
-    paths: "ExportPaths",
-    meeting_index: list["MeetingRef"],
+    paths: ExportPaths,
+    meeting_index: list[MeetingRef],
     membership: dict[str, str] | None = None,
 ) -> Path:
     """Maintain `Jarvis/Decisions.md` — a grouped, grep-able decision ledger.
@@ -2514,7 +1505,7 @@ def _update_decisions_ledger(
     return target
 
 
-def _update_index(paths: "ExportPaths") -> Path:
+def _update_index(paths: ExportPaths) -> Path:
     """Maintain the managed `toc` block of `Jarvis/Index.md`.
 
     The Index note is the vault's map of content: a compact, always-fresh
@@ -3123,12 +2114,48 @@ def export_sessions_to_obsidian(
 __all__ = [
     "ArchitectureExportResult",
     "BatchExportResult",
+    "DailyStats",
     "ExportPaths",
     "ExportResult",
     "MeetingRef",
     "ObsidianExportError",
+    "Participant",
     "export_architecture_to_obsidian",
     "export_session_to_obsidian",
     "export_sessions_to_obsidian",
     "resolve_paths",
+    # Re-exported from `jarvis.obsidian.*` — the historical import path
+    # used by the test suite and by anyone who scripted against Jarvis.
+    # Listing them in `__all__` is what stops `ruff check --fix` from
+    # deleting them as "unused imports" and breaking 130 tests.
+    "_TASK_LINE_RE",
+    "_build_meeting_ref",
+    "_collect_daily_stats",
+    "_date_from_session_id",
+    "_embed_transcript",
+    "_extended_name_lookup",
+    "_extract_transcript_block",
+    "_format_hms",
+    "_load_json_list",
+    "_load_json_object",
+    "_load_meeting_index",
+    "_load_session_topics",
+    "_load_speakers_toml",
+    "_managed_markers",
+    "_meeting_title_for_ref",
+    "_meetings_for_date",
+    "_meetings_for_person",
+    "_meetings_for_topic",
+    "_name_to_participant_index",
+    "_preserve_checked_states",
+    "_replace_managed_section",
+    "_resolve_participants",
+    "_safe_filename",
+    "_safe_wikilink_text",
+    "_wikilink",
+    "_wikilink_name",
+    "_wikilink_names_in_text",
+    "_wikilink_transcript",
+    "_yaml_list",
+    "_yaml_str",
 ]

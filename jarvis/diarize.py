@@ -59,6 +59,23 @@ def is_diarizer_unknown_id(speaker_id: str | None) -> bool:
     return speaker_id == DIARIZER_UNKNOWN_ID
 
 
+def as_float_or_none(value: object) -> float | None:
+    """Coerce a decoder signal to float, keeping "not reported" as None.
+
+    WhisperX hands back numpy scalars that `json.dump` refuses, and a
+    pipeline can omit a signal entirely. Both cases must collapse to None
+    rather than 0.0: 0.0 is a real measurement (fully confident), and
+    writing it for an absent measurement is what made every metrics
+    histogram on the WhisperX path read as 100% confidence.
+    """
+    if value is None:
+        return None
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 def write_speakers_template(
     session_dir: Path,
     session_id: str,

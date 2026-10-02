@@ -98,12 +98,24 @@
 # Default: [0.0, 0.2, 0.4, 0.6]
 # temperatures = [0.0, 0.2, 0.4, 0.6]
 
-# Proper nouns and domain terms. They are injected into Whisper's
-# initial_prompt so it can recognize words outside the natural vocabulary
-# of the active language: foreign-language names (e.g. "Jacobo" in an
-# English call), products, internal jargon. Keep the list SHORT and
-# specific — 10-20 entries ideally. A long list drags the model into
-# "seeing" these terms where they aren't.
+# Proper nouns and domain terms. Keep the list SHORT and specific — 10-20
+# entries ideally. A long list drags the model into "seeing" these terms
+# where they aren't.
+#
+# Where they are applied depends on the diarization backend:
+#   live pass (default / noop): injected into Whisper's `initial_prompt`,
+#     to recognize words outside the natural vocabulary of the active
+#     language (foreign-language names, products, internal jargon).
+#   `--diarize whisperx`: passed to faster-whisper's native `hotwords`
+#     decoder bias. This matters more — with that backend the live pass's
+#     output is discarded, so before this the list never reached the
+#     transcript at all. Contextual biasing cuts the word error rate on
+#     the listed terms by up to ~88% relative.
+#
+# Either way, entries that are not in the recording act as distractors and
+# can make things worse (up to 55% degradation on non-read speech), which
+# is why the budget is small. `tools/eval_transcription.py` ranks the names
+# your sessions actually get wrong, for when you want to add one.
 # Default: []
 proper_nouns = [
   # "Anthropic",

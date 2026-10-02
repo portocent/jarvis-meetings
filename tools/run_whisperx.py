@@ -31,6 +31,7 @@ JSON schema:
         {
             "start": float, "end": float, "text": str,
             "speaker": str | null,   # majority speaker of the segment
+            "avg_logprob": float | null,  # decoder confidence; null = not reported
             "words": [
                 {"word": str, "start": float, "end": float, "speaker": str | null},
                 ...
@@ -48,6 +49,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 # WhisperX and heavy deps are imported after parsing so that `--help`
 # is instant and argv errors are reported before loading torch.
@@ -61,9 +63,70 @@ def warn(msg: str) -> None:
     print(f"[whisperx-runner] ⚠️  {msg}", file=sys.stderr, flush=True)
 
 
-def die(msg: str, code: int = 1) -> "NoReturn":  # type: ignore[name-defined]
+def die(msg: str, code: int = 1) -> NoReturn:
     print(f"[whisperx-runner] ❌ {msg}", file=sys.stderr, flush=True)
     sys.exit(code)
+
+
+def _as_float_or_none(value) -> float | None:
+    """JSON-boundary coercion for decoder signals.
+
+    WhisperX hands back numpy scalars that `json.dump` refuses, and a
+    segment can lack the signal entirely. Both collapse to None, because
+    0.0 is a real measurement and writing it for an absent one made the
+    metrics histograms read as 100% confidence. The in-process twin of
+    this lives in `jarvis/diarize.py::as_float_or_none`; it is duplicated
+    rather than imported because this runner is a standalone subprocess
+    script that must not depend on the `jarvis` package being importable.
+    """
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+# faster-whisper caps the hotwords prompt at max_length//2 - 1 tokens and
+# hard-fails if the assembled prompt exceeds max_length (448 for
+# large-v3). English names and product terms run roughly 1.4 characters per
+# token, so ~310 chars stays comfortably inside 223 tokens. Over that the
+# whole re-pass would die with a ValueError on a list the user only meant
+# as a hint, so we drop the overflow instead.
+_HOTWORD_CHAR_BUDGET = 300
+
+# Below this, a fragment of a cut-off entry is noise rather than a hint.
+_MIN_HOTWORD_CHARS = 12
+
+
+def _budget_hotwords(raw: str) -> str:
+    """Clean the comma-separated hotword list and trim it to fit the prompt."""
+    parts = [p.strip() for p in (raw or "").split(",") if p.strip()]
+    kept: list[str] = []
+    size = 0
+    for p in parts:
+        cost = len(p) + (2 if kept else 0)
+        if size + cost <= _HOTWORD_CHAR_BUDGET:
+            kept.append(p)
+            size += cost
+            continue
+        # A single entry can still be too long on its own (a pasted phrase,
+        # or a list joined by spaces instead of commas). Cut it at a word
+        # boundary rather than dropping it: partial bias beats none.
+        room = _HOTWORD_CHAR_BUDGET - size - (2 if kept else 0)
+        if room >= _MIN_HOTWORD_CHARS:
+            head = p[:room].rsplit(" ", 1)[0]
+            if head:
+                kept.append(head)
+        break
+    out = ", ".join(kept)
+    if len(parts) > len(kept) or (out and out != ", ".join(parts)):
+        warn(
+            f"hotwords trimmed to {_HOTWORD_CHAR_BUDGET} chars "
+            f"({len(kept)}/{len(parts)} entries). Irrelevant entries act as "
+            f"distractors, so a short list is also the accurate one."
+        )
+    return out
 
 
 # Persistent record of when each pyannote repo was last successfully verified
@@ -139,7 +202,7 @@ def _write_last_check(data: dict) -> None:
         pass
 
 
-def _should_go_online(repos: list[str], update_days: int) -> "tuple[bool, str]":
+def _should_go_online(repos: list[str], update_days: int) -> tuple[bool, str]:
     """Decide whether this run needs to actually contact Hugging Face.
 
     Returns `(need_online, human_readable_reason)`.
@@ -240,6 +303,15 @@ def parse_args() -> argparse.Namespace:
              "for pyannote models. Within the window the runner sets "
              "HF_HUB_OFFLINE=1 and uses only the local cache (zero outbound "
              "HTTP). Default 30. Use 0 to always check.",
+    )
+    p.add_argument(
+        "--hotwords", default="",
+        help="Comma-separated proper nouns / domain terms to bias decoding "
+             "toward. Goes to faster-whisper's native `hotwords` prompt, which "
+             "is the channel this is designed for: dedicated biasing cuts the "
+             "word error rate on the listed terms by up to ~88%% relative. Keep "
+             "it SHORT — irrelevant entries act as distractors and can make "
+             "things worse (up to 55%% degradation on non-read speech).",
     )
     return p.parse_args()
 
@@ -355,6 +427,18 @@ def main() -> None:
         # CT2 default is threads=4. On 16-32 core CPUs, bumping this
         # gives a 2-3× speedup with no tradeoffs.
         load_kwargs["threads"] = effective_threads
+
+    hotwords = _budget_hotwords(args.hotwords)
+    if hotwords:
+        # `hotwords` is the purpose-built channel: faster-whisper injects it
+        # before the decoder starts. Note that `initial_prompt` would land
+        # AFTER it in the same prompt (faster_whisper.get_prompt) and each
+        # gets max_length//2 - 1 tokens, so passing both at full size
+        # overflows max_length and raises ValueError. Hotwords alone is both
+        # the right channel for proper nouns and the only safe pairing.
+        load_kwargs["asr_options"] = {"hotwords": hotwords}
+        log(f"hotwords ({len(hotwords)} chars): {hotwords}")
+
     asr = whisperx.load_model(args.model, **load_kwargs)
     # Retry-on-OOM: on CUDA OOM, halve batch_size down to 2. This avoids
     # aborting the session due to VRAM held by other processes (browser, IDE, etc.).
@@ -421,7 +505,7 @@ def main() -> None:
     if args.diar_model:
         kwargs_extra["model_name"] = args.diar_model
 
-    def _build_pipeline(token_value: str | None) -> "tuple[object | None, Exception | None]":
+    def _build_pipeline(token_value: str | None) -> tuple[object | None, Exception | None]:
         """Try `token=…` first (WhisperX 3.x+), then `use_auth_token=…` (<3.x).
         Returns `(pipeline, None)` on success or `(None, last_exception)`."""
         last: Exception | None = None
@@ -503,6 +587,7 @@ def main() -> None:
             "end": float(s.get("end", 0.0)),
             "text": (s.get("text") or "").strip(),
             "speaker": seg_speaker,
+            "avg_logprob": _as_float_or_none(s.get("avg_logprob")),
             "words": words_out,
         })
 

@@ -43,12 +43,40 @@ from .diarize import (
     DIARIZER_UNKNOWN_ID,
     Diarizer,
     SpeakerProfile,
+    as_float_or_none,
     write_speakers_template,
 )
 
 if TYPE_CHECKING:
     from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
     from .transcribe import TranscribedSegment
+
+
+def _stream_label(audio_path: Path) -> str:
+    """Stream name from a master WAV path: `session_X.mic.wav` -> `mic`.
+
+    `Path.stem` only drops the last suffix, so `session_X.others` still
+    carries the stream in it; the last dotted component is what we want.
+    """
+    return audio_path.stem.rsplit(".", 1)[-1] or audio_path.stem
+
+
+def _timing_record(payload: dict) -> dict[str, float]:
+    """Per-stage seconds plus realtime factor, for metrics.json.
+
+    RTFx is audio seconds per wall-clock second (higher is faster), so a
+    value under 1.0 means the re-pass took longer than the meeting lasted.
+    """
+    raw = payload.get("timings") or {}
+    audio_s = float(payload.get("audio_duration_s") or 0.0)
+    rec: dict[str, float] = {}
+    for stage in ("whisper", "align", "diarize", "total"):
+        rec[f"{stage}_s"] = float(raw.get(stage) or 0.0)
+    rec["audio_duration_s"] = round(audio_s, 2)
+    rec["n_words"] = float(payload.get("n_words") or 0)
+    if rec["total_s"] > 0 and audio_s > 0:
+        rec["rtfx"] = round(audio_s / rec["total_s"], 3)
+    return rec
 
 
 class WhisperXDiarizer(Diarizer):
@@ -71,6 +99,13 @@ class WhisperXDiarizer(Diarizer):
         # Reuse speaker hints from the pyannote block (same CLI flags:
         # --num-speakers / --min-speakers / --max-speakers).
         self.pyannote_cfg = pyannote_cfg or PyannoteConfig()
+
+        # Per-stream re-pass wall clock, keyed by WAV stem ("mic"/"others"),
+        # populated by run_on_wav(). Read by cli.py into metrics.json.
+        # Without this the numbers only ever reached stderr and died with the
+        # terminal window, so no session had a recorded realtime factor and
+        # nobody could tell an ASR bottleneck from an alignment bottleneck.
+        self.timings: dict[str, dict[str, float]] = {}
 
     # ----- Public API -----
 
@@ -162,6 +197,7 @@ class WhisperXDiarizer(Diarizer):
             return None
 
         self._log_timings(payload, audio_path)
+        self.timings[_stream_label(audio_path)] = _timing_record(payload)
         new_segments = self._segments_from_payload(payload, speaker_role)
         profiles = self._build_profiles(new_segments, speaker_role)
         return new_segments, profiles
@@ -240,6 +276,18 @@ class WhisperXDiarizer(Diarizer):
             "--batch-size", str(self.cfg.batch_size),
             "--hf-token-env", self.cfg.hf_token_env,
         ]
+        # Proper nouns / domain terms as a decoder-level bias.
+        #
+        # This is the channel that finally matters for them: with
+        # `--diarize whisperx` the live pass's `initial_prompt` is thrown
+        # away (`cli.py` replaces the segments), so before this the list
+        # never reached the transcript at all. faster-whisper's `hotwords`
+        # is the purpose-built mechanism for it, and dedicated contextual
+        # biasing cuts the word error rate on the listed terms by up to ~88%
+        # relative. Kept short on purpose: irrelevant entries are distractors.
+        hotwords = [n.strip() for n in (self.whisper_cfg.proper_nouns or []) if n.strip()]
+        if hotwords:
+            cmd += ["--hotwords", ",".join(hotwords)]
         # Propagate cpu_threads when WhisperX runs on CPU. We use the value
         # from the whisper block (shared); the user set it via CLI or config.
         if device == "cpu":
@@ -475,6 +523,14 @@ class WhisperXDiarizer(Diarizer):
         now_ts = datetime.now().strftime("%H:%M:%S")
         out: list[TranscribedSegment] = []
         for seg in payload.get("segments", []):
+            # Decoder confidence for THIS Whisper turn. When the turn holds
+            # words from two speakers we emit one TranscribedSegment per
+            # speaker run, and each inherits the parent value: the decoder
+            # scored the turn as a whole, so there is nothing finer to
+            # average. (WhisperX's own aligner aggregates the same way,
+            # with `"first"`.) `no_speech_prob` is None throughout because
+            # WhisperX never computes it — see TranscribedSegment.
+            seg_logprob = as_float_or_none(seg.get("avg_logprob"))
             words = seg.get("words") or []
             if not words:
                 # No alignment for this seg: emit just one with the segment's
@@ -489,8 +545,8 @@ class WhisperXDiarizer(Diarizer):
                     text=txt,
                     lang=lang,
                     timestamp=now_ts,
-                    no_speech_prob=0.0,
-                    avg_logprob=0.0,
+                    no_speech_prob=None,
+                    avg_logprob=seg_logprob,
                     speaker_id=seg.get("speaker") or cls.UNKNOWN_SPEAKER_ID,
                 ))
                 continue
@@ -520,8 +576,8 @@ class WhisperXDiarizer(Diarizer):
                         text=" ".join(cur_words),
                         lang=lang,
                         timestamp=now_ts,
-                        no_speech_prob=0.0,
-                        avg_logprob=0.0,
+                        no_speech_prob=None,
+                        avg_logprob=seg_logprob,
                         speaker_id=cur_sp,
                     ))
                     cur_sp = sp
@@ -537,8 +593,8 @@ class WhisperXDiarizer(Diarizer):
                     text=" ".join(cur_words),
                     lang=lang,
                     timestamp=now_ts,
-                    no_speech_prob=0.0,
-                    avg_logprob=0.0,
+                    no_speech_prob=None,
+                    avg_logprob=seg_logprob,
                     speaker_id=cur_sp,
                 ))
         return out

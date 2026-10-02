@@ -37,7 +37,12 @@ from pathlib import Path
 from typing import Callable
 
 from .config import Config, resolve_device
-from .diarize import SpeakerProfile, make_diarizer, write_speakers_template
+from .diarize import (
+    SpeakerProfile,
+    as_float_or_none,
+    make_diarizer,
+    write_speakers_template,
+)
 from .diarize_whisperx import WhisperXDiarizer
 from .storage import SessionWriter, resolve_session_dir, write_metrics
 from .transcribe import TranscribedSegment
@@ -441,8 +446,8 @@ def reprocess_session_with_pyannote(
             text=s.get("text", ""),
             lang=s.get("lang", ""),
             timestamp=s.get("timestamp", ""),
-            no_speech_prob=float(s.get("no_speech_prob", 0.0)),
-            avg_logprob=float(s.get("avg_logprob", 0.0)),
+            no_speech_prob=as_float_or_none(s.get("no_speech_prob")),
+            avg_logprob=as_float_or_none(s.get("avg_logprob")),
             speaker_id=s.get("speaker_id"),
         )
         for s in raw_segments

@@ -16,8 +16,11 @@ meetings.
 - **Audio pre-processing** in ffmpeg (`highpass → afftdn → dynaudnorm`)
   tuned for heterogeneous accents and far-field voices on calls.
 - **Custom vocabulary** (`proper_nouns`): names and domain-specific terms
-  injected into the `initial_prompt` to recognize words in another language
-  (e.g. "Jacobo" on an English call) without polluting the output.
+  that bias decoding — via Whisper's `initial_prompt` in the live pass, and
+  via faster-whisper's native `hotwords` when the WhisperX re-pass is on
+  (where it is the only channel that reaches the final transcript, since
+  the live pass is discarded). `tools/eval_transcription.py` ranks the names
+  your own sessions actually get wrong.
 - **Post-Whisper anti-hallucination filter**: drops signature phrases from
   the subtitle dataset ("Subtitles by …", "Thanks for watching", "♪").
 - **External configuration** at `~/.config/jarvis/config.toml` (XDG-aware)

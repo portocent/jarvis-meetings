@@ -18,7 +18,7 @@ import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from typing import Callable
 
 import numpy as np
@@ -48,6 +48,146 @@ def write_wav(path: Path, audio_bytes: bytes, audio_cfg: AudioConfig) -> None:
         wf.setsampwidth(audio_cfg.bytes_per_sample)
         wf.setframerate(audio_cfg.sample_rate)
         wf.writeframes(audio_bytes)
+
+
+def _clip_runs(blocks: list[np.ndarray]) -> tuple[int, int]:
+    """Longest run of consecutive full-scale samples, and how many runs.
+
+    Reads `longest_clip_ms` as the difference between a click and real
+    saturation: a run under ~1 ms is a transient, a run of many milliseconds
+    is a gain that is genuinely too hot.
+    """
+    if not blocks:
+        return 0, 0
+    joined = np.concatenate(blocks).view(np.int8)
+    if not joined.any():
+        return 0, 0
+    diff = np.diff(np.concatenate(([0], joined, [0])))
+    starts = np.flatnonzero(diff == 1)
+    ends = np.flatnonzero(diff == -1)
+    lengths = ends - starts
+    return int(lengths.max()), int(lengths.size)
+
+
+def _percentile_from_histogram(hist: np.ndarray, total: int, pct: float) -> int:
+    """Approximate percentile of |sample| from the 32-wide bin histogram."""
+    if total <= 0:
+        return 0
+    target = total * pct / 100.0
+    cum = np.cumsum(hist)
+    idx = int(np.searchsorted(cum, target, side="left"))
+    idx = min(idx, hist.size - 1)
+    return int(min(idx * 32 + 16, 32767))
+
+
+def measure_wav_levels(
+    path: Path,
+    audio_cfg: AudioConfig,
+) -> dict[str, float | int] | None:
+    """Level stats for a master WAV, for sessions the chunker never measured.
+
+    In `--mode single` the VAD never runs, so `DualCapture.metrics()` returns
+    structural zeros: `peak_rms: 0.0` means "no chunker", not "muted audio".
+    That reading is a trap — a dead ALSA/PipeWire device writes an empty or
+    silent stream and looks identical to a healthy meeting. This re-derives
+    the same fields straight from the recorded PCM so a zero peak is a real
+    alarm.
+
+    Frames are `audio_cfg.frame_ms` long and the same `silence_rms` threshold
+    is applied, so `silence_ratio` means the same thing it does when the
+    chunker is live. Chunk counters stay absent: nothing emitted chunks.
+
+    Clipping is reported as a DISTRIBUTION, not as `peak_rms`. A single
+    impulsive sample drives peak to 32767, which is how one earlier reading of
+    this function produced a false "the mic is clipping" alarm on 12 of 15
+    sessions: the real figure was 0.015% of samples, in runs of 15 samples
+    (under 1 ms) — transient clicks, not saturation. `clipped_pct` and
+    `longest_clip_ms` are the numbers to act on; `peak_rms` is kept for
+    continuity but cannot distinguish a click from real clipping.
+    """
+    if not path.exists():
+        return None
+    try:
+        with wave.open(str(path), "rb") as wf:
+            if wf.getsampwidth() != 2 or wf.getnchannels() != 1:
+                return None
+            rate = wf.getframerate()
+            frame_len = max(1, int(rate * audio_cfg.frame_ms / 1000))
+            rms_hist: list[float] = []
+            peak = 0.0
+            total_sq = 0.0
+            n_samples = 0
+            silent = 0
+            at_full = 0
+            # 1024 bins over |sample| 0..32767: 32-wide, so percentiles are
+            # accurate to ~0.1% for 4 KB of state. Holding every sample of a
+            # 60-minute meeting in memory would be 150 MB per stream just to
+            # report a headroom figure.
+            hist = np.zeros(1024, dtype=np.int64)
+            # Samples AT full scale, so runs of them can be measured at the
+            # end rather than tracked per block.
+            full_flags: list[np.ndarray] = []
+            while True:
+                block = wf.readframes(frame_len)
+                if not block:
+                    break
+                # A recording killed mid-write leaves a partial trailing
+                # frame; frombuffer rejects an odd byte count outright.
+                usable = len(block) - (len(block) % 2)
+                if usable <= 0:
+                    continue
+                arr = np.frombuffer(block[:usable], dtype=np.int16)
+                if arr.size == 0:
+                    continue
+                # get_rms is defined on int16 PCM; reuse its scaling.
+                block_rms = float(np.sqrt(np.mean(arr.astype(np.float64) ** 2)))
+                rms_hist.append(block_rms)
+                abs_arr = np.abs(arr.astype(np.int32))
+                peak = max(peak, float(abs_arr.max()))
+                # np.minimum guards the -32768 asymmetry of int16.
+                binned = np.minimum(abs_arr >> 5, 1023).astype(np.int64)
+                hist += np.bincount(binned, minlength=1024)
+                full = abs_arr >= 32767
+                if full.any():
+                    at_full += int(full.sum())
+                    full_flags.append(full)
+                total_sq += float(np.square(arr.astype(np.float64)).sum())
+                n_samples += int(arr.size)
+                if block_rms < audio_cfg.silence_rms:
+                    silent += 1
+    except (wave.Error, OSError):
+        return None
+
+    if not n_samples:
+        return None
+    longest_clip, clip_runs = _clip_runs(full_flags)
+    arr_hist = np.asarray(rms_hist, dtype=np.float32)
+    frames_total = len(rms_hist)
+    return {
+        "frames_total": frames_total,
+        "frames_silent": silent,
+        "silence_ratio": round(silent / frames_total, 4),
+        "active_s": round(
+            (frames_total - silent) * audio_cfg.frame_ms / 1000.0, 2
+        ),
+        "peak_rms": round(peak, 2),
+        "rms_mean": round(float(np.sqrt(total_sq / n_samples)), 2),
+        "rms_p50": round(float(np.percentile(arr_hist, 50)), 2),
+        "rms_p95": round(float(np.percentile(arr_hist, 95)), 2),
+        # Headroom: 99.9th percentile of |sample|. 32767 is full scale, so
+        # ~21000 leaves about 6 dB. This is the number that says whether the
+        # gain is sane; `peak_rms` above cannot, because one impulsive
+        # sample drives it to full scale.
+        "p99_9": _percentile_from_histogram(hist, n_samples, 99.9),
+        "samples_at_full_scale": at_full,
+        "clipped_pct": round(100.0 * at_full / n_samples, 5),
+        "clip_runs": clip_runs,
+        "longest_clip_ms": round(1000.0 * longest_clip / rate, 2),
+        "chunks_emitted": 0,
+        "chunks_at_max_cap": 0,
+        "avg_chunk_duration_ms": 0.0,
+        "source": "wav_scan",
+    }
 
 
 def build_ffmpeg_command(
@@ -99,6 +239,162 @@ def build_ffmpeg_command(
         "-ac", "1", "-ar", str(audio_cfg.sample_rate),
         "-c:a", "pcm_s16le", "-f", "wav", str(master_wav),
     ]
+
+
+class StreamSilenceWatchdog:
+    """Catch a capture stream that is delivering literal zeros.
+
+    In `--mode single` nothing reads ffmpeg's stdout (that stream is only
+    opened for live chunking), so the master WAVs are the only evidence
+    that a device is delivering audio. This tails them while they grow.
+
+    Real audio essentially never produces an exact-zero window across
+    several seconds — there is always a dither or a noise floor — so a run
+    of all-zero windows means "not quiet", it means the device is not
+    delivering what we asked for. Two causes, one signal:
+
+      * the monitor loopback is broken, or
+      * the call is routed to a different output device, so this monitor
+        has nothing to loop back.
+
+    Neither is visible until the session closes, by which point the whole
+    meeting is unrecoverable. Observed on 2 of 146 recorded sessions
+    (`20260929_110939`: 23 min of exact zeros; `20261001_090202`: one
+    10-second blip then nothing for 8 min).
+
+    Firing requires the mic to have been active in the same window, so a
+    genuinely one-sided meeting — where nobody else spoke and the monitor is
+    correctly silent — does not trigger it.
+    """
+
+    def __init__(
+        self,
+        masters: dict[str, Path],
+        audio_cfg: AudioConfig,
+        on_dead_stream: Callable[[str, dict], None],
+        reference: str = "mic",
+        monitor: str = "monitor",
+        grace_s: float = 90.0,
+        check_every_s: float = 10.0,
+        min_signal_s: float = 20.0,
+    ) -> None:
+        self.masters = masters
+        self.audio_cfg = audio_cfg
+        self.on_dead_stream = on_dead_stream
+        self.reference = reference
+        self.monitor = monitor
+        self.grace_s = grace_s
+        self.check_every_s = check_every_s
+        self.min_signal_s = min_signal_s
+        self._stop = Event()
+        self._thread: Thread | None = None
+        self._fired = False
+        # bytes of payload already inspected, per stream
+        self._consumed: dict[str, int] = {}
+        self._zero_s: dict[str, float] = {}
+        self._signal_s: dict[str, float] = {}
+        self.result: dict[str, object] = {}
+
+    def start(self) -> None:
+        self._thread = Thread(target=self._run, name="jarvis-silence-watchdog", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    @property
+    def fired(self) -> bool:
+        return self._fired
+
+    def _bytes_per_second(self) -> int:
+        return self.audio_cfg.sample_rate * self.audio_cfg.bytes_per_sample
+
+    @staticmethod
+    def _data_offset(path: Path) -> int:
+        """Byte offset of the WAV `data` payload, or 0 if not yet written.
+
+        ffmpeg finalizes the RIFF size fields at close, so the header is
+        present but the length fields are placeholders while recording.
+        Scanning for the `data` chunk tag is therefore more reliable than
+        trusting the declared sizes.
+        """
+        try:
+            with open(path, "rb") as f:
+                head = f.read(4096)
+        except OSError:
+            return 0
+        idx = head.find(b"data")
+        return idx + 8 if idx >= 0 else 0
+
+    def _new_bytes(self, path: Path) -> bytes:
+        """Payload bytes appended since the last check."""
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return b""
+        start = self._consumed.get(str(path))
+        if start is None:
+            offset = self._data_offset(path)
+            if offset == 0:
+                return b""  # header not written yet
+            start = offset
+        if size <= start:
+            return b""
+        try:
+            with open(path, "rb") as f:
+                f.seek(start)
+                data = f.read(size - start)
+        except OSError:
+            return b""
+        self._consumed[str(path)] = start + len(data)
+        return data
+
+    def _ingest(self, label: str, path: Path, bps: int) -> None:
+        data = self._new_bytes(path)
+        if not data:
+            return
+        usable = len(data) - (len(data) % 2)
+        if usable <= 0:
+            return
+        arr = np.frombuffer(data[:usable], dtype=np.int16)
+        # Count nonzero SAMPLES, not "this window had any". A 10-second read
+        # holding a single click contains 0.05 s of signal; rounding that up
+        # to 10 s would let an isolated pop satisfy the zero-run threshold
+        # and take the whole accumulator over it.
+        signal = int(np.count_nonzero(arr)) / bps
+        if signal > 0.0:
+            self._zero_s[label] = 0.0
+            self._signal_s[label] = self._signal_s.get(label, 0.0) + signal
+        else:
+            self._zero_s[label] = self._zero_s.get(label, 0.0) + (usable / bps)
+
+    def _run(self) -> None:
+        bps = self._bytes_per_second()
+        started = time.monotonic()
+        while not self._stop.wait(self.check_every_s):
+            elapsed = time.monotonic() - started
+            if elapsed < self.grace_s:
+                continue
+            for label, path in self.masters.items():
+                self._ingest(label, path, bps)
+            zero = self._zero_s.get(self.monitor, 0.0)
+            signal = self._signal_s.get(self.reference, 0.0)
+            if zero >= self.min_signal_s and signal >= self.min_signal_s:
+                self._fired = True
+                self.result = {
+                    "fired_after_s": round(elapsed, 1),
+                    "monitor": self.monitor,
+                    "monitor_zero_s": round(zero, 1),
+                    "reference_signal_s": round(signal, 1),
+                    "monitor_device": str(self.masters.get(self.monitor, "")),
+                }
+                try:
+                    self.on_dead_stream(self.monitor, dict(self.result))
+                except Exception:
+                    pass
+                return
 
 
 class _StreamCapture:
@@ -277,6 +573,7 @@ class DualCapture:
         chunking: bool = True,
         enable_mic: bool = True,
         enable_system: bool = True,
+        on_dead_stream: Callable[[str, dict], None] | None = None,
     ) -> None:
         if not enable_mic and not enable_system:
             raise ValueError(
@@ -304,6 +601,8 @@ class DualCapture:
         self.mic_capture: _StreamCapture | None = None
         self.monitor_capture: _StreamCapture | None = None
         self.start_monotonic = 0.0
+        self.watchdog: StreamSilenceWatchdog | None = None
+        self._on_dead_stream = on_dead_stream
 
     def start(self) -> None:
         self.start_monotonic = time.monotonic()
@@ -357,6 +656,17 @@ class DualCapture:
                     self.audio_cfg, self.temp_dir,
                 )
                 self.monitor_capture.start()
+        elif self._on_dead_stream is not None and self.enable_system:
+            # Single mode opens no stdout stream, so the master WAVs are the
+            # only evidence a device is alive. A monitor that delivers exact
+            # zeros for a minute while the mic is loud means the whole meeting
+            # is being written to a file that will never be recoverable.
+            self.watchdog = StreamSilenceWatchdog(
+                masters={"mic": self.mic_wav, "monitor": self.monitor_wav},
+                audio_cfg=self.audio_cfg,
+                on_dead_stream=self._on_dead_stream,
+            )
+            self.watchdog.start()
 
     def is_alive(self) -> bool:
         if self.chunking:
@@ -397,6 +707,9 @@ class DualCapture:
             if cap:
                 cap.stop()
                 cap.join(timeout=15)
+
+        if self.watchdog is not None:
+            self.watchdog.stop()
 
     @property
     def masters(self) -> dict[str, Path]:

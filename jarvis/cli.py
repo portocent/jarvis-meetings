@@ -1895,6 +1895,30 @@ def main() -> None:
 
     enable_mic = not args.no_mic
     enable_system = not args.no_system
+    dead_stream: dict = {}
+
+    def _on_dead_stream(label: str, info: dict) -> None:
+        """The monitor is writing exact zeros while the mic is loud.
+
+        The whole meeting is still being recorded, so this warns rather than
+        aborts — the mic half is salvageable and the cause is often fixable
+        mid-call (wrong output device, dead loopback).
+        """
+        dead_stream.update(info)
+        dev = info.get("monitor_device", "")
+        msg = (
+            f"No system audio for {info.get('monitor_zero_s', 0):.0f}s while "
+            f"you were speaking. The meeting is still recording your mic, but "
+            f"nobody else will be transcribed."
+        )
+        printer(f"⚠️  {msg}")
+        if dev:
+            printer(f"   monitored: {dev}")
+        _notify(
+            "Jarvis — no system audio",
+            msg + (" — is the call routed to this device?" if dev else ""),
+        )
+
     capture = DualCapture(
         sources=sources,
         audio_cfg=cfg.audio,
@@ -1905,6 +1929,7 @@ def main() -> None:
         chunking=(args.mode == "batch" and not skip_live),
         enable_mic=enable_mic,
         enable_system=enable_system,
+        on_dead_stream=_on_dead_stream if enable_system else None,
     )
 
     state = {"running": True}
@@ -2275,6 +2300,10 @@ def main() -> None:
                 ),
                 session_id=session_id,
                 duration_s=duration,
+                whisperx_timings=getattr(diarizer, "timings", None),
+                master_wavs=dict(capture.masters),
+                audio_cfg=cfg.audio,
+                dead_stream=dead_stream or None,
             )
             outputs["metrics"] = metrics_path
         except Exception as e:
@@ -2365,6 +2394,21 @@ def _make_master_chunk(path, speaker: str, timestamp: str):
     from .transcribe import make_master_chunk
 
     return make_master_chunk(path, speaker, timestamp)
+
+
+def _notify(title: str, msg: str) -> None:
+    """Desktop notification, best effort. Never raises."""
+    import shutil
+    import subprocess
+
+    if shutil.which("notify-send"):
+        try:
+            subprocess.run(
+                ["notify-send", "-a", "Jarvis", title, msg],
+                check=False, timeout=2,
+            )
+        except Exception:
+            pass
 
 
 def _maybe_notify(md_path) -> None:

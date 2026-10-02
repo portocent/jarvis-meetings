@@ -210,6 +210,27 @@ def cross_check(clips, hyps, strip_fillers: bool) -> None:
         print("⚠️  implementations disagree — do not trust this measurement")
 
 
+def _decode_audio_16k_mono(wav: Path) -> np.ndarray:
+    """Decode an audio file to mono float32 at 16 kHz using PyAV directly."""
+    import av
+
+    with av.open(str(wav), mode="r") as container:
+        stream = next((s for s in container.streams if s.type == "audio"), None)
+        if stream is None:
+            raise ValueError(f"No audio stream in {wav}")
+        resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+        frames = []
+        for frame in container.decode(stream):
+            frames.extend(resampler.resample(frame))
+        frames.extend(resampler.resample(None))
+
+    if not frames:
+        return np.empty(0, dtype=np.float32)
+    return np.concatenate([frame.to_ndarray().reshape(-1) for frame in frames]).astype(
+        np.float32, copy=False
+    )
+
+
 def build_longform(clips, min_duration: float = 0.0):
     """Reassemble each meeting into one continuous channel, Jarvis-style.
 
@@ -229,8 +250,6 @@ def build_longform(clips, min_duration: float = 0.0):
     """
     from collections import defaultdict as dd
 
-    from faster_whisper.audio import decode_audio
-
     by_meeting = dd(list)
     for ref, wav, meta in clips:
         if meta["end_time"] - meta["begin_time"] < min_duration:
@@ -249,7 +268,7 @@ def build_longform(clips, min_duration: float = 0.0):
         for mic in tracks:
             track = np.zeros(n, dtype=np.float64)
             for _ref, wav, m in tracks[mic]:
-                pcm = decode_audio(str(wav))
+                pcm = _decode_audio_16k_mono(wav)
                 a = int(m["begin_time"] * 16000)
                 b = min(a + len(pcm), n)
                 if b > a:

@@ -15,6 +15,7 @@ import datetime
 import json
 import signal
 import subprocess
+import sys
 import time
 import wave
 from dataclasses import dataclass
@@ -240,6 +241,20 @@ def build_ffmpeg_command(
         "-ac", "1", "-ar", str(audio_cfg.sample_rate),
         "-c:a", "pcm_s16le", "-f", "wav", str(master_wav),
     ]
+
+
+def _die_with_parent() -> None:
+    """preexec_fn: have the kernel SIGINT this ffmpeg when Jarvis dies.
+
+    ffmpeg runs in its own session (so a terminal Ctrl+C reaches only
+    Jarvis), which also means nothing stops it if Jarvis crashes or is
+    killed. Three orphans kept recording until the next reboot (57 h,
+    145 h, 22 h). SIGINT lets ffmpeg finalize the WAV header.
+    """
+    import ctypes
+
+    PR_SET_PDEATHSIG = 1
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGINT)
 
 
 def _pin_pulse_stream(pid: int, source: str, timeout_s: float = 1.0) -> bool:
@@ -650,6 +665,7 @@ class DualCapture:
                 mic_cmd, stdin=subprocess.DEVNULL,
                 stdout=stdout_target, stderr=subprocess.PIPE,
                 start_new_session=True,
+                preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None,
             )
 
         if self.enable_system:
@@ -665,6 +681,7 @@ class DualCapture:
                 monitor_cmd, stdin=subprocess.DEVNULL,
                 stdout=stdout_target, stderr=subprocess.PIPE,
                 start_new_session=True,
+                preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None,
             )
 
         # Health check: if ffmpeg dies within the first 800 ms (invalid

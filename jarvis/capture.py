@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import json
 import signal
 import subprocess
 import time
@@ -239,6 +240,35 @@ def build_ffmpeg_command(
         "-ac", "1", "-ar", str(audio_cfg.sample_rate),
         "-c:a", "pcm_s16le", "-f", "wav", str(master_wav),
     ]
+
+
+def _pin_pulse_stream(pid: int, source: str, timeout_s: float = 1.0) -> bool:
+    """Pin ffmpeg's PipeWire/Pulse record stream to `source`.
+
+    Asking pipewire-pulse for the *current default* device by name makes the
+    stream follow the default: when a volume panel switched the default sink
+    mid-meeting (`20261008_140124`), the monitor jumped to a silent card and
+    16 min of `others` were zeros. An explicit move sets `target.object`, so
+    WirePlumber leaves the stream where we put it.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            outputs = json.loads(subprocess.check_output(
+                ["pactl", "-f", "json", "list", "source-outputs"],
+                text=True, stderr=subprocess.DEVNULL,
+            ))
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            return False
+        for out in outputs:
+            if out.get("properties", {}).get("application.process.id") == str(pid):
+                return subprocess.run(
+                    ["pactl", "move-source-output", str(out["index"]), source],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                ).returncode == 0
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 class StreamSilenceWatchdog:
@@ -642,6 +672,13 @@ class DualCapture:
         # the error with a useful message instead of silently recording an
         # empty WAV.
         self._health_check(deadline_ms=800)
+
+        for proc, fmt, source in (
+            (self.mic_process, self.sources.mic_format, self.sources.mic_input),
+            (self.monitor_process, self.sources.monitor_format, self.sources.monitor_input),
+        ):
+            if proc is not None and fmt == "pulse" and not _pin_pulse_stream(proc.pid, source):
+                print(f"⚠️  Could not pin {source}; it may follow default-device changes.")
 
         if self.chunking:
             if self.enable_mic and self.mic_process is not None:

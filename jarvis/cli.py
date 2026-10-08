@@ -1942,6 +1942,10 @@ def main() -> None:
         state["running"] = False
 
     signal.signal(signal.SIGINT, handler)
+    # Closing the terminal (SIGHUP) or `kill` (SIGTERM) must also stop
+    # ffmpeg and finalize the session, not leave it recording.
+    signal.signal(signal.SIGTERM, handler)
+    signal.signal(signal.SIGHUP, handler)
 
     if transcriber is not None:
         transcriber.start()

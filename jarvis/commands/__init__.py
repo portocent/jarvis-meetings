@@ -25,6 +25,8 @@ from .people import (
     handle_recompute_people,
 )
 from .sessions import (
+    handle_archive_audio,
+    handle_restore_audio,
     handle_list_sessions,
     handle_migrate_sessions,
     handle_re_finalize,
@@ -39,6 +41,8 @@ from .voiceid import (
 
 __all__ = [
     "apply_llm_preset",
+    "handle_archive_audio",
+    "handle_restore_audio",
     "handle_architecture",
     "handle_ask",
     "handle_export_architecture",

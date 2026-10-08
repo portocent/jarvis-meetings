@@ -7,6 +7,7 @@ mounted, and month folders older than the retention window are removed.
 from __future__ import annotations
 
 import datetime
+import shutil
 import sys
 import wave
 from pathlib import Path
@@ -20,6 +21,9 @@ from jarvis.commands import sessions  # noqa: E402
 from jarvis.config import Config  # noqa: E402
 
 NOW = datetime.datetime(2026, 10, 8, 12, 0)
+# CI runners ship without ffmpeg; Jarvis itself cannot record without it.
+needs_ffmpeg = pytest.mark.skipif(
+    not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="needs ffmpeg/ffprobe")
 
 
 def _session(root: Path, sid: str, seconds: float = 2.0) -> Path:
@@ -45,6 +49,7 @@ def cfg(tmp_path):
     return c
 
 
+@needs_ffmpeg
 def test_old_session_moves_recent_stays(cfg):
     old = _session(cfg.paths.sessions_dir, "session_20260815_100000")
     new = _session(cfg.paths.sessions_dir, "session_20261001_100000")
@@ -64,6 +69,7 @@ def test_missing_archive_dir_touches_nothing(cfg):
     assert len(list(old.glob("*.wav"))) == 2
 
 
+@needs_ffmpeg
 def test_duration_mismatch_keeps_wavs(cfg, monkeypatch):
     old = _session(cfg.paths.sessions_dir, "session_20260815_100000")
     real = sessions._audio_duration
@@ -84,6 +90,7 @@ def test_old_months_deleted(cfg):
     assert sorted(p.name for p in root.iterdir()) == ["2025-10", "2026-09", "notes"]
 
 
+@needs_ffmpeg
 def test_restore_round_trip(cfg):
     old = _session(cfg.paths.sessions_dir, "session_20260815_100000")
     sessions.archive_session_audio(cfg, now=NOW)
@@ -95,6 +102,7 @@ def test_restore_round_trip(cfg):
         assert got == pytest.approx(2.0, abs=0.1)
 
 
+@needs_ffmpeg
 def test_rearchive_after_restore_reuses_opus(cfg):
     old = _session(cfg.paths.sessions_dir, "session_20260815_100000")
     sessions.archive_session_audio(cfg, now=NOW)

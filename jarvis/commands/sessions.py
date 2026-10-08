@@ -337,3 +337,142 @@ def handle_set_title(cfg: Config, args: argparse.Namespace) -> None:
         "  Hint: run `./jarvis-cli --reindex` to propagate the new title into the RAG index."
     )
     sys.exit(0)
+
+
+def _audio_duration(path) -> float | None:
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        return float(out)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
+
+
+def archive_session_audio(cfg: Config, dry_run: bool = False, now=None) -> dict:
+    """Move WAVs of sessions older than N days to the archive as Opus.
+
+    A WAV is deleted only after its Opus copy exists and its duration matches,
+    so an unplugged disk or a failed encode never loses audio. Month folders
+    older than `audio_archive_keep_months` are then deleted.
+    """
+    import datetime
+    import shutil
+    import subprocess
+
+    paths = cfg.paths
+    result = {"archived": [], "failed": [], "freed_bytes": 0, "months_deleted": []}
+    root = paths.audio_archive_dir
+    if root is None or not root.is_dir():
+        return result
+    now = now or datetime.datetime.now()
+    cutoff = now - datetime.timedelta(days=paths.audio_archive_after_days)
+    id_re = re.compile(r"^session_(\d{8})_\d{6}$")
+
+    for session_dir in sorted(paths.sessions_dir.glob("session_*")):
+        m = id_re.match(session_dir.name)
+        if not m or not session_dir.is_dir():
+            continue
+        started = datetime.datetime.strptime(m.group(1), "%Y%m%d")
+        wavs = sorted(session_dir.glob("*.wav"))
+        if started >= cutoff or not wavs:
+            continue
+        dest = root / started.strftime("%Y-%m") / session_dir.name
+        size = sum(w.stat().st_size for w in wavs)
+        if dry_run:
+            result["archived"].append(session_dir.name)
+            result["freed_bytes"] += size
+            continue
+        dest.mkdir(parents=True, exist_ok=True)
+        ok = True
+        for wav in wavs:
+            opus = dest / (wav.stem + ".opus")
+            want = _audio_duration(wav)
+            if opus.exists() and want is not None and abs(want - (_audio_duration(opus) or -1)) <= 0.5:
+                continue  # restored earlier: the archived copy is the original, don't re-encode
+            part = opus.with_name(opus.name + ".part")
+            enc = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(wav),
+                 "-c:a", "libopus", "-b:a", "32k", "-ac", "1", "-f", "opus", str(part)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            got = _audio_duration(part)
+            if enc.returncode != 0 or want is None or got is None or abs(want - got) > 0.5:
+                part.unlink(missing_ok=True)
+                ok = False
+                break
+            part.replace(opus)
+        if not ok:
+            result["failed"].append(session_dir.name)
+            continue
+        for wav in wavs:
+            wav.unlink()
+        result["archived"].append(session_dir.name)
+        result["freed_bytes"] += size
+
+    this_month = now.year * 12 + now.month
+    for month_dir in sorted(root.iterdir()):
+        mm = re.fullmatch(r"(\d{4})-(\d{2})", month_dir.name)
+        if not mm or not month_dir.is_dir():
+            continue
+        if this_month - (int(mm.group(1)) * 12 + int(mm.group(2))) > paths.audio_archive_keep_months:
+            if not dry_run:
+                shutil.rmtree(month_dir)
+            result["months_deleted"].append(month_dir.name)
+    return result
+
+
+def handle_archive_audio(cfg: Config, dry_run: bool = False) -> None:
+    root = cfg.paths.audio_archive_dir
+    if root is None:
+        print("❌ Set `audio_archive_dir` under [paths] in config.toml first.")
+        sys.exit(1)
+    if not root.is_dir():
+        print(f"❌ {root} does not exist (disk not mounted?). Nothing was touched.")
+        sys.exit(1)
+    res = archive_session_audio(cfg, dry_run=dry_run)
+    label = "Would archive" if dry_run else "Archived"
+    for sid in res["archived"]:
+        print(f"   • {sid}")
+    for sid in res["failed"]:
+        print(f"   ⚠️  {sid}: encode/verify failed, WAVs kept")
+    for month in res["months_deleted"]:
+        print(f"   🗑  {month} ({'would be ' if dry_run else ''}deleted, older than "
+              f"{cfg.paths.audio_archive_keep_months} months)")
+    print(f"✓ {label} {len(res['archived'])} session(s) to {root}, "
+          f"{res['freed_bytes'] / 1e9:.1f} GB freed locally.")
+    sys.exit(0)
+
+
+def handle_restore_audio(cfg: Config, session_id: str) -> None:
+    """Decode an archived session's Opus files back to WAV in its folder."""
+    import subprocess
+
+    from ..storage import resolve_session_dir
+
+    root = cfg.paths.audio_archive_dir
+    m = re.match(r"^session_(\d{4})(\d{2})\d{2}_\d{6}$", session_id)
+    if root is None or not m:
+        print("❌ Need `audio_archive_dir` in config and a session id like session_YYYYMMDD_HHMMSS.")
+        sys.exit(1)
+    src = root / f"{m.group(1)}-{m.group(2)}" / session_id
+    opus_files = sorted(src.glob("*.opus"))
+    if not opus_files:
+        print(f"❌ No archived audio at {src} (deleted after "
+              f"{cfg.paths.audio_archive_keep_months} months, or disk not mounted).")
+        sys.exit(1)
+    session_dir = resolve_session_dir(cfg.paths.sessions_dir, session_id)
+    for opus in opus_files:
+        wav = session_dir / (opus.stem + ".wav")
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(opus),
+             "-ac", "1", "-ar", str(cfg.audio.sample_rate), "-c:a", "pcm_s16le", str(wav)],
+            stdin=subprocess.DEVNULL, check=True,
+        )
+        print(f"   • {wav}")
+    print("✓ Restored. The Opus copy stays in the archive.")
+    sys.exit(0)

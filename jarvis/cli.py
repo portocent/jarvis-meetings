@@ -41,6 +41,8 @@ from .commands import (
     handle_list_voices,
     handle_llm_smoke,
     handle_migrate_sessions,
+    handle_archive_audio,
+    handle_restore_audio,
     handle_re_finalize,
     handle_recompute_people,
     handle_reindex,
@@ -421,6 +423,20 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--archive-audio", action="store_true",
+        help=(
+            "Standalone mode: move WAVs of sessions older than "
+            "`audio_archive_after_days` to `audio_archive_dir` as Opus "
+            "(YYYY-MM/<id>/), and delete month folders older than "
+            "`audio_archive_keep_months`. Combine with --dry-run to preview. "
+            "Also runs automatically at session close when the dir is set."
+        ),
+    )
+    p.add_argument(
+        "--restore-audio", metavar="SESSION_ID",
+        help="Standalone mode: decode an archived session's Opus back to WAV in its folder.",
+    )
+    p.add_argument(
         "--list-sessions", action="store_true",
         help=(
             "Standalone mode: list every session under sessions_dir with "
@@ -555,7 +571,7 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--dry-run", action="store_true",
-        help="Combined with --migrate-sessions: shows what would be moved without touching disk.",
+        help="Combined with --migrate-sessions / --archive-audio: shows what would be moved without touching disk.",
     )
     p.add_argument(
         "--llm-smoke", metavar="PROMPT", nargs="?", const="Say 'hello world' and nothing else.",
@@ -1638,6 +1654,12 @@ def main() -> None:
     if args.migrate_sessions:
         handle_migrate_sessions(cfg, dry_run=args.dry_run)
 
+    if args.archive_audio:
+        handle_archive_audio(cfg, dry_run=args.dry_run)
+
+    if args.restore_audio:
+        handle_restore_audio(cfg, args.restore_audio)
+
     if args.list_sessions:
         handle_list_sessions(cfg, args)
 
@@ -2384,6 +2406,16 @@ def main() -> None:
                 )
             except LLMError as e:
                 printer(f"⚠️  Skip summarize: {e}")
+        if cfg.paths.audio_archive_dir is not None:
+            try:
+                from .commands.sessions import archive_session_audio
+
+                res = archive_session_audio(cfg)
+                if res["archived"] or res["failed"]:
+                    printer(f"🗄  Audio archived: {len(res['archived'])} old session(s), "
+                            f"{len(res['failed'])} failed (WAVs kept).")
+            except Exception as e:  # noqa: BLE001 - archiving must never break a session close
+                printer(f"⚠️  Audio archive skipped: {e}")
         mark_recording_stop()
         print("✅ Jarvis offline.")
 

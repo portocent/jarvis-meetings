@@ -92,6 +92,9 @@ _PATHS_KEYS: dict[str, Any] = {
     # Optional explicit override for the cross-session people catalog.
     # Leave unset to use the XDG-default (`~/.config/jarvis/people.toml`).
     "people_file": "path",
+    "audio_archive_dir": "path",
+    "audio_archive_after_days": int,
+    "audio_archive_keep_months": int,
 }
 
 _DIARIZE_KEYS: dict[str, Any] = {
@@ -649,6 +652,14 @@ proper_nouns = [
 # Default: <XDG_CONFIG_HOME or ~/.config>/jarvis/people.toml
 # Used by --label-speakers, --list-sessions and --list-people.
 # people_file = "~/.config/jarvis/people.toml"
+
+# Move session audio older than N days to another disk as Opus 32 kbps
+# (<dir>/YYYY-MM/<session>/), and delete month folders older than M months.
+# Transcripts and summaries stay. Unset = off. Bring one back with
+# --restore-audio SESSION_ID. Manual run: --archive-audio [--dry-run].
+# audio_archive_dir = "/mnt/backup/Jarvis_Audio"
+# audio_archive_after_days = 30
+# audio_archive_keep_months = 12
 
 [diarize]
 # Diarization backend to run on session close. "noop" (default) does nothing.

@@ -125,6 +125,12 @@ class PathsConfig:
     # `None` means "use jarvis.people.default_people_path()" — the loader
     # resolves it lazily so changing $XDG_CONFIG_HOME between runs is honored.
     people_file: Path | None = None
+    # Where session WAVs older than `audio_archive_after_days` are moved as
+    # Opus (`<dir>/YYYY-MM/<id>/`). `None` disables archiving.
+    audio_archive_dir: Path | None = None
+    audio_archive_after_days: int = 30
+    # Month folders older than this are deleted: transcripts are the record.
+    audio_archive_keep_months: int = 12
 
     def ensure(self) -> None:
         for p in (self.log_dir, self.sessions_dir, self.temp_dir):

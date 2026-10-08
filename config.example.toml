@@ -265,6 +265,18 @@ proper_nouns = [
 # Default: <XDG_CONFIG_HOME or ~/.config>/jarvis/people.toml
 # people_file = "~/.config/jarvis/people.toml"
 
+# Move session audio older than `audio_archive_after_days` to another disk
+# as Opus 32 kbps (<dir>/YYYY-MM/<session>/) and delete month folders older
+# than `audio_archive_keep_months`. Transcripts and summaries stay. Runs at
+# session close; manual: --archive-audio [--dry-run]. Bring audio back with
+# --restore-audio SESSION_ID.
+# Default: unset (archiving off)
+# audio_archive_dir = "/mnt/backup/Jarvis_Audio"
+# Default: 30
+# audio_archive_after_days = 30
+# Default: 12
+# audio_archive_keep_months = 12
+
 
 # ----------------------------------------------------------------------------
 # [diarize] — speaker attribution on the `others` side

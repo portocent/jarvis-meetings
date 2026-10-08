@@ -26,10 +26,10 @@ from .people import (
 )
 from .sessions import (
     handle_archive_audio,
-    handle_restore_audio,
     handle_list_sessions,
     handle_migrate_sessions,
     handle_re_finalize,
+    handle_restore_audio,
     handle_set_title,
     print_sessions_table,
 )

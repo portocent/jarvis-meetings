@@ -45,7 +45,7 @@ Rules for each synthesis:
 - ENGLISH prose, 3-8 sentences.
 - Emphasize concrete decisions: state each decision with its meeting date, e.g. "On 2026-09-23 it was decided that ...".
 - Merge the NEW meeting's decisions/findings into the existing synthesis: keep still-valid prior decisions, supersede or extend ones the new meeting changed (say so explicitly with both dates), and add what is new.
-- Reference 1-3 key meetings by title as Obsidian wikilinks, e.g. [[2026-09-23 PT IdP and architecture decisions]].
+- Reference meetings as Obsidian wikilinks ONLY by copying a link verbatim: the THIS MEETING link given in the user prompt, or a link already present in the existing synthesis. Never construct, guess or reformat a meeting title or date; if you cannot copy a link, mention the date in plain text instead.
 - Do not invent decisions that are not in the provided material. If the existing synthesis is empty, write a fresh one from the meeting content alone.
 - Keep the prose compact: this note is the canonical "what did we decide about X" answer.
 
@@ -104,6 +104,30 @@ def read_project_catalog(cfg: Config) -> list[tuple[str, str]]:
     return catalog
 
 
+_WIKILINK = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]")
+
+
+def drop_unknown_links(text: str, known: set[str]) -> str:
+    """Remove wikilinks whose target is not an existing note stem.
+
+    The LLM invents meeting titles (even future-dated ones); a dangling
+    link reads as evidence, so a "([[fake]])" citation is dropped whole
+    and any other unknown link is unwrapped to its plain text.
+    """
+
+    def ok(target: str) -> bool:
+        return target.strip().split("/")[-1].removesuffix(".md") in known
+
+    def cite(m: re.Match[str]) -> str:
+        return m.group(0) if ok(m.group(1)) else ""
+
+    def unwrap(m: re.Match[str]) -> str:
+        return m.group(0) if ok(m.group(1)) else (m.group(2) or m.group(1).split("/")[-1]).strip()
+
+    text = re.sub(r"\s*\(" + _WIKILINK.pattern + r"\)", cite, text)
+    return _WIKILINK.sub(unwrap, text)
+
+
 def warn_topic_duplicates(
     cfg: Config,
     topics: list[str],
@@ -141,6 +165,7 @@ def generate_topic_syntheses(
     max_output_tokens: int,
     max_retries: int,
     printer: Callable[[str], None],
+    meeting_ref: str = "",
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Fold meeting content into syntheses and classify topics into projects."""
     topic_skill = load_skill(
@@ -173,7 +198,13 @@ def generate_topic_syntheses(
             + "\n\n"
         )
 
+    this_meeting = (
+        f"THIS MEETING: date {meeting_ref[:10]}, cite it exactly as [[{meeting_ref}]]\n\n"
+        if meeting_ref
+        else ""
+    )
     user_prompt = (
+        f"{this_meeting}"
         "TOPICS DISCUSSED IN THIS MEETING:\n"
         f"{json.dumps(list(payload.topics), ensure_ascii=False)}\n\n"
         f"{project_block}"
@@ -227,8 +258,17 @@ def generate_topic_syntheses(
             for t in topics:
                 given = str(raw_assignments.get(t) or "")
                 assignments[str(t)] = given if given in known else default
+            root = paths.jarvis_root
+            has_vault = str(root) not in {"", "."} and root.is_dir()
+            known_notes = (
+                {p.stem for p in root.rglob("*.md")} | {meeting_ref} if has_vault else set()
+            )
             return (
-                {str(k): str(v) for k, v in topics.items() if str(v).strip()},
+                {
+                    str(k): drop_unknown_links(str(v), known_notes) if has_vault else str(v)
+                    for k, v in topics.items()
+                    if str(v).strip()
+                },
                 assignments,
             )
         except Exception as e:  # noqa: BLE001
@@ -252,6 +292,7 @@ def generate_topic_syntheses_best_effort(
     max_output_tokens: int,
     max_retries: int | None = None,
     printer: Callable[[str], None],
+    meeting_ref: str = "",
 ) -> tuple[dict[str, str], dict[str, str]] | None:
     """Wrap `generate_topic_syntheses` to never fail the summary pipeline."""
     if not payload.topics:
@@ -273,6 +314,7 @@ def generate_topic_syntheses_best_effort(
             max_output_tokens=max_output_tokens,
             max_retries=effective_retries,
             printer=printer,
+            meeting_ref=meeting_ref,
         )
     except Exception as e:  # noqa: BLE001
         logger.warning("Topic synthesis pass failed (ignored): %s", e)

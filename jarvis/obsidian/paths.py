@@ -31,6 +31,7 @@ class ExportPaths:
     topics_dir: Path
     architecture_dir: Path = Path()
     projects_dir: Path = Path()
+    workstreams_dir: Path = Path()
 
 
 def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths:
@@ -58,7 +59,13 @@ def resolve_paths(cfg: Config, vault_override: str | None = None) -> ExportPaths
         if getattr(obs, "projects_subdir", "")
         else Path("")
     )
+    workstreams_dir = (
+        jarvis_root / obs.workstreams_subdir
+        if getattr(obs, "workstreams_subdir", "")
+        else Path("")
+    )
     return ExportPaths(
+        workstreams_dir=workstreams_dir,
         vault_root=vault_root,
         jarvis_root=jarvis_root,
         meetings_dir=meetings_dir,

@@ -82,7 +82,9 @@ def handle_export_obsidian_all(cfg: Config, args: argparse.Namespace) -> None:
     )
     if args.limit and args.limit > 0:
         entries = entries[: args.limit]
-    session_ids = [e.session_id for e in entries]
+    # Oldest first: each topic note keeps the synthesis of the LAST session
+    # exported, which must be its newest one (list_sessions is newest first).
+    session_ids = [e.session_id for e in reversed(entries)]
     if not session_ids:
         scope = []
         if args.since:

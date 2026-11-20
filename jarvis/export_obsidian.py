@@ -96,7 +96,8 @@ from .obsidian.wikilinks import (
     _wikilink_names_in_text,
     _wikilink_transcript,
 )
-from .people import Person, default_people_path, load_people
+from .people import Person, default_people_path, is_unknown_label, load_people
+from .pipelines.topic_synthesis import drop_unknown_links
 from .storage import resolve_session_dir
 
 # ---------- Session input loading ----------
@@ -280,6 +281,9 @@ def _render_frontmatter(
     if source_app:
         lines.append(f"source_app: {_yaml_str(source_app)}")
     lines.append(f"session_id: {_yaml_str(inputs.session_id)}")
+    workstream = _topic_filename_stem(str(meta.get("workstream") or ""))
+    if workstream:
+        lines.append(f"workstream: {_yaml_str(f'[[{workstream}]]')}")
 
     wikilinked = [
         f"[[{_safe_wikilink_text(p.display_name) or p.display_name}]]"
@@ -287,13 +291,15 @@ def _render_frontmatter(
     ]
     lines.append(f"participants: {_yaml_list(wikilinked)}")
 
-    # Topics in frontmatter mirror those in the inline `**Topics:**`
-    # line. Stored as bare strings (no `[[…]]`) so Obsidian dataview
-    # plugins can query them as plain values; the wikilinks live in
-    # the body where they affect the graph.
-    topic_names = _canonicalize_topics_list(inputs.topics)
-    if topic_names:
-        lines.append(f"topics: {_yaml_list(topic_names)}")
+    # Topics in frontmatter mirror the inline `**Topics:**` line, as
+    # wikilinks so Obsidian properties count them as graph links.
+    topic_links = [
+        f"[[{stem}]]"
+        for stem in map(_topic_filename_stem, _canonicalize_topics_list(inputs.topics))
+        if stem
+    ]
+    if topic_links:
+        lines.append(f"topics: {_yaml_list(topic_links)}")
 
     tags = ["meeting"]
     if source_app:
@@ -648,6 +654,23 @@ def _render_summary_callout(summary_text: str) -> str:
     return "> [!summary]\n" + body + "\n"
 
 
+def _render_context_line(
+    session_id: str, projects: list[str], workstream: str = ""
+) -> str:
+    """`**Workstream:** [[W]] · **Day:** [[YYYY-MM-DD]] · **Project:** [[X]]` —
+    links the meeting up to its hubs so none is reachable only by search."""
+    parts = []
+    if _topic_filename_stem(workstream):
+        parts.append(f"**Workstream:** [[{_topic_filename_stem(workstream)}]]")
+    date = _date_from_session_id(session_id)
+    if date:
+        parts.append(f"**Day:** [[{date}]]")
+    links = [f"[[{s}]]" for s in map(_topic_filename_stem, projects) if s]
+    if links:
+        parts.append("**Project:** " + ", ".join(links))
+    return " · ".join(parts) + "\n" if parts else ""
+
+
 def _render_meeting_note(
     inputs: SessionInputs,
     participants: list[Participant],
@@ -655,6 +678,7 @@ def _render_meeting_note(
     topics_subdir_enabled: bool = True,
     people_catalog: dict[str, Person] | None = None,
     auto_check_others_tasks: bool = True,
+    projects: list[str] | None = None,
 ) -> str:
     """Compose the full markdown body of one meeting note.
 
@@ -688,6 +712,9 @@ def _render_meeting_note(
         f"# {title}\n",
         _render_summary_callout(inputs.summary_text),
         _render_topics_inline(inputs.topics, topics_subdir_enabled),
+        _render_context_line(
+            inputs.session_id, projects or [], str(inputs.meta.get("workstream") or "")
+        ),
         _render_participants_section(participants),
         _render_decisions(inputs.decisions, body_lookup),
         _render_action_items(
@@ -708,6 +735,7 @@ def _render_architecture_note(
     inputs: SessionInputs,
     participants: list[Participant],
     people_catalog: dict[str, Person] | None = None,
+    meeting_ref: str = "",
 ) -> str:
     """Compose a STANDALONE architecture note that links to its meeting.
 
@@ -730,7 +758,7 @@ def _render_architecture_note(
         return ""
 
     title = (inputs.meta.get("meeting_title") or "").strip() or "(untitled meeting)"
-    meeting_ref = _meeting_filename(inputs)[: -len(".md")]
+    meeting_ref = meeting_ref or _meeting_filename(inputs)[: -len(".md")]
     meeting_wikilink = f"[[{_safe_wikilink_text(meeting_ref)}]]"
 
     pieces: list[str] = [
@@ -874,6 +902,13 @@ def _upsert_person_note(
 # ---------- Daily note upsert ----------
 
 
+def _person_link(name: str) -> str:
+    """`[[Name]]`, except the Unknown sentinel, which has no note to link to."""
+    if is_unknown_label(name):
+        return name
+    return f"[[{_safe_wikilink_text(name) or name}]]"
+
+
 def _render_daily_stats_block_body(
     stats: DailyStats,
     lookup: dict[str, Participant] | None = None,
@@ -903,7 +938,7 @@ def _render_daily_stats_block_body(
 
     if stats.unique_people:
         people_links = ", ".join(
-            f"[[{_safe_wikilink_text(p) or p}]]" for p in stats.unique_people
+            _person_link(p) for p in stats.unique_people
         )
         lines.append(
             f"- **Unique people:** {len(stats.unique_people)} — {people_links}"
@@ -946,8 +981,7 @@ def _render_daily_stats_block_body(
         lines.append("")
         for key, total_s in by_time:
             disp = time_display.get(key, key.title())
-            link = f"[[{_safe_wikilink_text(disp) or disp}]]"
-            lines.append(f"- {link} — {_format_hms(total_s)}")
+            lines.append(f"- {_person_link(disp)} — {_format_hms(total_s)}")
 
     if stats.user_action_items:
         lines.append("")
@@ -1284,7 +1318,11 @@ def _read_topic_frontmatter_project(note: Path) -> str:
     except OSError:
         return ""
     m = re.search(r"(?m)^project:\s*(.+)$", text[:1200])
-    return m.group(1).strip() if m else ""
+    if not m:
+        return ""
+    # Hand edits may write `project: "[[X]]"`; the hub name is X.
+    value = m.group(1).strip().strip("\"'").removeprefix("[[").removesuffix("]]")
+    return value.split("|")[0].strip()
 
 
 def _project_membership(
@@ -1301,6 +1339,28 @@ def _project_membership(
                 combined[p.stem] = project
     combined.update(project_map)
     return combined
+
+
+def _upsert_workstream_note(
+    workstream: str, meetings: list[MeetingRef], workstreams_dir: Path
+) -> Path:
+    """Create-or-refresh `Workstreams/<Name>.md`: hand-written header
+    (purpose, project, people) preserved, managed meetings list rewritten."""
+    workstreams_dir.mkdir(parents=True, exist_ok=True)
+    target = workstreams_dir / f"{_topic_filename_stem(workstream)}.md"
+    if target.exists():
+        text = target.read_text(encoding="utf-8")
+    else:
+        text = (
+            f"---\ntype: workstream\ntags: [workstream]\n---\n\n# {workstream}\n\n"
+            "_(Purpose, project and core people — survives re-exports.)_\n"
+        )
+    text = _replace_managed_section(
+        text, "meetings",
+        f"## Meetings ({len(meetings)})\n\n" + _render_topic_meetings_block_body(meetings),
+    )
+    target.write_text(text, encoding="utf-8")
+    return target
 
 
 def _upsert_project_note(
@@ -1727,9 +1787,39 @@ def export_session_to_obsidian(
         inputs.speakers_map, people_catalog, me_name=cfg.speakers.me,
     )
 
+    # Cross-session scan — used for the workstream and by the per-person,
+    # per-day and hub writers below. In batch mode the caller passes a
+    # precomputed index so we don't re-walk per session. `also` keeps this
+    # session even before its note exists.
+    all_meetings = (
+        meeting_index
+        if meeting_index is not None
+        else _load_meeting_index(
+            sessions_root, resolved_people_path, paths.meetings_dir,
+            also={session_id},
+        )
+    )
+    workstream = next(
+        (m.workstream for m in all_meetings if m.session_id == session_id), ""
+    )
+    if workstream:
+        inputs.meta["workstream"] = workstream
+
+    session_projects: list[str] = []
+    if projects_enabled and topics_enabled:
+        membership = _project_membership(
+            cfg.export.obsidian.project_map, paths.topics_dir
+        )
+        assigned = _load_topic_assignments(session_dir, session_id)
+        for t in _canonicalize_topics_list(inputs.topics):
+            project = membership.get(t) or assigned.get(t)
+            if project and project not in session_projects:
+                session_projects.append(project)
+
     meeting_body = _render_meeting_note(
         inputs,
         participants,
+        projects=session_projects,
         transcript_mode=cfg.export.obsidian.transcript_mode,
         topics_subdir_enabled=topics_enabled,
         people_catalog=people_catalog,
@@ -1762,16 +1852,6 @@ def export_session_to_obsidian(
         session_id=session_id,
         meeting_path=meeting_path,
         vault_root=paths.vault_root,
-    )
-
-    # Cross-session scan — used twice (per-person and per-day). One
-    # filesystem walk is enough; for a backlog of a few hundred
-    # sessions this is sub-second. In batch mode the caller passes a
-    # precomputed index so we don't re-walk per session.
-    all_meetings = (
-        meeting_index
-        if meeting_index is not None
-        else _load_meeting_index(sessions_root, resolved_people_path)
     )
 
     # People notes: one upsert per non-self participant of the session
@@ -1831,6 +1911,11 @@ def export_session_to_obsidian(
     if topics_enabled and inputs.topics:
         topic_syntheses = _load_topic_syntheses(session_dir, session_id)
         topic_assignments = _load_topic_assignments(session_dir, session_id)
+        # Older stored syntheses may cite invented meetings; never re-export those.
+        known_notes = {p.stem for p in paths.jarvis_root.rglob("*.md")}
+        topic_syntheses = {
+            k: drop_unknown_links(v, known_notes) for k, v in topic_syntheses.items()
+        }
         for raw_topic in _canonicalize_topics_list(inputs.topics):
             topic_meetings = _meetings_for_topic(all_meetings, raw_topic)
             target, created = _upsert_topic_note(
@@ -1869,6 +1954,13 @@ def export_session_to_obsidian(
                 result.projects_created.append(target)
             else:
                 result.projects_refreshed.append(target)
+
+    if workstream and str(paths.workstreams_dir) not in {"", "."}:
+        _upsert_workstream_note(
+            workstream,
+            [m for m in all_meetings if m.workstream == workstream],
+            paths.workstreams_dir,
+        )
 
     # Decision ledger: flat, grep-able one-line-per-decision from every
     # session's `.decisions.json`, grouped by project + month (see docstring).
@@ -1948,7 +2040,11 @@ def export_architecture_to_obsidian(
         inputs.speakers_map, people_catalog, me_name=cfg.speakers.me,
     )
 
-    note_body = _render_architecture_note(inputs, participants, people_catalog)
+    existing_meeting = _find_existing_meeting(paths.meetings_dir, session_id)
+    note_body = _render_architecture_note(
+        inputs, participants, people_catalog,
+        meeting_ref=existing_meeting.stem if existing_meeting else "",
+    )
     if not note_body.strip():
         return ArchitectureExportResult(
             session_id=session_id,
@@ -2067,7 +2163,9 @@ def export_sessions_to_obsidian(
     # session_ids being exported): the per-session writers also need
     # to know about sessions outside the batch so People/Daily notes
     # stay accurate.
-    meeting_index = _load_meeting_index(sessions_root, resolved_people_path)
+    meeting_index = _load_meeting_index(
+        sessions_root, resolved_people_path, paths.meetings_dir, also=set(session_ids)
+    )
 
     batch = BatchExportResult(
         vault_root=paths.vault_root,

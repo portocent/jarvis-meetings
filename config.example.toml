@@ -996,6 +996,12 @@ proper_nouns = [
 # Default: "Projects"
 # projects_subdir = "Projects"
 
+# Workstream hub notes (`Workstreams/<Name>.md`): recurring meetings with the
+# same people and purpose. A session joins one via `metadata.workstream` in its
+# JSON, or inherits it from the latest earlier session with the same title.
+# Default: "Workstreams"
+# workstreams_subdir = "Workstreams"
+
 # How to include the transcript in each meeting note: "collapsed", "full",
 # or "summary_only". Default: "collapsed"
 # transcript_mode = "collapsed"

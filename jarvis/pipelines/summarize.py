@@ -433,6 +433,7 @@ def summarize_session(
             payload=payload,
             max_output_tokens=synth_max_out,
             printer=printer,
+            meeting_ref=_meeting_note_stem(session_dir, session_id),
         )
 
     metrics = SummaryMetrics(
@@ -697,6 +698,13 @@ def _export_session_to_obsidian_if_enabled(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+
+
+def _meeting_note_stem(session_dir: Path, session_id: str) -> str:
+    """Name of this session's Obsidian meeting note, for exact wikilinks."""
+    from jarvis.export_obsidian import _load_session_inputs, _meeting_filename
+
+    return Path(_meeting_filename(_load_session_inputs(session_dir, session_id))).stem
 
 
 def _detect_language(metadata_path: Path) -> str | None:

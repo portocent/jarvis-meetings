@@ -706,6 +706,12 @@ class ObsidianExportConfig:
     # with a managed meetings list. Set to "" to disable project notes.
     projects_subdir: str = "Projects"
 
+    # One hub note per workstream (`Workstreams/Ops Follow-up.md`): a
+    # recurring group of meetings with the same people and purpose, set as
+    # `metadata.workstream` in the session JSON (or inherited from an earlier
+    # session with the same title). Set to "" to disable workstream notes.
+    workstreams_subdir: str = "Workstreams"
+
     # Topic → project mapping that drives the `Projects/` hub notes.
     # Topics not listed simply don't appear in any project. Personal
     # default for this installation; override per topic in config.toml
@@ -715,7 +721,6 @@ class ObsidianExportConfig:
         "Customer Portal Development": "Customer Portal",
         "Authentication Model": "Customer Portal",
         "Authorization Model": "Customer Portal",
-        "Front-end Authentication": "Customer Portal",
         "IDP Transition": "Customer Portal",
         "Microfrontend Implementation": "Customer Portal",
         "QuoteDesk Integration": "Customer Portal",
@@ -737,19 +742,16 @@ class ObsidianExportConfig:
         "PT&I Security": "Customer Portal",
         "Kickoff Deck Refinement": "Customer Portal",
         "Premier Partner Program": "Customer Portal",
-        "Support Requirements Alignment": "Customer Portal",
         # ERP / ESB
         "ERP Release Management": "EDI-Bus",
         "NetSuite Integration": "EDI-Bus",
         "NetSuite Upgrade Roadmap": "EDI-Bus",
         "Sales Order Modifications": "EDI-Bus",
         "Order Line Item Management": "EDI-Bus",
-        "Order Line Item Duplication": "EDI-Bus",
         "Billing Process Improvements": "EDI-Bus",
         "Itemized Discounts": "EDI-Bus",
         "SureTax Plugin Upgrade": "EDI-Bus",
         "SureTax Integration": "EDI-Bus",
-        "Production Billing Issue": "EDI-Bus",
         "Revenue Recognition": "EDI-Bus",
         "Deferred Revenue Corrections": "EDI-Bus",
         "Invoice Process Improvements": "EDI-Bus",

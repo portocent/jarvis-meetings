@@ -84,23 +84,3 @@ httpx>=0.27,<0.28
 # dep of `openai`, listed here to pin it explicitly.
 pydantic>=2.0,<3
 
-# --- RAG: vector index for cross-session semantic search (§5.19) ---
-# LEANN = "the smallest vector index in the world" — graph-based selective
-# recomputation, ~97% storage savings vs FAISS/Chroma. Used for cross-meeting
-# Q&A: `./jarvis-cli --ask "what did we decide about the rollout"`.
-#
-# Design choices for Jarvis (see jarvis/rag/):
-#   - Backend HNSW with is_compact=False → supports `update_index()`
-#     (append-only incremental). Perfect for our case: 1-5 new sessions/day.
-#   - is_recompute=False → stored embeddings, no ZMQ embedding daemon at
-#     query time. Trade-off: ~200 MB extra disk per 1000 sessions, negligible.
-#   - use_daemon=False on Searcher → zero residual processes after each query.
-#     User requirement: "nothing running in the background".
-#   - Embeddings: intfloat/multilingual-e5-large (Spanish + English + 100 langs)
-#     via sentence-transformers mode (local, no API calls).
-#
-# `leann` is the umbrella package that pulls in `leann-core` and the HNSW
-# backend (DiskANN is opt-in via [diskann] extra; we don't need it for <1M
-# vectors). On Linux without a CUDA GPU you can install with `leann[cpu]`
-# for a smaller torch wheel, but the default works on both.
-leann>=0.3,<0.4

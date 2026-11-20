@@ -19,11 +19,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tools.eval_voiceid_enrollment import (  # noqa: E402
+    Sample,
     centroids_excluding_session,
     eligible_held_samples,
     panel_b,
     running_centroid,
-    Sample,
     take_budget,
     weighted_session_vector,
 )

@@ -3,11 +3,8 @@
 from .ai import (
     apply_llm_preset,
     handle_architecture,
-    handle_ask,
     handle_llm_smoke,
-    handle_reindex,
     handle_run_skill,
-    handle_search,
     handle_summarize,
 )
 from .diarize import (
@@ -44,7 +41,6 @@ __all__ = [
     "handle_archive_audio",
     "handle_restore_audio",
     "handle_architecture",
-    "handle_ask",
     "handle_export_architecture",
     "handle_export_obsidian",
     "handle_export_obsidian_all",
@@ -58,11 +54,9 @@ __all__ = [
     "handle_migrate_sessions",
     "handle_re_finalize",
     "handle_recompute_people",
-    "handle_reindex",
     "handle_reprocess_pyannote",
     "handle_reprocess_whisperx",
     "handle_run_skill",
-    "handle_search",
     "handle_set_title",
     "handle_summarize",
     "print_sessions_table",

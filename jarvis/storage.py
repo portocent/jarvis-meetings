@@ -38,7 +38,6 @@ from typing import TYPE_CHECKING, Any
 
 from .capture import measure_wav_levels
 from .diarize import (
-    DIARIZER_UNKNOWN_ID,
     SPEAKERS_TOML_SUFFIX,
     SpeakerProfile,
     as_float_or_none,
@@ -209,7 +208,7 @@ def write_metrics(
 duration_s: float,
     whisperx_timings: dict[str, dict[str, float]] | None = None,
     master_wavs: dict[str, Path] | None = None,
-    audio_cfg: "AudioConfig | None" = None,
+    audio_cfg: AudioConfig | None = None,
     dead_stream: dict[str, Any] | None = None,
 ) -> Path:
     """Write `session_*.metrics.json` with the session's consolidated stats.
@@ -792,10 +791,6 @@ class SessionListEntry:
       - `summarized` reflects the presence of `<id>.summary.md`; a stale
         summary (transcript edited since) is still True. Use
         `--re-summarize` to refresh.
-      - `indexed` is `True` / `False` when the caller supplied a set of
-        indexed session IDs (typically read from the LEANN passages
-        file); `None` when RAG status was not queried (rag disabled or
-        the index does not exist).
     """
 
     session_id: str
@@ -811,7 +806,6 @@ class SessionListEntry:
     n_speakers: int           # count of `speakers[]` (after diarization)
     labeled: bool
     summarized: bool
-    indexed: bool | None
     has_wavs: bool
     # Canonical names found in this session's `.speakers.toml`, AFTER applying
     # the cross-session people catalog (aliases collapse to canonical). Empty
@@ -840,7 +834,6 @@ def _session_is_labeled(speakers_toml_path: Path) -> bool:
 def list_sessions(
     sessions_root: Path,
     *,
-    indexed_ids: set[str] | None = None,
     since: str = "",
     until: str = "",
     people_path: Path | None = None,
@@ -859,11 +852,6 @@ def list_sessions(
 
     Args:
         sessions_root: parent directory (typically `cfg.paths.sessions_dir`).
-        indexed_ids: set of session IDs known to be in the RAG index, or
-            None if RAG status should be reported as "unknown" (`indexed
-            == None`). Build it with `indexed_session_ids()` from
-            `jarvis.rag.index` (lazy import: this function does NOT
-            depend on RAG).
         since: optional lower bound on `date` field (`YYYY-MM-DD`).
             Inclusive. Empty string disables the filter.
         until: optional upper bound on `date` field (`YYYY-MM-DD`).
@@ -884,7 +872,7 @@ def list_sessions(
 
     # Load the people catalog ONCE (cheap, but reading a 200-line TOML 200
     # times when scanning a year of sessions would be silly).
-    from .people import load_people, Person
+    from .people import Person, load_people
     people: dict[str, Person] = (
         load_people(people_path) if people_path is not None
         else load_people()
@@ -918,7 +906,7 @@ def list_sessions(
         if until and date and date > until:
             continue
         entries.append(
-            _build_session_entry(session_id, session_dir, indexed_ids, people)
+            _build_session_entry(session_id, session_dir, people)
         )
 
     entries.sort(
@@ -931,7 +919,6 @@ def list_sessions(
 def _build_session_entry(
     session_id: str,
     session_dir: Path,
-    indexed_ids: set[str] | None,
     people: dict[str, Any] | None = None,
 ) -> SessionListEntry:
     """Cheap per-session info gather (one JSON read + a few stats).
@@ -1019,7 +1006,6 @@ def _build_session_entry(
         n_speakers=len(speakers),
         labeled=_session_is_labeled(speakers_toml),
         summarized=summary_md.exists(),
-        indexed=(session_id in indexed_ids) if indexed_ids is not None else None,
         has_wavs=mic_wav.exists() or others_wav.exists(),
         participants=participants,
     )

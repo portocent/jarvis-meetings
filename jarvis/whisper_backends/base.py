@@ -11,9 +11,10 @@ from __future__ import annotations
 import importlib.util
 import sys
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ..config import WhisperConfig
@@ -128,7 +129,7 @@ def _autodetect_backend() -> str:
     return "mlx"
 
 
-def make_backend(cfg: "WhisperConfig") -> WhisperBackend:
+def make_backend(cfg: WhisperConfig) -> WhisperBackend:
     """Build the backend dictated by ``cfg.whisper.backend``.
 
     ``"auto"`` resolves on the fly so cross-platform configs keep working:

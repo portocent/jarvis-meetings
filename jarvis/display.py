@@ -14,9 +14,8 @@ from __future__ import annotations
 
 import sys
 import time
+from collections.abc import Callable
 from threading import Lock, Thread
-from typing import Callable
-
 
 _ANSI_CLEAR_LINE = "\r\033[K"
 

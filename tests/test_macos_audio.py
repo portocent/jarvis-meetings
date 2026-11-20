@@ -10,8 +10,8 @@ import pytest
 
 from jarvis import macos_audio
 from jarvis.macos_audio import (
-    MacosAudioError,
     MOD_NAME,
+    MacosAudioError,
     SessionOutputSwitcher,
     create_jarvis_multioutput,
 )

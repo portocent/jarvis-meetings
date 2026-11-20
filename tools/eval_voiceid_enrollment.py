@@ -644,7 +644,7 @@ def focus(by_person: dict[str, list[Sample]], slug: str, auto_at: float,
         )
         print(f"   {sample.sid:<18}{len(sample.crops):>6}{sample.total_s:>9.1f}"
               f"{f'{score:.3f} {verdict}':>17}")
-    print(f"   (verdict = cosine to the centroid of all other samples; no competitors)")
+    print("   (verdict = cosine to the centroid of all other samples; no competitors)")
     if len(samples) < 2:
         return
     print("\n   stability vs k (leave-one-session-out, no competitors):")

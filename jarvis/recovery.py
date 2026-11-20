@@ -26,8 +26,9 @@ from __future__ import annotations
 import datetime
 import platform
 import shutil
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .config import Config
 from .storage import SessionWriter

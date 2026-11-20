@@ -17,7 +17,6 @@ from __future__ import annotations
 
 from jarvis.export_obsidian import _managed_markers, _replace_managed_section
 
-
 # ---------------------------------------------------------------------------
 # Markers
 # ---------------------------------------------------------------------------

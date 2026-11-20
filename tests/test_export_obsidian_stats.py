@@ -14,10 +14,8 @@ fixture and assert the resulting DailyStats fields.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
-
-import pytest
 
 from jarvis.config import Config
 from jarvis.export_obsidian import (
@@ -27,7 +25,6 @@ from jarvis.export_obsidian import (
     _render_daily_stats_block_body,
 )
 from jarvis.people import Person
-
 
 # ---------------------------------------------------------------------------
 # Helpers

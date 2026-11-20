@@ -364,7 +364,7 @@ def summarize_session(
         # the (already generated and paid-for) primary summary. We therefore
         # run it best-effort — any failure (schema retries exhausted, rate
         # limit, transport error, …) is logged and we continue to write the
-        # summary, mirroring how RAG indexing / Obsidian export degrade.
+        # summary, mirroring how the Obsidian export degrades.
         arch_max_out = cfg.summarize.architecture.max_output_tokens or max_out
         # Guardrail: the architecture input is the full transcript PLUS the
         # summary artifacts, so it can be larger than the summary call.
@@ -433,6 +433,7 @@ def summarize_session(
             payload=payload,
             max_output_tokens=synth_max_out,
             printer=printer,
+            meeting_ref=_meeting_note_stem(session_dir, session_id),
         )
 
     metrics = SummaryMetrics(
@@ -494,7 +495,9 @@ def summarize_session(
     for kind, path in outputs.items():
         printer(f"   • {kind}: {path}")
 
-    _index_session_for_rag(cfg, session_dir, session_id, printer)
+    from .workstream import assign_workstream_best_effort
+
+    assign_workstream_best_effort(cfg, session_dir, session_id, summary_md, client, printer)
     _export_session_to_obsidian_if_enabled(cfg, session_id, printer)
 
     return SummaryResult(
@@ -507,71 +510,6 @@ def summarize_session(
         architecture_md=architecture_md,
         architecture=architecture_payload.model_dump() if architecture_payload else {},
     )
-
-
-def _index_session_for_rag(
-    cfg: Config,
-    session_dir: Path,
-    session_id: str,
-    printer: Callable[[str], None],
-) -> None:
-    """Best-effort: feed the freshly summarized session into the RAG index.
-
-    Lives at the tail of ``summarize_session`` so every successful
-    summarize call automatically grows the cross-session index (§5.19).
-    Failures here NEVER raise — the summary itself was already written
-    to disk and is what matters. We print a clear warning so the user
-    knows the index didn't update, with the exact recovery command.
-
-    Skipped silently when ``[rag] enabled = false``: the user explicitly
-    asked for RAG to be off, no need to spam them.
-    """
-    if not cfg.rag.enabled:
-        return
-    try:
-        # Local import keeps `jarvis.pipelines.summarize` importable even
-        # if the user's venv is broken for LEANN (e.g. half-installed
-        # extras). Summarize keeps working, only the index update is skipped.
-        from jarvis.rag import RagDisabledError, RagIndexError, add_session
-    except Exception as e:
-        printer(
-            f"⚠️  RAG indexing skipped: could not import jarvis.rag ({e}). "
-            f"Summary saved anyway."
-        )
-        return
-    try:
-        stats = add_session(cfg, session_dir, session_id)
-    except RagDisabledError:
-        return
-    except RagIndexError as e:
-        printer(
-            f"⚠️  RAG indexing failed for {session_id}: {e}\n"
-            f"   Summary is saved. To retry, run "
-            f"`./jarvis-cli --reindex` (or `--reindex --rebuild` to start fresh)."
-        )
-        return
-    except Exception as e:  # noqa: BLE001 — defensive: never fail summarize
-        printer(
-            f"⚠️  RAG indexing unexpectedly errored for {session_id}: {e}\n"
-            f"   Summary is saved. Run `./jarvis-cli --reindex --rebuild` to recover."
-        )
-        return
-
-    if stats.get("bootstrapped"):
-        printer(
-            f"📚 RAG index bootstrapped with {stats['added']} chunk(s) "
-            f"from {session_id}."
-        )
-    elif stats.get("added"):
-        msg = f"📚 RAG index updated: +{stats['added']} chunk(s)"
-        if stats.get("skipped"):
-            msg += f", {stats['skipped']} already present (re-summarize)"
-        printer(msg + ".")
-    elif stats.get("skipped"):
-        printer(
-            f"📚 RAG index unchanged: {stats['skipped']} chunk(s) already "
-            f"indexed (re-summarize of {session_id})."
-        )
 
 
 def _gather_existing_topics(cfg: Config) -> list[str]:
@@ -631,9 +569,6 @@ def _export_session_to_obsidian_if_enabled(
     ``False``) so users who don't use Obsidian see no behavior change.
     Failures here are emitted as warnings — they never fail the
     summarize: the summary itself is on disk and that's what matters.
-
-    Mirrors the structure of `_index_session_for_rag()` so anyone
-    debugging one is at home reading the other.
     """
     if not cfg.export.obsidian.enabled:
         return
@@ -697,6 +632,13 @@ def _export_session_to_obsidian_if_enabled(
 # ---------------------------------------------------------------------------
 # Internals
 # ---------------------------------------------------------------------------
+
+
+def _meeting_note_stem(session_dir: Path, session_id: str) -> str:
+    """Name of this session's Obsidian meeting note, for exact wikilinks."""
+    from jarvis.export_obsidian import _load_session_inputs, _meeting_filename
+
+    return Path(_meeting_filename(_load_session_inputs(session_dir, session_id))).stem
 
 
 def _detect_language(metadata_path: Path) -> str | None:

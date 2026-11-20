@@ -20,13 +20,12 @@ from jarvis.voiceid import (
     VoiceStore,
     VoiceStoreModelMismatch,
     _print_match_summary,
+    _write_sidecar,
     cosine,
     load_sidecar,
     normalize,
     speaker_intervals_from_segments,
-    _write_sidecar,
 )
-
 
 # ---------------------------------------------------------------------------
 # cosine / normalize

@@ -285,7 +285,7 @@ def main() -> None:
 
     # --- Step 7: emit a .md comparable to Jarvis's ---
     def fmt_ts(s: float) -> str:
-        h = int(s // 3600); m = int((s % 3600) // 60); sec = int(s % 60)
+        h, m, sec = int(s // 3600), int((s % 3600) // 60), int(s % 60)
         return f"{h:02d}:{m:02d}:{sec:02d}"
 
     lines: list[str] = []
@@ -316,8 +316,8 @@ def main() -> None:
     out_path.write_text("\n".join(lines), encoding="utf-8")
 
     total = time.monotonic() - t0
-    log(f"")
-    log(f"===== SUMMARY =====")
+    log("")
+    log("===== SUMMARY =====")
     log(f"Audio:          {audio_duration_s:.1f} s")
     log(f"Wall-time:      {total:.1f} s  ({audio_duration_s/total:.2f}× realtime)")
     log(f"  whisper:      {t_transcribe:.1f} s")

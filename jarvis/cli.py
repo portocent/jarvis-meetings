@@ -29,7 +29,7 @@ from .capture import DualCapture
 from .commands import (
     apply_llm_preset,
     handle_architecture,
-    handle_ask,
+    handle_archive_audio,
     handle_export_architecture,
     handle_export_obsidian,
     handle_export_obsidian_all,
@@ -41,15 +41,12 @@ from .commands import (
     handle_list_voices,
     handle_llm_smoke,
     handle_migrate_sessions,
-    handle_archive_audio,
-    handle_restore_audio,
     handle_re_finalize,
     handle_recompute_people,
-    handle_reindex,
     handle_reprocess_pyannote,
     handle_reprocess_whisperx,
+    handle_restore_audio,
     handle_run_skill,
-    handle_search,
     handle_set_title,
     handle_summarize,
 )
@@ -279,13 +276,12 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Standalone mode: set / update `metadata.meeting_title` for an "
             "existing SESSION_ID and regenerate MD/TXT/SRT so the title "
-            "appears in the H1 of the transcript and in the RAG planner. "
+            "appears in the H1 of the transcript and the Obsidian note. "
             "The value comes from `--title \"...\"`; if `--title` is omitted, "
             "Jarvis prompts on stdin (only when it's a TTY). Use "
             "`--title \"\"` to clear an existing title. Useful for sessions "
             "you recorded without a title at the start and want to label "
-            "later. Hint: run `--reindex` afterwards if you want the new "
-            "title to flow into the RAG index too."
+            "later."
         ),
     )
     p.add_argument(
@@ -441,12 +437,11 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Standalone mode: list every session under sessions_dir with "
             "title, duration, speaker count, and a status grid showing "
-            "whether each one is labeled (L), summarized (S) and indexed "
-            "into the RAG (I). Pairs naturally with --set-title to find "
-            "untitled sessions, and with --label-speakers / --summarize / "
-            "--reindex for the rest of the workflow. Honors --since/--until "
-            "(YYYY-MM-DD) to scope by date, --limit N to cap the rows, "
-            "and the --unlabeled/--untitled/--unsummarized/--unindexed "
+            "whether each one is labeled (L) and summarized (S). Pairs "
+            "naturally with --set-title to find untitled sessions, and with "
+            "--label-speakers / --summarize for the rest of the workflow. "
+            "Honors --since/--until (YYYY-MM-DD) to scope by date, --limit N "
+            "to cap the rows, and the --unlabeled/--untitled/--unsummarized "
             "filters to focus on pending work. Add --json to emit a "
             "machine-readable array for scripting."
         ),
@@ -485,14 +480,6 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Filter for --list-sessions: only show sessions without a "
             "`<id>.summary.md` (post-session LLM summary not yet run)."
-        ),
-    )
-    p.add_argument(
-        "--unindexed", action="store_true",
-        help=(
-            "Filter for --list-sessions: only show sessions NOT present in "
-            "the RAG index. If the RAG index does not exist yet, every "
-            "session is reported as unindexed."
         ),
     )
     p.add_argument(
@@ -607,7 +594,7 @@ def parse_args() -> argparse.Namespace:
             "`<session>.architecture.md` and `<session>.architecture.json` "
             "for SESSION_ID. Reads the existing transcript/summary artifacts "
             "as context but does not rewrite summaries, decisions, action "
-            "items, topics, hashes, RAG, or Obsidian notes. Use this to add "
+            "items, topics, hashes, or Obsidian notes. Use this to add "
             "or refresh architecture artifacts: --summarize won't regenerate "
             "them for an already-summarized session (its hash matches and the "
             "run is skipped)."
@@ -665,127 +652,23 @@ def parse_args() -> argparse.Namespace:
         help="Run an arbitrary Markdown skill by name on a session transcript and exit.",
     )
     p.add_argument(
-        "--ask", metavar="QUESTION",
-        help=(
-            "RAG mode (§5.19): answer QUESTION using semantic search across "
-            "ALL of your past meetings. Pipeline: LEANN retrieves top-K "
-            "chunks → configured LLM composes an answer with inline source "
-            "citations → prints to stdout. Honors --llm-preset to switch "
-            "model on a per-call basis. Exits 1 on RAG/LLM failures."
-        ),
-    )
-    p.add_argument(
-        "--search", metavar="QUERY",
-        help=(
-            "RAG debug mode (§5.19): run a semantic search across indexed "
-            "sessions and print the top-K matches verbatim, WITHOUT calling "
-            "any LLM. Useful to validate retrieval before paying for an "
-            "answer, or to script downstream tooling."
-        ),
-    )
-    p.add_argument(
-        "--k", type=int, default=None,
-        help=(
-            "Override the number of chunks retrieved by --ask / --search. "
-            "Defaults to `[rag] top_k` from config (typically 12)."
-        ),
-    )
-    p.add_argument(
         "--since", metavar="YYYY-MM-DD", default=None,
         help=(
-            "Restrict --ask / --search to chunks from sessions on or after "
-            "this ISO date. Useful for `--ask 'what did we decide today?' "
-            "--since $(date +%%Y-%%m-%%d)`. Combine with --until for a range."
+            "Restrict --list-sessions / --export-obsidian-all to sessions "
+            "on or after this ISO date. Combine with --until for a range."
         ),
     )
     p.add_argument(
         "--until", metavar="YYYY-MM-DD", default=None,
         help=(
-            "Restrict --ask / --search to chunks from sessions on or before "
-            "this ISO date."
-        ),
-    )
-    p.add_argument(
-        "--session", metavar="SESSION_ID", default=None,
-        dest="ask_session",
-        help=(
-            "Restrict --ask / --search to a single session. The most "
-            "aggressive filter — use to drill into one meeting."
-        ),
-    )
-    p.add_argument(
-        "--type", choices=["summary", "decision", "action_item", "transcript"],
-        default=None, dest="chunk_type",
-        help=(
-            "Restrict --ask / --search to one chunk type. Massively boosts "
-            "precision for queries like `--ask 'list action items' "
-            "--type action_item` (skips noisy transcript turns)."
-        ),
-    )
-    p.add_argument(
-        "--speaker", "--person", metavar="NAME", default=None, dest="person",
-        help=(
-            "Restrict --ask / --search to chunks where NAME appears as a "
-            "speaker (in transcripts), assignee (in action items), or "
-            "owner (in decisions). Matched case-insensitively, with a "
-            "substring fallback against the chunk body. Use the canonical "
-            "name (e.g. `--speaker 'Alice Smith'`); when --ask runs with "
-            "the LLM planner enabled it can normalize short names "
-            "automatically. Combine with --since for time-bounded queries "
-            "like `--ask 'what did Bob commit to' --speaker Bob --since "
-            "$(date -d '7 days ago' +%%F)`."
-        ),
-    )
-    p.add_argument(
-        "--wide", action="store_true", dest="wide",
-        help=(
-            "Wide mode (§5.19): skip chunked retrieval entirely and "
-            "feed the LLM the FULL transcript(s) of the session(s) "
-            "matching the active filters (most recent first). Use for "
-            "generic questions like `--ask 'resumime todo lo de hoy' "
-            "--wide --since $(date +%%F)` where the planner can't pick "
-            "good chunks. Cost: more input tokens (~5k-20k per session "
-            "transcript). Honors `[rag] wide_max_sessions` / "
-            "`wide_max_chars` to cap the budget. Independently of this, "
-            "Jarvis auto-falls-back to wide when chunked retrieval "
-            "returns nothing — see `[rag] wide_fallback`."
-        ),
-    )
-    p.add_argument(
-        "--no-plan", action="store_true", dest="no_plan",
-        help=(
-            "Disable the LLM query planner (§5.19) for this --ask call. "
-            "By default the planner reads your question and auto-applies "
-            "filters like `type=decision` or `since=today`, so you can ask "
-            "`--ask 'qué decidimos hoy?'` without --type or --since. "
-            "Pass --no-plan to force the literal question + only the "
-            "filters you specified on the CLI (deterministic, ~150 ms "
-            "faster, no extra LLM call)."
-        ),
-    )
-    p.add_argument(
-        "--show-plan", action="store_true", dest="show_plan",
-        help=(
-            "Print the planner's resolved plan (rewritten query, applied "
-            "filters, reasoning) above the answer. Useful for debugging "
-            "'why did the planner ignore my question's date?' situations."
-        ),
-    )
-    p.add_argument(
-        "--reindex", action="store_true",
-        help=(
-            "Rebuild the RAG index (§5.19) from every session under "
-            "`paths.sessions_dir`. By default does an incremental rebuild: "
-            "skips chunks already present. Combine with `--rebuild` to nuke "
-            "the index and re-embed from scratch (slow, useful after "
-            "changing the embedding model)."
+            "Restrict --list-sessions / --export-obsidian-all to sessions "
+            "on or before this ISO date."
         ),
     )
     p.add_argument(
         "--rebuild", action="store_true",
         help=(
-            "When used with `--reindex`, deletes the existing index files "
-            "before rebuilding. When used with `--learn-voices`, wipes the "
+            "When used with `--learn-voices`, wipes the "
             "voice store before re-embedding (needed after changing the "
             "embedding model). No effect on its own."
         ),
@@ -1731,21 +1614,6 @@ def main() -> None:
                 sys.exit(2)
         handle_run_skill(cfg, skill_name, session_id)
 
-    if args.reindex:
-        handle_reindex(cfg, args)
-
-    if args.search is not None:
-        handle_search(cfg, args)
-
-    if args.ask is not None:
-        if args.llm_preset:
-            try:
-                apply_llm_preset(cfg, args.llm_preset)
-            except KeyError as e:
-                print(f"❌ {e.args[0] if e.args else e}")
-                sys.exit(2)
-        handle_ask(cfg, args)
-
     if args.label_speakers:
         handle_label_speakers(cfg, args)
 
@@ -2365,11 +2233,6 @@ def main() -> None:
             printer(f"        ./jarvis-cli --re-finalize {session_id}")
             printer("   3) Run AI summary (decisions + action items):")
             printer(f"        ./jarvis-cli --summarize {session_id}")
-            printer("   4) Ask cross-meeting questions (after step 3):")
-            printer("        ./jarvis-cli --ask 'qué decidimos hoy?'")
-            printer("        # The LLM planner auto-filters by date/type;")
-            printer("        # add --show-plan to see what it decided, or")
-            printer("        # --no-plan to disable and pass --type/--since manually.")
             printer("   (To auto-run the summary at session close, set "
                     "`[summarize] auto = true` in ~/.config/jarvis/config.toml)")
         if will_auto_summarize:

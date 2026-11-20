@@ -593,7 +593,6 @@ def _macos_active_window() -> str:
 def _windows_active_window() -> str:
     try:
         import ctypes
-        from ctypes import wintypes
 
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]
         hwnd = user32.GetForegroundWindow()

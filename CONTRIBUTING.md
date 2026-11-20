@@ -99,15 +99,14 @@ Whenever you add or modify a skill, run the skill tests:
 ```
 jarvis/
 ├── jarvis/
-│   ├── skills/               # Markdown skills (summarize, architecture, ask, planner)
+│   ├── skills/               # Markdown skills (summarize, architecture, topic synthesis)
 │   │   ├── loader.py         # Skill loader and parameter interpolator
 │   │   └── *.md              # Skill prompt definitions
 │   ├── pipelines/            # LLM pipelines
 │   │   ├── summarize.py      # Meeting summary + decisions + actions + architecture
-│   │   ├── ask.py            # RAG question answering over past meetings
-│   │   └── query_planner.py  # Converts natural queries to retrieval filters
+│   │   ├── topic_synthesis.py # Living topic syntheses across meetings
+│   │   └── workstream.py     # Files new meetings into workstream hubs
 │   ├── llm/                  # Provider-agnostic OpenAI-compatible LLM client
-│   ├── rag/                  # Semantic search over meeting chunks (LEANN index)
 │   ├── export_obsidian.py    # Exporter for Obsidian vaults
 │   ├── capture.py            # FFmpeg dual-capture (mic + system audio)
 │   ├── transcribe.py         # Whisper transcription engine

@@ -45,7 +45,7 @@ class PyannoteDiarizer(Diarizer):
 
     enabled = True
 
-    def __init__(self, cfg: "PyannoteConfig | None" = None) -> None:
+    def __init__(self, cfg: PyannoteConfig | None = None) -> None:
         from .config import PyannoteConfig
 
         self.cfg = cfg or PyannoteConfig()
@@ -57,7 +57,7 @@ class PyannoteDiarizer(Diarizer):
     def diarize(
         self,
         audio_path: Path,
-        segments: "list[TranscribedSegment]",
+        segments: list[TranscribedSegment],
         speaker_role: str = "others",
     ) -> list[SpeakerProfile]:
         target_segments = [s for s in segments if s.speaker == speaker_role]
@@ -300,7 +300,7 @@ class PyannoteDiarizer(Diarizer):
 
     @staticmethod
     def _assign_speaker_ids(
-        segments: "list[TranscribedSegment]",
+        segments: list[TranscribedSegment],
         intervals: list[tuple[float, float, str]],
     ) -> None:
         """Assign `speaker_id` by maximum temporal overlap."""
@@ -363,7 +363,7 @@ class PyannoteDiarizer(Diarizer):
 
     @staticmethod
     def _apply_mapping(
-        segments: "list[TranscribedSegment]", mapping: dict[str, str]
+        segments: list[TranscribedSegment], mapping: dict[str, str]
     ) -> None:
         for seg in segments:
             if seg.speaker_id and seg.speaker_id in mapping:
@@ -373,7 +373,7 @@ class PyannoteDiarizer(Diarizer):
 
     @staticmethod
     def _build_profiles(
-        segments: "list[TranscribedSegment]",
+        segments: list[TranscribedSegment],
         mapping: dict[str, str],
         speaker_role: str,
     ) -> list[SpeakerProfile]:

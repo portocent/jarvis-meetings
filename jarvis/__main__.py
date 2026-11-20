@@ -25,7 +25,7 @@ try:
 except ImportError:
     pass
 
-from jarvis.cli import main
+from jarvis.cli import main  # noqa: E402  (after the readline import above)
 
 if __name__ == "__main__":
     main()

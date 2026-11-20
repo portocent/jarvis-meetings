@@ -29,7 +29,7 @@ Rules for each synthesis:
 - ENGLISH prose, 3-8 sentences.
 - Emphasize concrete decisions: state each decision with its meeting date, e.g. "On 2026-09-23 it was decided that ...".
 - Merge the NEW meeting's decisions/findings into the existing synthesis: keep still-valid prior decisions, supersede or extend ones the new meeting changed (say so explicitly with both dates), and add what is new.
-- Reference 1-3 key meetings by title as Obsidian wikilinks, e.g. [[2026-09-23 PT IdP and architecture decisions]].
+- Reference meetings as Obsidian wikilinks ONLY by copying a link verbatim: the THIS MEETING link given in the user prompt, or a link already present in the existing synthesis. Never construct, guess or reformat a meeting title or date; if you cannot copy a link, mention the date in plain text instead.
 - Do not invent decisions that are not in the provided material. If the existing synthesis is empty, write a fresh one from the meeting content alone.
 - Keep the prose compact: this note is the canonical "what did we decide about X" answer.
 

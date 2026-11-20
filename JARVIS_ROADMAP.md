@@ -725,7 +725,12 @@ call. The map-reduce variant for very long transcripts stays in §7.2.
       file + rename, so a crash mid-write never leaves a half-flushed
       file behind
 
-### 5.19 RAG indexing with LEANN — **✅ COMPLETED 2026-05-19**
+### 5.19 RAG indexing with LEANN — **🗑️ REMOVED 2026-11-19** (shipped 2026-05-19)
+
+> Removed: never used in practice. Cross-session questions go through the
+> Obsidian vault (meetings → Day / Project / Topics / Workstream hubs).
+> The text below is kept for history; `jarvis/rag/`, `--ask`, `--search`
+> and `--reindex` no longer exist.
 
 Cross-session semantic search over the full history (raw + summaries +
 decisions + action_items). Lives in `jarvis/rag/` and is invoked from

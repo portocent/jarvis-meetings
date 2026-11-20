@@ -30,8 +30,8 @@ import platform
 import shutil
 import signal as _signal
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HELPER_SOURCE = REPO_ROOT / "tools" / "jarvis_audio_helper.swift"
@@ -351,7 +351,7 @@ class SessionOutputSwitcher:
         self.active = False
         self.printer(f"🔊 System output restored ({self.original_name}).")
 
-    def __enter__(self) -> "SessionOutputSwitcher":
+    def __enter__(self) -> SessionOutputSwitcher:
         self.start()
         return self
 

@@ -107,7 +107,7 @@ def _write_session_json(session_dir: Path, session_id: str, me_name: str = "") -
     )
     if me_name:
         (session_dir / f"{session_id}.speakers.toml").write_text(
-            '[speakers]\nyou = "%s"\n' % me_name, encoding="utf-8"
+            f'[speakers]\nyou = "{me_name}"\n', encoding="utf-8"
         )
 
 

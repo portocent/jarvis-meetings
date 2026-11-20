@@ -64,7 +64,6 @@ def print_sessions_table(
     *,
     total: int,
     limit: int,
-    indexed_known: bool,
 ) -> None:
     """Render `list_sessions()` rows as a compact ANSI-friendly table."""
     from ..storage import format_hms
@@ -98,7 +97,7 @@ def print_sessions_table(
 
     header = (
         f"{'ID':<{id_w}}  {'Started':<16}  {'Dur':>8}  "
-        f"{'Spk':>3}  L S I  {'Title':<{title_w}}  {'People':<{people_w}}"
+        f"{'Spk':>3}  L S  {'Title':<{title_w}}  {'People':<{people_w}}"
     )
     print(header)
     print("-" * len(header))
@@ -124,8 +123,8 @@ def print_sessions_table(
             ppl = ppl[: people_w - 1] + "…"
         line = (
             f"{e.session_id:<{id_w}}  {started:<16}  {dur:>8}  "
-            f"{e.n_speakers:>3}  {_check(e.labeled)} {_check(e.summarized)} "
-            f"{_check(e.indexed)}  {title:<{title_w}}  {ppl:<{people_w}}"
+            f"{e.n_speakers:>3}  {_check(e.labeled)} {_check(e.summarized)}  "
+            f"{title:<{title_w}}  {ppl:<{people_w}}"
         )
         print(line)
 
@@ -133,7 +132,6 @@ def print_sessions_table(
     untitled = sum(1 for e in entries if not e.meeting_title)
     unlabeled = sum(1 for e in entries if not e.labeled)
     unsummarized = sum(1 for e in entries if not e.summarized)
-    unindexed = sum(1 for e in entries if not e.indexed)
 
     print()
     truncated = (
@@ -149,40 +147,22 @@ def print_sessions_table(
         pending_bits.append(f"{unlabeled} unlabeled")
     if unsummarized:
         pending_bits.append(f"{unsummarized} unsummarized")
-    if unindexed:
-        pending_bits.append(f"{unindexed} unindexed")
     if pending_bits:
         print(f"Pending: {', '.join(pending_bits)}.")
-    print(
-        "Legend: L=labeled  S=summarized  I=indexed in RAG  "
-        + ("(? = no RAG index yet)" if not indexed_known else "")
-    )
+    print("Legend: L=labeled  S=summarized")
     print()
     print("Tips:")
     print('  • Rename an untitled session:  ./jarvis-cli --set-title <id> --title "..."')
     print("  • Label speakers:              ./jarvis-cli --label-speakers <id>")
     print("  • Summarize (after labeling):  ./jarvis-cli --summarize <id>")
-    print("  • Add unindexed to RAG:        ./jarvis-cli --reindex")
 
 
 def handle_list_sessions(cfg: Config, args: argparse.Namespace) -> None:
     from ..storage import list_sessions
 
-    indexed_ids: set[str] | None
-    try:
-        from ..rag import indexed_session_ids
-
-        indexed_ids = indexed_session_ids(cfg)
-    except ImportError:
-        indexed_ids = None
-    except Exception as e:  # noqa: BLE001
-        print(f"⚠️  Could not read RAG index ({e}); skipping I status.")
-        indexed_ids = None
-
     people_path = cfg.paths.resolve_people_file()
     entries = list_sessions(
         cfg.paths.sessions_dir,
-        indexed_ids=indexed_ids,
         since=(args.since or ""),
         until=(args.until or ""),
         people_path=people_path,
@@ -194,8 +174,6 @@ def handle_list_sessions(cfg: Config, args: argparse.Namespace) -> None:
         entries = [e for e in entries if not e.meeting_title]
     if args.unsummarized:
         entries = [e for e in entries if not e.summarized]
-    if args.unindexed:
-        entries = [e for e in entries if not e.indexed]
 
     if args.with_name:
         from ..people import load_people, resolve_canonical
@@ -230,7 +208,6 @@ def handle_list_sessions(cfg: Config, args: argparse.Namespace) -> None:
                 "n_speakers": e.n_speakers,
                 "labeled": e.labeled,
                 "summarized": e.summarized,
-                "indexed": e.indexed,
                 "has_wavs": e.has_wavs,
                 "participants": e.participants,
             }
@@ -239,9 +216,7 @@ def handle_list_sessions(cfg: Config, args: argparse.Namespace) -> None:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         sys.exit(0)
 
-    print_sessions_table(
-        entries, total=total, limit=limit, indexed_known=indexed_ids is not None
-    )
+    print_sessions_table(entries, total=total, limit=limit)
     sys.exit(0)
 
 
@@ -333,9 +308,6 @@ def handle_set_title(cfg: Config, args: argparse.Namespace) -> None:
     print("  Regenerated:")
     for kind, path in outputs.items():
         print(f"   • {kind}: {path}")
-    print(
-        "  Hint: run `./jarvis-cli --reindex` to propagate the new title into the RAG index."
-    )
     sys.exit(0)
 
 

@@ -21,9 +21,9 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VENV_MAIN = REPO_ROOT / ".venv"
@@ -145,7 +145,7 @@ def check_venv(venv: Path, label: str) -> CheckResult:
             f"{label} ({venv.name})",
             "fail",
             detail="does not exist",
-            hint=f"Run: ./scripts/setup.sh",
+            hint="Run: ./scripts/setup.sh",
         )
     py = _venv_python(venv)
     if not py:
@@ -153,7 +153,7 @@ def check_venv(venv: Path, label: str) -> CheckResult:
             f"{label} ({venv.name})",
             "fail",
             detail="corrupt venv (no bin/python)",
-            hint=f"Recreate with: ./scripts/setup.sh --recreate",
+            hint="Recreate with: ./scripts/setup.sh --recreate",
         )
     code, out, _ = _run([str(py), "--version"])
     py_version = out.split(" ", 1)[-1] if code == 0 else "?"
@@ -511,7 +511,7 @@ def check_audio_backend() -> CheckResult:
         if _which("pactl"):
             code, out, _ = _run(["pactl", "info"])
             if code == 0 and "Server Name" in out:
-                server = next((l.split(": ", 1)[1] for l in out.splitlines() if "Server Name" in l), "?")
+                server = next((line.split(": ", 1)[1] for line in out.splitlines() if "Server Name" in line), "?")
                 return CheckResult("Audio backend (Linux)", "ok", detail=f"PulseAudio/PipeWire: {server}")
         return CheckResult(
             "Audio backend (Linux)",
@@ -588,7 +588,7 @@ def check_macos_audio_devices() -> CheckResult:
     # Saved names from config.toml (if any) resolve?
     problems: list[str] = []
     try:
-        from jarvis.configfile import default_config_path, load_config_file
+        from jarvis.configfile import load_config_file
         data, resolved = load_config_file(None)
         audio_cfg = (data or {}).get("audio") or {}
         for key, role in (("mic_device_name", "mic"),
@@ -725,7 +725,7 @@ def main() -> int:
         check_gpu_nvidia,
         check_whisperx,
         check_legacy_venv_whisperx,
-        check_ffmpeg := check_audio_capture,
+        check_audio_capture,
         check_audio_backend,
         check_macos_audio_devices,
         check_macos_multioutput,

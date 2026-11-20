@@ -25,6 +25,7 @@ class MeetingRef:
     wikilink_target: str               # filename-without-extension
     participants: list[str] = field(default_factory=list)
     topics: list[str] = field(default_factory=list)
+    workstream: str = ""
 
 
 @dataclass
@@ -168,12 +169,16 @@ def _build_meeting_ref(
     date = entry.date or _date_from_session_id(entry.session_id) or "0000-00-00"
     target = f"{date} {_safe_filename(title)}"
     topics: list[str] = []
+    workstream = ""
     if sessions_root is not None:
         try:
             sdir = resolve_session_dir(
                 sessions_root, entry.session_id, must_exist=False
             )
             topics = _load_session_topics(sdir, entry.session_id)
+            meta = _load_json_object(sdir / f"{entry.session_id}.json")
+            meta = meta.get("metadata") or {}
+            workstream = str(meta.get("workstream") or "").strip()
         except Exception:  # noqa: BLE001
             topics = []
     return MeetingRef(
@@ -185,18 +190,67 @@ def _build_meeting_ref(
         wikilink_target=target,
         participants=list(entry.participants or []),
         topics=topics,
+        workstream=workstream,
     )
+
+
+def _inherit_workstreams(refs: list[MeetingRef]) -> None:
+    """A recurring meeting joins the workstream of its latest earlier
+    session with the same title, so series need no per-meeting tagging."""
+    by_title: dict[str, str] = {}
+    for r in sorted(refs, key=lambda r: r.session_id):
+        key = r.title.strip().casefold()
+        if r.workstream:
+            by_title[key] = r.workstream
+        elif not key.startswith("(untitled"):
+            r.workstream = by_title.get(key, "")
+
+
+def _note_stems_by_session(meetings_dir: Path) -> dict[str, str]:
+    """`session_id` → actual meeting-note stem, read from frontmatter.
+
+    Notes renamed or moved in Obsidian keep their `session_id`, so links
+    built from the stored title would dangle; this map wins over it.
+    """
+    out: dict[str, str] = {}
+    if str(meetings_dir) in {"", "."} or not meetings_dir.is_dir():
+        return out
+    for p in meetings_dir.rglob("*.md"):
+        try:
+            head = p.read_text(encoding="utf-8", errors="replace")[:1200]
+        except OSError:
+            continue
+        m = re.search(r'(?m)^session_id:\s*"?([^"\n]+)"?\s*$', head)
+        if m:
+            out[m.group(1).strip()] = p.stem
+    return out
 
 
 def _load_meeting_index(
     sessions_root: Path,
     people_path: Path,
+    meetings_dir: Path | None = None,
+    also: set[str] | None = None,
 ) -> list[MeetingRef]:
-    """Scan every session under `sessions_root` and return MeetingRefs."""
+    """Scan every session under `sessions_root` and return MeetingRefs.
+
+    With `meetings_dir`, sessions without a meeting note (deleted in
+    Obsidian, never exported) are left out, since a link to them would
+    dangle; `also` keeps the ones a batch export is about to write.
+    """
     from ..storage import list_sessions
 
     entries = list_sessions(sessions_root, people_path=people_path)
-    return [_build_meeting_ref(e, sessions_root=sessions_root) for e in entries]
+    refs = [_build_meeting_ref(e, sessions_root=sessions_root) for e in entries]
+    _inherit_workstreams(refs)
+    if meetings_dir is None:
+        return refs
+    stems = _note_stems_by_session(meetings_dir)
+    keep = also or set()
+    refs = [r for r in refs if r.session_id in stems or r.session_id in keep]
+    for r in refs:
+        r.wikilink_target = stems.get(r.session_id, r.wikilink_target)
+    return refs
 
 
 def _meetings_for_person(

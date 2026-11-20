@@ -18,17 +18,17 @@ import queue
 import re
 import wave
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Thread
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
 from .capture import CaptureChunk
 from .config import WhisperConfig
 from .whisper_backends import WhisperBackend, make_backend
-
 
 # Replace non-alphanumeric characters (except ♪, which we preserve to detect
 # typical musical segments) with spaces before comparing.
@@ -67,7 +67,6 @@ def stream_is_silent(
             if n_frames == 0:
                 return True
             block = max(1, int(rate * block_ms / 1000))
-            bytes_per_frame = width * w.getnchannels()
             n_blocks = 0
             voiced_blocks = 0
             while True:

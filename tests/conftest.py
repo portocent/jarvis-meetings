@@ -18,8 +18,9 @@ no shared state between runs, nothing to clean up.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import pytest
 
@@ -27,7 +28,6 @@ from jarvis.config import Config
 from jarvis.configfile import apply_config_data, load_config_file
 from jarvis.export_obsidian import Participant
 from jarvis.people import Person
-
 
 # ---------------------------------------------------------------------------
 # Config

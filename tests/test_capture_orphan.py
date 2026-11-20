@@ -20,12 +20,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 CHILD = """
 import subprocess, sys, time
-sys.path.insert(0, %r)
+sys.path.insert(0, ROOT)
 from jarvis.capture import _die_with_parent
 p = subprocess.Popen(["sleep", "60"], start_new_session=True, preexec_fn=_die_with_parent)
 print(p.pid, flush=True)
 time.sleep(60)
-""" % str(ROOT)
+""".replace("ROOT", repr(str(ROOT)))
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="prctl is Linux-only")

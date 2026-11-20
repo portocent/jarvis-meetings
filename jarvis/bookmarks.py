@@ -16,9 +16,9 @@ from __future__ import annotations
 import os
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from threading import Thread
-from typing import Callable
 
 FIFO_DEFAULT = Path("/tmp/jarvis.fifo")
 

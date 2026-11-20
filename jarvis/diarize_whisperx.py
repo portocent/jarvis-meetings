@@ -86,9 +86,9 @@ class WhisperXDiarizer(Diarizer):
 
     def __init__(
         self,
-        cfg: "WhisperXConfig | None" = None,
-        whisper_cfg: "WhisperConfig | None" = None,
-        pyannote_cfg: "PyannoteConfig | None" = None,
+        cfg: WhisperXConfig | None = None,
+        whisper_cfg: WhisperConfig | None = None,
+        pyannote_cfg: PyannoteConfig | None = None,
     ) -> None:
         from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
 
@@ -112,7 +112,7 @@ class WhisperXDiarizer(Diarizer):
     def diarize(
         self,
         audio_path: Path,
-        segments: "list[TranscribedSegment]",
+        segments: list[TranscribedSegment],
         speaker_role: str = "others",
     ) -> list[SpeakerProfile]:
         """Live flow: re-transcribe `audio_path` with WhisperX and merge with `segments`.
@@ -158,7 +158,7 @@ class WhisperXDiarizer(Diarizer):
         speaker_role: str,
         lang: str,
         num_speakers_override: int | None = None,
-    ) -> "tuple[list[TranscribedSegment], list[SpeakerProfile]] | None":
+    ) -> tuple[list[TranscribedSegment], list[SpeakerProfile]] | None:
         """Run WhisperX on a WAV and return fresh segments + profiles.
 
         Unlike `diarize()`, this does NOT merge with previous segments. Intended
@@ -322,7 +322,7 @@ class WhisperXDiarizer(Diarizer):
             result = subprocess.run(
                 cmd, env=env, timeout=self.cfg.timeout_s,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                capture_output=True,
                 check=False,
             )
         except subprocess.TimeoutExpired:
@@ -502,7 +502,7 @@ class WhisperXDiarizer(Diarizer):
         cls,
         payload: dict,
         speaker_role: str,
-    ) -> "list[TranscribedSegment]":
+    ) -> list[TranscribedSegment]:
         """Convert WhisperX segments+words+speakers to TranscribedSegments.
 
         Re-segments on speaker change within the same WhisperX turn: if a
@@ -601,7 +601,7 @@ class WhisperXDiarizer(Diarizer):
 
     @staticmethod
     def _build_profiles(
-        segments: "list[TranscribedSegment]",
+        segments: list[TranscribedSegment],
         speaker_role: str,
     ) -> list[SpeakerProfile]:
         by_id: dict[str, dict[str, Any]] = defaultdict(
@@ -630,7 +630,7 @@ class WhisperXDiarizer(Diarizer):
         return profiles
 
 
-def _resolve_device(whisper_cfg: "WhisperConfig") -> str:
+def _resolve_device(whisper_cfg: WhisperConfig) -> str:
     """Replicate `config.resolve_device`'s logic without a circular import."""
     if whisper_cfg.device != "auto":
         return whisper_cfg.device

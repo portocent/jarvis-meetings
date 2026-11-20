@@ -11,8 +11,8 @@ Why split this from the per-session mapping:
     session — once a person is in the catalog, the TUI offers them as
     a one-keystroke `pick <N>` candidate.
   - You don't want silent inconsistencies. If you typed "Bob" in one
-    session and "Robert" in another, the rest of the pipeline (RAG
-    queries, summaries, the future Obsidian export) sees two different
+    session and "Robert" in another, the rest of the pipeline
+    (summaries, the Obsidian export) sees two different
     people. With the catalog, "Robert" resolves to canonical "Bob"
     automatically.
 
@@ -46,8 +46,8 @@ you suspect drift (e.g. after a bulk import or after relabeling a lot
 of speakers manually).
 
 This module exposes a small, side-effect-free API used from
-``cli.py``, ``label_speakers.py``, ``storage.py`` and (eventually)
-``rag.chunker``. It never raises on missing / corrupt TOML — when in
+``cli.py``, ``label_speakers.py``, ``storage.py`` and the Obsidian
+exporter. It never raises on missing / corrupt TOML — when in
 doubt, returns an empty catalog so the rest of Jarvis keeps working
 as it did before this module existed.
 """
@@ -61,7 +61,6 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
 
 PEOPLE_FILENAME = "people.toml"
 
@@ -667,7 +666,7 @@ def remove_person(people: dict[str, Person], slug: str) -> bool:
 
 def recompute_counts_from_sessions(
     people: dict[str, Person],
-    sessions_root: "Path",
+    sessions_root: Path,
 ) -> dict[str, Person]:
     """Reset and recompute ``sample_count``/``first_seen``/``last_seen``
     for every entry by scanning the per-session ``.speakers.toml`` files.
@@ -697,7 +696,7 @@ def recompute_counts_from_sessions(
     Returns:
         The same `people` dict, for chaining.
     """
-    from .storage import _load_speakers_mapping, _SESSION_ID_RE, _date_from_session_id
+    from .storage import _SESSION_ID_RE, _date_from_session_id, _load_speakers_mapping
 
     for p in people.values():
         p.sample_count = 0

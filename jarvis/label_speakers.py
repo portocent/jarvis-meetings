@@ -52,7 +52,6 @@ from .people import (
     search_people,
 )
 
-
 # Invisible characters that some terminals (Ghostty, WSL, copy-paste from
 # Windows) inject when pressing Enter or pasting text. We strip them before
 # matching commands so the user doesn't get frustrated with "unrecognized
@@ -69,7 +68,7 @@ def _sanitize(s: str) -> str:
     return s.strip()
 
 
-def _ensure_cooked_tty() -> "tuple[int, list] | None":
+def _ensure_cooked_tty() -> tuple[int, list] | None:
     """Put the TTY in `cooked` mode (ICRNL + ICANON + ECHO).
 
     Problem observed on Ghostty/Wayland+Hyprland: one of the CLI's heavy
@@ -119,7 +118,7 @@ def _ensure_cooked_tty() -> "tuple[int, list] | None":
         return None
 
 
-def _restore_tty(state: "tuple[int, list] | None") -> None:
+def _restore_tty(state: tuple[int, list] | None) -> None:
     """Restore the original TTY attributes saved by `_ensure_cooked_tty`."""
     if state is None:
         return

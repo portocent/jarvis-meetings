@@ -41,7 +41,8 @@ Usage from any caller:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from .client import (
     LLMAuthError,
@@ -59,7 +60,7 @@ if TYPE_CHECKING:
     from ..config import Config
 
 
-def _build_openai_compat(cfg: "Config") -> LLMClient:
+def _build_openai_compat(cfg: Config) -> LLMClient:
     """Factory for the `openai_compat` provider."""
     from .openai_compat import OpenAICompatibleClient
 
@@ -74,12 +75,12 @@ def _build_openai_compat(cfg: "Config") -> LLMClient:
     )
 
 
-_REGISTRY: dict[str, Callable[["Config"], LLMClient]] = {
+_REGISTRY: dict[str, Callable[[Config], LLMClient]] = {
     "openai_compat": _build_openai_compat,
 }
 
 
-def make_client(cfg: "Config") -> LLMClient:
+def make_client(cfg: Config) -> LLMClient:
     """Resolve `cfg.llm.provider` against the registry and build a client.
 
     Raises `LLMConfigError` if the provider is unknown.

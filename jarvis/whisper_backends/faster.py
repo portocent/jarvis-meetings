@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any
 
 from ..config import resolve_cpu_threads, resolve_device
 from .base import BackendSegment, WhisperBackend
@@ -76,7 +77,7 @@ class FasterWhisperBackend(WhisperBackend):
 
     name = "faster-whisper"
 
-    def __init__(self, cfg: "WhisperConfig") -> None:
+    def __init__(self, cfg: WhisperConfig) -> None:
         self.cfg = cfg
         self._model: Any = None
         self.device = "?"

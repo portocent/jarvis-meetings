@@ -99,15 +99,39 @@ def test_context_line_and_hub_note(tmp_path: Path):
 
 
 def test_set_workstream_keeps_metadata(tmp_path: Path):
-    import importlib.util
     import json
 
-    spec = importlib.util.spec_from_file_location(
-        "workstreams", Path(__file__).parent.parent / "tools" / "workstreams.py")
-    ws = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ws)
+    from jarvis.pipelines.workstream import set_workstream
+
     f = tmp_path / "s.json"
     f.write_text(json.dumps({"session_id": "s", "metadata": {"meeting_title": "OPS"}}))
-    ws.set_workstream(f, "Ops Follow-up")
+    set_workstream(f, "Ops Follow-up")
     assert json.loads(f.read_text())["metadata"] == {
         "meeting_title": "OPS", "workstream": "Ops Follow-up"}
+
+
+def test_pick_workstream_accepts_only_known_hubs(tmp_path: Path):
+    from jarvis.llm.mock import MockLLMClient
+    from jarvis.pipelines.workstream import pick_workstream, workstream_catalog
+
+    (tmp_path / "Ops Follow-up.md").write_text(
+        "---\ntype: workstream\n---\n# Ops Follow-up\n- **Purpose:** Calen follow-up\n"
+        "<!-- jarvis:managed:start:meetings -->\n## Meetings (1)\n- [[x]]\n")
+    catalog = workstream_catalog(tmp_path)
+    assert catalog == {"Ops Follow-up": "# Ops Follow-up\n- **Purpose:** Calen follow-up"}
+    kw = dict(title="OPS sync", participants=["Calen"], summary_md="s")
+    assert pick_workstream(MockLLMClient(responses=["ops follow-up."]), catalog, **kw) == "Ops Follow-up"
+    assert pick_workstream(MockLLMClient(responses=["NONE"]), catalog, **kw) == ""
+    assert pick_workstream(MockLLMClient(responses=["Made Up"]), catalog, **kw) == ""
+
+
+def test_daily_note_links_its_briefing(tmp_path: Path):
+    from jarvis.export_obsidian import _upsert_daily_note
+
+    brief = tmp_path / "Briefings" / "2026" / "2026-09" / "2026-09-01 Daily Brief — BFF decision.md"
+    brief.parent.mkdir(parents=True)
+    brief.write_text("# Briefing")
+    path, _ = _upsert_daily_note("2026-09-01", [], tmp_path / "Daily")
+    assert "**Briefing:** [[2026-09-01 Daily Brief — BFF decision]]" in path.read_text()
+    path, _ = _upsert_daily_note("2026-09-02", [], tmp_path / "Daily")
+    assert "Briefing" not in path.read_text()

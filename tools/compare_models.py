@@ -75,8 +75,11 @@ def transcribe(audio: Path, model_size: str, lang: str, device: str, compute_typ
     # Free resources before the next model.
     del model
     try:
-        import gc; gc.collect()
+        import gc
+
         import torch  # type: ignore
+
+        gc.collect()
         if device == "cuda" and torch.cuda.is_available():
             torch.cuda.empty_cache()
     except Exception:

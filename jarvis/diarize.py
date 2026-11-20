@@ -79,7 +79,7 @@ def as_float_or_none(value: object) -> float | None:
 def write_speakers_template(
     session_dir: Path,
     session_id: str,
-    profiles: "list[SpeakerProfile]",
+    profiles: list[SpeakerProfile],
     overwrite: bool = False,
 ) -> Path | None:
     """Write `<session_id>.speakers.toml` with the list of speakers to name.
@@ -151,7 +151,7 @@ class Diarizer:
     def diarize(
         self,
         audio_path: Path,
-        segments: "list[TranscribedSegment]",
+        segments: list[TranscribedSegment],
         speaker_role: str = "others",
     ) -> list[SpeakerProfile]:
         """Annotate `segments` (in-place) with `speaker_id` and return profiles.
@@ -173,7 +173,7 @@ class NoopDiarizer(Diarizer):
     def diarize(
         self,
         audio_path: Path,
-        segments: "list[TranscribedSegment]",
+        segments: list[TranscribedSegment],
         speaker_role: str = "others",
     ) -> list[SpeakerProfile]:
         return []
@@ -181,9 +181,9 @@ class NoopDiarizer(Diarizer):
 
 def make_diarizer(
     backend: str = "noop",
-    pyannote_cfg: "PyannoteConfig | None" = None,
-    whisperx_cfg: "WhisperXConfig | None" = None,
-    whisper_cfg: "WhisperConfig | None" = None,
+    pyannote_cfg: PyannoteConfig | None = None,
+    whisperx_cfg: WhisperXConfig | None = None,
+    whisper_cfg: WhisperConfig | None = None,
 ) -> Diarizer:
     """Factory that selects the backend.
 

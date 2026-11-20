@@ -26,7 +26,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from jarvis.capture import StreamSilenceWatchdog, measure_wav_levels
+from jarvis.capture import measure_wav_levels
 from jarvis.config import AudioConfig, WhisperConfig, WhisperXConfig
 from jarvis.diarize import as_float_or_none
 from jarvis.diarize_whisperx import (

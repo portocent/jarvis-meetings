@@ -51,7 +51,7 @@ jobs:
             jarvis/skills jarvis/commands jarvis/obsidian jarvis/pipelines \
             jarvis/export_obsidian.py \
             tests/test_skills.py tests/test_cli_parser.py \
-            tests/test_query_planner.py tests/test_run_skill.py \
+            tests/test_run_skill.py \
             tests/test_export_obsidian_crosssession.py
 
       - name: Run tests

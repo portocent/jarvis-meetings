@@ -30,8 +30,9 @@ that path via :func:`jarvis.whisper_backends.base._autodetect_backend`.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any
 
 from .base import BackendSegment, WhisperBackend
 
@@ -68,7 +69,7 @@ class MlxWhisperBackend(WhisperBackend):
 
     name = "mlx-whisper"
 
-    def __init__(self, cfg: "WhisperConfig") -> None:
+    def __init__(self, cfg: WhisperConfig) -> None:
         self.cfg = cfg
         self._repo = _resolve_repo(cfg.model_size)
         # Reported in the banner; MLX runs on the Apple Silicon GPU via

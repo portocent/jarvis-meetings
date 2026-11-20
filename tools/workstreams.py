@@ -6,7 +6,8 @@
     ./tools/workstreams.py reexport              # refresh every existing note
 
 Recurring meetings inherit the workstream of the latest earlier session with
-the same title, so `list` only shows what needs a decision. After `set`, run
+the same title, and `--summarize` files other new meetings into an existing
+hub ([summarize] auto_workstream), so `list` only shows what needs a decision. After `set`, run
 `./jarvis-cli --export-obsidian SESSION_ID` to refresh the notes and the hub,
 or `reexport` after many changes: it re-exports only sessions that already
 have a note (unlike --export-obsidian-all, deleted notes stay deleted),
@@ -30,22 +31,14 @@ except ModuleNotFoundError:
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import collections  # noqa: E402
-import json  # noqa: E402
 
 from jarvis.config import Config  # noqa: E402
 from jarvis.configfile import apply_config_data, load_config_file  # noqa: E402
 from jarvis.export_obsidian import export_sessions_to_obsidian, resolve_paths  # noqa: E402
 from jarvis.obsidian.index import _load_meeting_index, _note_stems_by_session  # noqa: E402
 from jarvis.people import default_people_path  # noqa: E402
+from jarvis.pipelines.workstream import set_workstream  # noqa: E402
 from jarvis.storage import resolve_session_dir  # noqa: E402
-
-
-def set_workstream(session_json: Path, workstream: str) -> None:
-    data = json.loads(session_json.read_text(encoding="utf-8"))
-    data.setdefault("metadata", {})["workstream"] = workstream
-    tmp = session_json.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    tmp.replace(session_json)
 
 
 def main() -> int:

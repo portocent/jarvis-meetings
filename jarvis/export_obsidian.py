@@ -1089,6 +1089,10 @@ def _upsert_daily_note(
             ) from e
 
     body = _render_daily_meetings_block_body(meetings_on_date)
+    # Daily Briefs are written by another tool; link them so they are not orphans.
+    briefs = sorted((daily_dir.parent / "Briefings" / date[:4] / date[:7]).glob(f"{date} Daily Brief*.md"))
+    if briefs:
+        body = "**Briefing:** " + " · ".join(f"[[{b.stem}]]" for b in briefs) + "\n\n" + body
     text = _replace_managed_section(text, "meetings", "## Meetings\n\n" + body)
 
     if stats is not None:
@@ -1624,7 +1628,7 @@ def _update_index(paths: ExportPaths) -> Path:
         for d in sorted(meetings_dir.iterdir()):
             if d.is_dir():
                 lines.append(
-                    f"- [[{d.name}]] — {len(list(d.glob('*.md')))} notes"
+                    f"- {d.name}/ — {len(list(d.glob('*.md')))} notes"
                 )
         root_n = len(list(meetings_dir.glob("*.md")))
         if root_n:

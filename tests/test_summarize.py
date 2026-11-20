@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from jarvis.config import Config
 from jarvis.export_obsidian import (
@@ -15,7 +15,6 @@ from jarvis.pipelines.summarize import (
     summarize_architecture_session,
     summarize_session,
 )
-
 
 SUMMARY_RESPONSE = f"""The team discussed moving ingestion work onto an event-driven path so services can scale independently.
 
@@ -125,7 +124,6 @@ def test_summarize_session_writes_architecture_artifacts(
     session_factory: Callable[..., Path],
 ) -> None:
     session_id = "session_20260521_140028"
-    base_config.rag.enabled = False
     base_config.summarize.architecture.enabled = True
     base_config.summarize.topic_synthesis.enabled = False
     session_factory(
@@ -264,7 +262,6 @@ def test_summarize_session_does_not_write_empty_architecture_artifacts(
     session_factory: Callable[..., Path],
 ) -> None:
     session_id = "session_20260521_140028"
-    base_config.rag.enabled = False
     session_factory(
         session_id=session_id,
         transcript_md="# Test meeting\n\n[00:01:00] Alice: We reviewed PTO dates.\n",

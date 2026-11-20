@@ -472,6 +472,12 @@ class SummarizeConfig:
     # `{language}` placeholder.
     system_prompt: str = ""
 
+    # After summarizing, file a meeting that has no workstream (own or
+    # inherited from an earlier same-title session) into one of the
+    # existing Obsidian `Workstreams/` hubs with one small LLM call.
+    # Never creates hubs. Needs [export.obsidian] enabled.
+    auto_workstream: bool = True
+
     architecture: ArchitectureSummarizeConfig = field(
         default_factory=ArchitectureSummarizeConfig
     )
@@ -479,136 +485,6 @@ class SummarizeConfig:
     topic_synthesis: TopicSynthesisConfig = field(
         default_factory=TopicSynthesisConfig
     )
-
-
-@dataclass
-class RagConfig:
-    """Cross-session retrieval-augmented generation (§5.19).
-
-    LEANN-backed vector index over every session's `transcript.md` +
-    `summary.md`. Enables semantic queries like
-    `./jarvis-cli --ask "what did we decide about the rollout"`.
-
-    Design choices (see jarvis/rag/):
-      - Backend HNSW with `is_compact=False` → supports `update_index()`
-        (append-only incremental) so we can add one session at a time
-        without rebuilding from scratch.
-      - `is_recompute=False` → stored embeddings. Trade-off: slightly more
-        disk usage (~200 MB per 1000 sessions) in exchange for ZERO
-        residual ZMQ daemon at query time. Aligns with the project's
-        "nothing running in the background" requirement.
-      - `use_daemon=False` on the searcher → same reasoning: each
-        `--ask` / `--search` call opens, queries, and closes cleanly.
-        Cost: ~3-5 s of cold-start per query (model load); first query
-        of the day is slow, subsequent calls within the same Python
-        process reuse the loaded model.
-      - Embeddings: `intfloat/multilingual-e5-large` via
-        sentence-transformers (local, no API calls). Supports 100+
-        languages including Spanish, English, French, German.
-    """
-
-    # Master kill switch. When false, summarize does NOT update the index
-    # and the CLI commands (--ask / --search / --reindex) exit with a
-    # helpful error message. Useful to disable RAG temporarily without
-    # uninstalling LEANN.
-    enabled: bool = True
-
-    # Name of the index. Stored under `<paths.logs>/rag/<name>.leann`.
-    # Multiple indexes are possible (e.g. "meetings", "personal-notes")
-    # but the MVP uses a single one.
-    index_name: str = "meetings"
-
-    # Embedding model. `intfloat/multilingual-e5-large` is a good
-    # multilingual default (1024 dims, ~2 GB on disk). Alternatives:
-    #   - "intfloat/multilingual-e5-base"   → 768 dims, ~1 GB, faster
-    #   - "BAAI/bge-m3"                     → 1024 dims, multilingual + sparse
-    #   - "sentence-transformers/all-MiniLM-L6-v2"  → 384 dims, English-only,
-    #                                                 lightning fast but lower
-    #                                                 recall on Spanish
-    embedding_model: str = "intfloat/multilingual-e5-large"
-
-    # HNSW build parameters. Defaults are sane for < 100k chunks.
-    graph_degree: int = 32
-    complexity: int = 64
-
-    # Chunking. We chunk by structure (markdown sections, conversation
-    # turns) rather than by fixed character windows — see
-    # jarvis/rag/chunker.py. These knobs cap chunks that would otherwise
-    # be too large for the embedding model's context window (typically
-    # 512 tokens for e5-large).
-    max_chunk_chars: int = 1800
-    chunk_overlap_chars: int = 150
-
-    # Default top-K for `--ask` and `--search`. Higher = more context
-    # to the LLM but more tokens. 12 is a good middle ground for
-    # indexes with 500+ chunks (a single 1h meeting easily hits that):
-    # 8 was leaving the LLM without enough material to answer
-    # broad-scope questions like "what did we decide today?".
-    top_k: int = 12
-
-    # What to feed the LLM in --ask. "metadata" inlines session_id +
-    # date + speakers; "plain" only the text. Metadata helps the LLM
-    # cite sources but burns ~30 tokens per chunk.
-    context_format: str = "metadata"  # "metadata" | "plain"
-
-    # Override for the --ask system prompt. Empty = use the built-in
-    # default in jarvis.pipelines.ask.
-    ask_system_prompt: str = ""
-
-    # Use the LLM to plan retrieval before searching: it reads the
-    # question and decides which filters (type / since / until /
-    # session_id) and which rewritten query to send to LEANN. Costs
-    # ~1 small extra LLM call (~80 in / ~150 out tokens). Without it,
-    # the user has to pass --type / --since manually to get accurate
-    # results for queries like "what did we decide today?".
-    #
-    # Override per-call with --no-plan; explicit CLI filters always
-    # win over whatever the planner suggested.
-    auto_plan: bool = True
-
-    # Override for the planner system prompt. Empty = use the built-in
-    # default in jarvis.pipelines.query_planner. Useful to customize
-    # the type-mapping heuristics or temporal phrases for non-Spanish/
-    # English users.
-    planner_system_prompt: str = ""
-
-    # Fallback retrieval: when the planned filters produce 0 chunks,
-    # retry once WITHOUT filters so the user gets *some* answer rather
-    # than "no matches". Honors --no-fallback to opt out.
-    plan_fallback_unfiltered: bool = True
-
-    # "Wide" mode: instead of retrieving chunks via the vector index,
-    # feed the LLM the FULL transcript(s) of the most relevant
-    # session(s). Activated in two ways:
-    #
-    #   (a) Automatically as a last-resort fallback when both the
-    #       planned and the unfiltered chunked searches returned 0
-    #       chunks. The idea: rather than tell the user "no encontré
-    #       nada", load the most plausible session in its entirety and
-    #       let the LLM read it. Controlled by `wide_fallback`.
-    #
-    #   (b) Forced by passing `--wide` (or `auto_plan=False` +
-    #       `wide=True`). Useful for generic questions like
-    #       "resumime todo lo de hoy" where chunked retrieval would
-    #       pick semantically-close-but-shallow snippets.
-    #
-    # Cost: a session's transcript is typically 5k-20k tokens. We cap
-    # both per-session and total input via `wide_max_chars_*` below.
-    wide_fallback: bool = True
-
-    # Maximum number of session transcripts the wide loader will fetch
-    # in one call. Recent sessions first. 5 covers a working week
-    # without blowing the context window.
-    wide_max_sessions: int = 5
-
-    # Cumulative chars across all loaded transcripts. ~4 chars per
-    # token, so 200k chars ≈ 50k tokens — fits comfortably in any
-    # modern instruct model's window.
-    wide_max_chars: int = 200_000
-
-    # Per-session ceiling. Prevents one 6-hour standup from
-    # monopolizing the budget. 80k chars ≈ 20k tokens.
-    wide_max_chars_per_session: int = 80_000
 
 
 @dataclass
@@ -623,7 +499,7 @@ class UIConfig:
     # for a meeting title — only when `--title` was NOT already passed and
     # only when stdin is a TTY (so cron / piped runs are unaffected). The
     # value, if any, is stored as `metadata.meeting_title` BEFORE
-    # `writer.finalize()`, so the MD/JSON/RAG all pick it up from the
+    # `writer.finalize()`, so the MD/JSON/Obsidian all pick it up from the
     # start without needing a follow-up `--re-finalize`.
     #
     # Default OFF to preserve the current behavior. Recommended for users
@@ -767,7 +643,6 @@ class ObsidianExportConfig:
         "AI Architecture": "Automation & Tools",
         "AI Agent Integration": "Automation & Tools",
         "AI-Assisted Development": "Automation & Tools",
-        "AI Compute Infrastructure": "Automation & Tools",
         "Tooling Evaluation": "Automation & Tools",
         "Developer Tooling": "Automation & Tools",
         "Speech Processing Models": "Automation & Tools",
@@ -848,7 +723,6 @@ class Config:
     diarize: DiarizeConfig = field(default_factory=DiarizeConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     summarize: SummarizeConfig = field(default_factory=SummarizeConfig)
-    rag: RagConfig = field(default_factory=RagConfig)
     ui: UIConfig = field(default_factory=UIConfig)
     export: ExportConfig = field(default_factory=ExportConfig)
     speakers: SpeakersConfig = field(default_factory=SpeakersConfig)

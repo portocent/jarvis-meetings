@@ -33,8 +33,8 @@ from __future__ import annotations
 import datetime
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from .config import Config, resolve_device
 from .diarize import (
@@ -52,8 +52,8 @@ def _run_voiceid(
     cfg: Config,
     session_dir: Path,
     session_id: str,
-    profiles: "list[SpeakerProfile]",
-    segments: "list[TranscribedSegment]",
+    profiles: list[SpeakerProfile],
+    segments: list[TranscribedSegment],
     printer: Callable[..., None],
 ) -> None:
     """Run voice fingerprinting on a reprocessed session (best-effort).

@@ -48,16 +48,16 @@ import datetime
 import json
 import os
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import numpy as np
 
     from .config import Config, VoiceIdConfig
     from .people import Person
-    from .transcribe import TranscribedSegment
 
 
 MANIFEST_NAME = "voices.json"
@@ -92,7 +92,7 @@ def _np():
     return np
 
 
-def normalize(vec: "np.ndarray") -> "np.ndarray":
+def normalize(vec: np.ndarray) -> np.ndarray:
     """Return the L2-normalized vector (float32). Zero vectors pass through."""
     np = _np()
     v = np.asarray(vec, dtype=np.float32).reshape(-1)
@@ -102,7 +102,7 @@ def normalize(vec: "np.ndarray") -> "np.ndarray":
     return (v / norm).astype(np.float32)
 
 
-def cosine(a: "np.ndarray", b: "np.ndarray") -> float:
+def cosine(a: np.ndarray, b: np.ndarray) -> float:
     """Cosine similarity in [-1, 1]. Robust to non-normalized inputs."""
     np = _np()
     a = np.asarray(a, dtype=np.float32).reshape(-1)
@@ -154,7 +154,7 @@ class VoiceStore:
         self.model: str = ""
         self.dim: int = 0
         self.entries: dict[str, _Entry] = {}
-        self._centroids: dict[str, "np.ndarray"] = {}
+        self._centroids: dict[str, np.ndarray] = {}
         self._loaded = False
 
     # ----- load / save -----
@@ -163,7 +163,7 @@ class VoiceStore:
     def manifest_path(self) -> Path:
         return self.dir / MANIFEST_NAME
 
-    def load(self) -> "VoiceStore":
+    def load(self) -> VoiceStore:
         """Read the manifest (centroids are loaded lazily). Never raises."""
         self.entries = {}
         self._centroids = {}
@@ -248,7 +248,7 @@ class VoiceStore:
         self._ensure_loaded()
         return list(self.entries.keys())
 
-    def centroid(self, slug: str) -> "np.ndarray | None":
+    def centroid(self, slug: str) -> np.ndarray | None:
         """Return the (normalized) centroid for ``slug``, loading the .npy lazily."""
         self._ensure_loaded()
         if slug in self._centroids:
@@ -292,7 +292,7 @@ class VoiceStore:
 
     # ----- mutation -----
 
-    def enroll(self, slug: str, vec: "np.ndarray", *, model: str = "") -> None:
+    def enroll(self, slug: str, vec: np.ndarray, *, model: str = "") -> None:
         """Add ``vec`` to ``slug``'s centroid (running mean of unit vectors).
 
         The new centroid is ``normalize(old_centroid * n + new_unit_vec)``,
@@ -300,7 +300,6 @@ class VoiceStore:
         vectors without storing each one.
         """
         self._ensure_loaded()
-        np = _np()
         v = normalize(vec)
         if model and not self.model:
             self.model = model
@@ -350,7 +349,7 @@ class VoiceStore:
 
     # ----- matching -----
 
-    def match(self, vec: "np.ndarray") -> tuple[str | None, float]:
+    def match(self, vec: np.ndarray) -> tuple[str | None, float]:
         """Return ``(best_slug, cosine_score)`` for ``vec`` (or ``(None, 0.0)``)."""
         self._ensure_loaded()
         v = normalize(vec)
@@ -526,7 +525,7 @@ class VoiceEmbedder:
     MAX_INTERVALS = 12
     MAX_TOTAL_S = 60.0
 
-    def __init__(self, cfg: "VoiceIdConfig") -> None:
+    def __init__(self, cfg: VoiceIdConfig) -> None:
         self.cfg = cfg
         self._inference: Any = None
         self._dim: int | None = None
@@ -573,7 +572,7 @@ class VoiceEmbedder:
         return prev_env, prev_const
 
     @staticmethod
-    def _restore_offline(state: "tuple | None") -> None:
+    def _restore_offline(state: tuple | None) -> None:
         """Restore the HF offline env var + module constant captured by
         ``_force_offline`` (we toggle them only for the load, never globally)."""
         if state is None:
@@ -642,7 +641,7 @@ class VoiceEmbedder:
             need_online = False
             reason = f"no ${self.cfg.hf_token_env}; using cache"
 
-        offline_state: "tuple | None" = None
+        offline_state: tuple | None = None
         if not need_online:
             offline_state = self._force_offline()
             print(
@@ -707,7 +706,7 @@ class VoiceEmbedder:
         self,
         wav_path: Path,
         intervals_by_speaker: dict[str, list[tuple[float, float]]],
-    ) -> dict[str, "np.ndarray"]:
+    ) -> dict[str, np.ndarray]:
         """Return one normalized centroid per speaker_id (duration-weighted).
 
         Returns an empty dict if the model/token is unavailable or the WAV is
@@ -727,10 +726,10 @@ class VoiceEmbedder:
         from pyannote.core import Segment
 
         np = _np()
-        out: dict[str, "np.ndarray"] = {}
+        out: dict[str, np.ndarray] = {}
         wav = str(wav_path)
         for sid, intervals in intervals_by_speaker.items():
-            vecs: list[tuple["np.ndarray", float]] = []
+            vecs: list[tuple[np.ndarray, float]] = []
             total = 0.0
             for start, end in intervals:
                 dur = end - start
@@ -772,11 +771,11 @@ def _others_wav(session_dir: Path, session_id: str) -> Path:
 def embed_session(
     session_dir: Path,
     session_id: str,
-    cfg: "VoiceIdConfig",
+    cfg: VoiceIdConfig,
     *,
     segments: Iterable[Any] | None = None,
     embedder: VoiceEmbedder | None = None,
-) -> dict[str, "np.ndarray"]:
+) -> dict[str, np.ndarray]:
     """Compute one centroid per ``SPEAKER_XX`` for a session.
 
     If ``segments`` is not given, reads them from ``<id>.json``. Returns an
@@ -819,14 +818,14 @@ class VoiceMatch:
 
 
 def auto_match_session(
-    cfg: "Config",
+    cfg: Config,
     session_dir: Path,
     session_id: str,
-    profiles: "list[Any]",
+    profiles: list[Any],
     *,
     segments: Iterable[Any] | None = None,
     store: VoiceStore | None = None,
-    people: "dict[str, Person] | None" = None,
+    people: dict[str, Person] | None = None,
     printer=print,
 ) -> list[VoiceMatch]:
     """Match this session's voices against the store; auto-fill speakers.toml.
@@ -964,7 +963,7 @@ def _print_match_summary(
 def _merge_auto_names_into_toml(
     session_dir: Path,
     session_id: str,
-    profiles: "list[Any]",
+    profiles: list[Any],
     auto_names: dict[str, tuple[str, float]],
 ) -> Path | None:
     """Write high-confidence matches into ``<id>.speakers.toml``.
@@ -1002,9 +1001,9 @@ def _merge_auto_names_into_toml(
         "# Mapping of SPEAKER_XX → real name for this session.",
         "# Entries marked `auto (voiceid ...)` were filled by voice",
         "# fingerprinting — please verify them. Two ways to edit:",
-        f"#   A) interactive (recommended; plays audio fragments):",
+        "#   A) interactive (recommended; plays audio fragments):",
         f"#        jarvis --label-speakers {session_id}",
-        f"#   B) edit the values below by hand, then regenerate outputs:",
+        "#   B) edit the values below by hand, then regenerate outputs:",
         f"#        jarvis --re-finalize {session_id}",
         "# The JSON keeps the raw IDs as the source of truth.",
         "",
@@ -1122,7 +1121,7 @@ class LearnStats:
     skipped_no_match: int = 0
 
 
-def _store_dir(cfg: "Config") -> Path:
+def _store_dir(cfg: Config) -> Path:
     sd = cfg.diarize.voiceid.store_dir
     if sd is not None:
         return Path(sd)
@@ -1130,11 +1129,11 @@ def _store_dir(cfg: "Config") -> Path:
 
 
 def learn_from_sessions(
-    cfg: "Config",
+    cfg: Config,
     *,
     rebuild: bool = False,
     store: VoiceStore | None = None,
-    people: "dict[str, Person] | None" = None,
+    people: dict[str, Person] | None = None,
     printer=print,
 ) -> tuple[VoiceStore, LearnStats]:
     """Build / update the voice store from already-labeled sessions.

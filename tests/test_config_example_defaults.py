@@ -15,15 +15,14 @@ import pytest
 
 from jarvis import configfile as CF
 from jarvis.config import (
-    AudioConfig,
     ArchitectureSummarizeConfig,
+    AudioConfig,
     Config,
     DiarizeConfig,
     LLMConfig,
     ObsidianExportConfig,
     OpenAICompatibleConfig,
     PyannoteConfig,
-    RagConfig,
     SummarizeConfig,
     UIConfig,
     VoiceIdConfig,
@@ -48,7 +47,6 @@ SECTIONS = {
     "summarize.architecture": (CF._SUMMARIZE_ARCHITECTURE_KEYS, "summarize.architecture"),
     "ui": (CF._UI_KEYS, "ui"),
     "export.obsidian": (CF._EXPORT_OBSIDIAN_KEYS, "export.obsidian"),
-    "rag": (CF._RAG_KEYS, "rag"),
 }
 
 
@@ -151,9 +149,8 @@ def test_no_schema_key_dropped_from_configfile():
         "summarize.architecture": ArchitectureSummarizeConfig,
         "ui": UIConfig,
         "export.obsidian": ObsidianExportConfig,
-        "rag": RagConfig,
     }
-    for section, (schema, attr_path) in SECTIONS.items():
+    for section, (schema, _attr_path) in SECTIONS.items():
         cls = CLASSES.get(section)
         if cls is None:  # paths: dynamic fields on PathsConfig
             continue

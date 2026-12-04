@@ -6,6 +6,45 @@
 
 ---
 
+## Estado al cerrar la sesión del Mac (2026-12-04)
+
+> Lo que sigue debajo es el traspaso original. Esta sección dice qué se hizo y qué queda. La guía de uso al día es [CLIENTE-SERVIDOR.md](CLIENTE-SERVIDOR.md).
+
+**Hecho:**
+- **Servidor desplegado** con datos reales en `pc:8766`. El 8765 lo ocupa `clipboard-server.py`.
+- **Mac como cliente:**
+  - Clon en `~/python/assistant-cs` con su propio venv ligero.
+  - `~/.local/bin/jarvis-record` apunta al lanzador de la rama.
+  - `[client]` en `config.toml`.
+  - LaunchAgent instalado.
+  - Atajo **Option+R** vía OmniWM y `~/Applications/Jarvis Grabar.app`.
+  - Probado con una grabación real.
+- **El Jarvis local** estaba en `~/projects/jarvis`, no en `~/python/assistant`, y no se tocó. El usuario decidió que el Mac ya no procesa.
+- **El Mac no tenía** scripts de detección automática de reuniones (paso 0): solo existen en el PC.
+- **Arreglos en la rama:**
+  - Modo cliente que no se activaba desde el atajo.
+  - Micrófono desconectado: graba con el del Mac.
+  - Audio del sistema inaudible: se reconstruye el Multi-Output.
+  - Fragmentos de sesiones archivadas que no sonaban.
+- **Funciones nuevas en el panel:**
+  - Botón Unknown al etiquetar.
+  - Borrar sesiones (a la papelera, con marca de borrado que también limpia la copia del Mac).
+  - **Organizar**: asignación automática con 3 votos, elección manual y workstreams nuevos sugeridos y editables.
+  - **Reconstruir huellas de voz**: usa el audio archivado y nunca deja a nadie sin huella.
+- **Punto 3 de "Sin hacer"** (botón "Aprender voces"): hecho como "Reconstruir huellas de voz".
+- **Punto 5 de "Sin hacer":** no es rsync. Es **Syncthing en las dos direcciones** (`sendreceive` en Mac y PC). Queda pendiente decidir si se deja así.
+
+**Queda:**
+1. **Corte de luz (punto 4):** seguir [PC-ARRANQUE-DESATENDIDO.md](PC-ARRANQUE-DESATENDIDO.md) en el PC con acceso físico. Incluye `systemctl enable docker.service`, que **hace falta**: solo estaba el socket.
+2. **Pruebas del paso 6:**
+   - Reunión real completa hasta Obsidian.
+   - Hotspot del móvil.
+   - Sin red, con reenvío automático.
+3. **Fusionar `feat/client-server` en `main`** con un PR.
+4. **Opcional:**
+   - Cancelación de eco (roadmap §9.3).
+   - Vaciado automático de `sessions/.trash/`.
+
 ## Contexto (2026-12-04)
 
 - **Objetivo:** el 2026-12-26 el usuario viaja con este MacBook, que no tiene GPU.

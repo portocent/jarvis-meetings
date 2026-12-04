@@ -321,19 +321,38 @@ def test_organize_create_from_suggestion(srv):
 
     app, base, cfg, tmp = srv
     _hub(cfg)
+    paths = resolve_paths(cfg)
+    paths.projects_dir.mkdir(parents=True, exist_ok=True)
+    for p in ("Customer Portal", "EDI-Bus"):
+        (paths.projects_dir / f"{p}.md").write_text(f"# {p}\n")
+    other = "session_20261229_101500"
     job_id, _ = app.store.enqueue("vault", "organize")
     app.store.claim_next()
-    app.store.finish_job(job_id, "done", result={"assigned": 0, "left": 3, "outcomes": {}, "suggestions": [
-        {"name": "Site Rollout", "project": "", "purpose": "p", "core_people": ["Gonzalo"],
-         "cadence": "", "meetings": [SID]}]})
+    app.store.finish_job(job_id, "done", result={"assigned": 0, "left": 2, "outcomes": {}, "suggestions": [
+        {"name": "Site Rollout", "project": "Customer Portal", "purpose": "p",
+         "core_people": ["Gonzalo"], "cadence": "ad hoc", "meetings": [SID, other]}]})
     origin = {"Origin": base}
-    assert "Workstreams nuevos sugeridos" in httpx.get(f"{base}/organize").text
-    assert httpx.post(f"{base}/organize/create", data={"n": "7"}, headers=origin).status_code == 400
-    r = httpx.post(f"{base}/organize/create", data={"n": "0", "name": "Site Rollouts"}, headers=origin)
-    assert r.status_code == 303
-    assert (resolve_paths(cfg).workstreams_dir / "Site Rollouts.md").exists()
+    html = httpx.get(f"{base}/organize").text
+    assert '<option value="Customer Portal" selected>' in html and 'name="purpose"' in html
+
+    def post(**over):
+        form = {"n": "0", "name": "Site Rollouts", "project": "EDI-Bus",
+                "purpose": "Site rollouts across Salesforce and NetSuite",
+                "core_people": "Gonzalo, Calen Tilling", "cadence": "weekly", "meeting": [SID]}
+        form.update(over)
+        return httpx.post(f"{base}/organize/create", data=form, headers=origin)
+
+    assert post(n="7").status_code == 400                                   # unknown suggestion
+    assert post(project="Made Up").status_code == 400                       # project not in vault
+    assert post(meeting=["session_20990101_000000"]).status_code == 400     # not in the suggestion
+    assert post(meeting=[]).status_code == 400                              # nothing ticked
+    assert not paths.workstreams_dir.joinpath("Site Rollouts.md").exists()
+
+    assert post().status_code == 303   # edited fields, `other` unticked
+    text = (paths.workstreams_dir / "Site Rollouts.md").read_text()
+    assert 'project: "[[EDI-Bus]]"' in text and "[[Gonzalo]], [[Calen Tilling]]" in text
+    assert "across Salesforce and NetSuite" in text and "**Cadence:** weekly" in text
     [job] = app.store.jobs(session_id=SID)
     assert (job.action, job.args) == ("set_workstream", {"workstream": "Site Rollouts"})
-    # Creating it twice is refused (the hub is the user's now).
-    assert httpx.post(f"{base}/organize/create", data={"n": "0", "name": "Site Rollouts"},
-                      headers=origin).status_code == 400
+    assert app.store.jobs(session_id=other) == []
+    assert post().status_code == 400   # the hub exists now: never overwritten

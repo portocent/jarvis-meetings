@@ -96,3 +96,10 @@ ul.inbox li { background: var(--panel); border: 1px solid var(--line); border-ra
   .vault-tree { max-height: 30vh; }
   th, td { padding: 6px; }
 }
+
+/* organize: editable new-workstream suggestion */
+form.wsform { display: grid; gap: .6rem; max-width: 46rem; }
+form.wsform label { display: grid; gap: .2rem; }
+form.wsform input:not([type=checkbox]), form.wsform select, form.wsform textarea { width: 100%; box-sizing: border-box; font: inherit; }
+form.wsform fieldset { border: 1px solid var(--line); border-radius: 6px; padding: .5rem .75rem; }
+form.wsform label.check { display: flex; gap: .5rem; align-items: baseline; }

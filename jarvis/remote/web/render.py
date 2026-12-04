@@ -154,13 +154,16 @@ class Renderer:
 
         cfg = self.app.cfg_loader()
         error, ov = "", {"hubs": {}, "unassigned": []}
-        ws_rel = ""
+        ws_rel, projects = "", []
         try:
             from ...export_obsidian import resolve_paths
 
             ov = organize_overview(cfg)
+            paths = resolve_paths(cfg)
             vault = Path(cfg.export.obsidian.vault_path).expanduser()
-            ws_rel = resolve_paths(cfg).workstreams_dir.relative_to(vault).as_posix()
+            ws_rel = paths.workstreams_dir.relative_to(vault).as_posix()
+            if paths.projects_dir.is_dir():
+                projects = sorted(p.stem for p in paths.projects_dir.glob("*.md"))
         except Exception as e:  # noqa: BLE001  (vault missing/misconfigured)
             error = str(e)
         store = self.app.store
@@ -175,7 +178,8 @@ class Renderer:
                           suggestions=[(i, w) for i, w in enumerate(
                               (last.result.get("suggestions") or []) if last else [])
                               if w["name"] not in ov["hubs"]],
-                          titles={r.session_id: r.title for r in ov["unassigned"]})
+                          titles={r.session_id: r.title for r in ov["unassigned"]},
+                          projects=projects)
 
     def label(self, sid: str) -> str:
         from .labeler import label_context

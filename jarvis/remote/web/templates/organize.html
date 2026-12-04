@@ -27,24 +27,29 @@ Si varias no encajan pero comparten gente y propósito, el automático propone u
 
 {% if suggestions %}
 <h2>Workstreams nuevos sugeridos</h2>
+<p class="muted">Revisa y corrige cualquier campo antes de crear.</p>
+<datalist id="cadences"><option value="weekly"><option value="biweekly"><option value="monthly"><option value="ad hoc"></datalist>
 {% for n, w in suggestions %}
 <section class="speaker">
-  <form method="post" action="/organize/create" data-confirm="¿Crear el workstream y asignarle sus {{ w.meetings|length }} reuniones?">
+  <form method="post" action="/organize/create" class="wsform" data-confirm="¿Crear el workstream y asignarle las reuniones marcadas?">
   <input type="hidden" name="n" value="{{ n }}">
-  <div class="nameline"><input name="name" value="{{ w.name }}" autocomplete="off" aria-label="Nombre del workstream">
-    <button class="primary">Crear y asignar</button></div>
-  <ul>
-    <li><strong>Proyecto:</strong> {{ w.project or '—' }}</li>
-    <li><strong>Propósito:</strong> {{ w.purpose or '—' }}</li>
-    <li><strong>Personas:</strong> {{ w.core_people|join(', ') or '—' }}</li>
-    <li><strong>Cadencia:</strong> {{ w.cadence or '—' }}</li>
-    <li><strong>Reuniones ({{ w.meetings|length }}):</strong>
-      {% for sid in w.meetings %}<a href="/session/{{ sid }}">{{ titles.get(sid, sid) }}</a>{{ ', ' if not loop.last }}{% endfor %}</li>
-  </ul>
+  <label>Nombre<input name="name" value="{{ w.name }}" required maxlength="80" autocomplete="off"></label>
+  <label>Proyecto<select name="project">
+    <option value="">— ninguno —</option>
+    {% for p in projects %}<option value="{{ p }}" {{ 'selected' if p == w.project }}>{{ p }}</option>{% endfor %}
+  </select></label>
+  <label>Propósito<textarea name="purpose" rows="2" maxlength="300">{{ w.purpose }}</textarea></label>
+  <label>Personas <span class="muted">(separadas por comas)</span><input name="core_people" value="{{ w.core_people|join(', ') }}" autocomplete="off"></label>
+  <label>Cadencia<input name="cadence" value="{{ w.cadence }}" maxlength="40" list="cadences" autocomplete="off"></label>
+  <fieldset><legend>Reuniones</legend>
+    {% for sid in w.meetings %}<label class="check"><input type="checkbox" name="meeting" value="{{ sid }}" checked>
+      <a href="/session/{{ sid }}">{{ titles.get(sid, sid) }}</a> <span class="muted">{{ sid|sid_date }}</span></label>{% endfor %}
+  </fieldset>
+  <div class="formactions"><button class="primary">Crear y asignar</button></div>
   </form>
 </section>
 {% endfor %}
-<p class="muted">Si prefieres otro nombre, cámbialo antes de crear. Para fusionar temas o reorganizar a fondo, usa <code>/organize-vault</code>.</p>
+<p class="muted">Para fusionar temas o reorganizar a fondo, usa <code>/organize-vault</code>.</p>
 {% endif %}
 
 <h2>Sin workstream ({{ unassigned|length }})</h2>

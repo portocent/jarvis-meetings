@@ -519,28 +519,39 @@ class Handler(BaseHTTPRequestHandler):
     def post_organize_create(self) -> None:
         """Create a hub the automatic pass suggested and file its meetings.
 
-        The proposal comes from the last organize job's stored result, not
-        from the form (only the name may be edited before creating)."""
+        Every field comes edited from the form; the meetings must be a subset
+        of that suggestion (stored in the last organize job's result) and the
+        project one of the vault's projects."""
         from ..export_obsidian import resolve_paths
         from ..pipelines.workstream import create_workstream_hub
         from .tasks import GLOBAL_SID
 
-        f = self.form()
+        raw = urllib.parse.parse_qs(self.read_body(1 << 20).decode("utf-8", "replace"),
+                                    keep_blank_values=True)
+        f = {k: v[-1] for k, v in raw.items()}
         last = self.app.store.last_job(GLOBAL_SID, "organize")
         sugg = (last.result.get("suggestions") or []) if last else []
         try:
             w = sugg[int(f.get("n", "-1"))]
         except (ValueError, IndexError):
             raise HttpError(400, "unknown suggestion") from None
-        name = (f.get("name") or w["name"]).strip()[:80]
+        meetings = [m for m in dict.fromkeys(raw.get("meeting", [])) if m in w["meetings"]]
+        if not meetings:
+            raise HttpError(400, "Marca al menos una reunión.")
         cfg = self.app.cfg_loader()
+        paths = resolve_paths(cfg)
+        project = f.get("project", "").strip()
+        if project and not (paths.projects_dir / f"{project}.md").is_file():
+            raise HttpError(400, f"unknown project: {project}")
+        name = f.get("name", "").strip()[:80]
+        people = [p.strip() for p in f.get("core_people", "").split(",") if p.strip()][:12]
         try:
-            create_workstream_hub(resolve_paths(cfg).workstreams_dir, name=name,
-                                  project=w["project"], purpose=w["purpose"],
-                                  core_people=w["core_people"], cadence=w["cadence"])
+            create_workstream_hub(paths.workstreams_dir, name=name, project=project,
+                                  purpose=f.get("purpose", "").strip()[:300],
+                                  core_people=people, cadence=f.get("cadence", "").strip()[:40])
         except (ValueError, FileExistsError) as e:
             raise HttpError(400, str(e)) from None
-        for sid in w["meetings"]:
+        for sid in meetings:
             check_session_id(sid)
             self.app.store.enqueue(sid, "set_workstream", requested_by="user",
                                    priority=HIGH, args={"workstream": name})

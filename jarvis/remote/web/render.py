@@ -123,8 +123,9 @@ class Renderer:
         from ..pipeline import _sdir
 
         sdir = _sdir(cfg, sid)
-        audio = {s: bool(sdir and any((sdir / f"{sid}.{s}.{e}").exists() for e in ("wav", "flac")))
-                 for s in ("mic", "others")}
+        from ...commands.sessions import find_session_audio
+
+        audio = {s: bool(sdir and find_session_audio(cfg, sdir, sid, s)) for s in ("mic", "others")}
         summary = ""
         if sdir and (sdir / f"{sid}.summary.md").exists():
             summary = (sdir / f"{sid}.summary.md").read_text(encoding="utf-8")[:20000]

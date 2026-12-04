@@ -31,7 +31,7 @@ from typing import Any
 
 from ..config import Config
 from .errors import HttpError
-from .pipeline import HIGH, session_status
+from .pipeline import HIGH, SessionBusy, delete_session, session_status
 from .protocol import Manifest, ProtocolError, check_file_name, check_session_id, sha256_file
 from .settings import ServerSettings, load_server_settings
 from .store import ACTIVE, J_QUEUED, J_RUNNING, Store
@@ -298,9 +298,14 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- client API -----------------------------------------------------------
 
+    def _refuse_deleted(self, sid: str) -> None:
+        if self.app.store.is_deleted(sid):
+            raise HttpError(410, "this session was deleted on the server")
+
     def api_put_file(self, sid: str, name: str) -> None:
         check_session_id(sid)
         check_file_name(sid, name)
+        self._refuse_deleted(sid)
         cfg = self.app.cfg_loader()
         n = int(self.headers.get("Content-Length") or -1)
         if n < 0:
@@ -329,6 +334,7 @@ class Handler(BaseHTTPRequestHandler):
         m = Manifest.from_json(self.read_body(1 << 20))
         if m.session_id != sid:
             raise ProtocolError("manifest session_id does not match the URL")
+        self._refuse_deleted(sid)
         names = {f.name for f in m.files}
         if f"{sid}.json" not in names or not any(n.endswith(".flac") for n in names):
             raise ProtocolError("manifest needs the session JSON and at least one FLAC")
@@ -391,7 +397,8 @@ class Handler(BaseHTTPRequestHandler):
             st["url"] = f"{base}/session/{sid}"
             st["label_url"] = f"{base}/label/{sid}"
             out.append(st)
-        self.send_json(200, {"version": self.app.store.version(), "sessions": out})
+        self.send_json(200, {"version": self.app.store.version(), "sessions": out,
+                             "deleted": self.app.store.deleted_sessions(origin or None)})
 
     def api_health(self) -> None:
         self.send_json(200, {"ok": True, "paused": self.app.store.is_paused()})
@@ -481,6 +488,14 @@ class Handler(BaseHTTPRequestHandler):
                                priority=HIGH if action in ("set_title", "export") else 0)
         self.redirect(f"/session/{sid}")
 
+    def post_session_delete(self, sid: str) -> None:
+        check_session_id(sid)
+        try:
+            delete_session(self.app.cfg_loader(), self.app.store, sid)
+        except SessionBusy:
+            raise HttpError(409, "Hay un trabajo en marcha en esta sesión: cancélalo y vuelve a intentarlo.") from None
+        self.redirect("/")
+
     def post_label(self, sid: str) -> None:
         check_session_id(sid)
         f = self.form()
@@ -522,6 +537,7 @@ ROUTES = [
     ("GET", rf"/session/{SID}", Handler.web_session, "web"),
     ("GET", rf"/session/{SID}/audio/(mic|others)", Handler.web_audio, "web"),
     ("POST", rf"/session/{SID}/action", Handler.post_session_action, "post"),
+    ("POST", rf"/session/{SID}/delete", Handler.post_session_delete, "post"),
     ("GET", r"/queue", Handler.web_queue, "web"),
     ("POST", r"/queue/(pause|resume)", Handler.post_queue, "post"),
     ("POST", r"/jobs/(\d+)/(cancel|up|down)", Handler.post_job, "post"),

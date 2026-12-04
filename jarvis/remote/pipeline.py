@@ -218,7 +218,61 @@ def list_session_ids(cfg: Config, limit: int = 300) -> list[str]:
     return sorted(ids, reverse=True)[:limit]
 
 
+TRASH_DIR = ".trash"
+
+
+class SessionBusy(RuntimeError):
+    """A job is running on the session; it cannot be deleted right now."""
+
+
+def delete_session(cfg: Config, store: Store, sid: str) -> list[Path]:
+    """Delete a session from the server; returns where its files went.
+
+    Nothing is erased on the spot: the session folder moves to
+    `<sessions_dir>/.trash/` and its archived audio to
+    `<audio_archive_dir>/.trash/` (same filesystem each → atomic rename,
+    recoverable by hand). The Obsidian note, if it was exported, is left
+    alone. Queued jobs are dropped; a running one blocks the delete.
+    """
+    import datetime as _dt
+    import os
+    import shutil
+
+    if store.jobs(states=(J_RUNNING,), session_id=sid, limit=1):
+        raise SessionBusy(sid)
+    stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    moved: list[Path] = []
+
+    def to_trash(src: Path, root: Path) -> None:
+        dest = root / TRASH_DIR / f"{sid}.deleted_{stamp}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(src, dest)
+        moved.append(dest)
+
+    sdir = cfg.paths.sessions_dir / sid
+    if sdir.is_dir():
+        to_trash(sdir, cfg.paths.sessions_dir)
+    else:
+        # Legacy flat layout (pre-2026-05-19): files sit in sessions_dir.
+        flat = [p for p in cfg.paths.sessions_dir.glob(f"{sid}.*") if p.is_file()]
+        if flat:
+            dest = cfg.paths.sessions_dir / TRASH_DIR / f"{sid}.deleted_{stamp}"
+            dest.mkdir(parents=True, exist_ok=True)
+            for p in flat:
+                os.replace(p, dest / p.name)
+            moved.append(dest)
+    archive = cfg.paths.audio_archive_dir
+    if archive is not None:
+        month = f"{sid[8:12]}-{sid[12:14]}"
+        adir = Path(archive) / month / sid
+        if adir.is_dir():
+            to_trash(adir, Path(archive))
+    shutil.rmtree(cfg.paths.sessions_dir / ".incoming" / sid, ignore_errors=True)
+    store.forget_session(sid)
+    return moved
+
+
 __all__ = [
-    "ACTION_STEP", "HIGH", "STEPS", "list_session_ids", "on_job_finished", "session_status",
-    "J_QUEUED",
+    "ACTION_STEP", "HIGH", "STEPS", "SessionBusy", "delete_session", "list_session_ids",
+    "on_job_finished", "session_status", "J_QUEUED",
 ]

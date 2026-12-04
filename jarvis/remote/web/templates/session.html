@@ -71,4 +71,13 @@
 {% else %}<tr><td colspan="7" class="muted">Sin trabajos registrados (sesión anterior al servidor).</td></tr>
 {% endfor %}
 </tbody></table>
+
+<h2>Borrar</h2>
+{% if s.active|selectattr('state', 'equalto', 'running')|list %}
+<p class="muted">Hay un trabajo en marcha: cancélalo antes de borrar la sesión.</p>
+{% else %}
+<form method="post" action="/session/{{ s.id }}/delete" data-confirm="¿Borrar la sesión {{ s.title or s.id }}? Desaparece del panel y de la cola, y el Mac borrará su copia. Los archivos van a la papelera del servidor (.trash); la nota de Obsidian, si se exportó, no se toca.">
+  <button class="danger">Borrar sesión</button>
+</form>
+{% endif %}
 {% endblock %}

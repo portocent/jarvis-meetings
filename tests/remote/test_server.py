@@ -118,3 +118,71 @@ def test_vault_viewer_escapes_and_confines(srv):
         assert "nope" not in r.text and r.status_code in (200, 404), bad
     note = httpx.get(f"{base}/vault/Jarvis/Note.md").text
     assert "Enlaces entrantes" in note and 'href="/vault/Index.md">Index<' in note
+
+
+# ---------- deleting a session ----------
+
+from jarvis.remote import client  # noqa: E402
+from jarvis.remote.pipeline import SessionBusy, delete_session  # noqa: E402
+from jarvis.remote.settings import ClientSettings  # noqa: E402
+from jarvis.remote.store import J_RUNNING  # noqa: E402
+
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def _upload(base, d):
+    for f in (f"{SID}.json", f"{SID}.others.flac"):
+        httpx.put(f"{base}/api/sessions/{SID}/files/{f}", content=(d / f).read_bytes(), headers=AUTH)
+    return httpx.post(f"{base}/api/sessions/{SID}/commit",
+                      content=(d / "manifest.json").read_bytes(), headers=AUTH)
+
+
+def test_delete_moves_to_trash_and_blocks_reupload(srv):
+    app, base, cfg, tmp = srv
+    d = _pack(tmp)
+    assert _upload(base, d).status_code == 202
+    archive = tmp / "archive"
+    cfg.paths.audio_archive_dir = archive
+    (archive / "2026-12" / SID).mkdir(parents=True)
+    (archive / "2026-12" / SID / f"{SID}.mic.opus").write_bytes(b"x")
+
+    # The web form needs a same-origin POST (CSRF guard).
+    r = httpx.post(f"{base}/session/{SID}/delete", headers={"Origin": base})
+    assert r.status_code == 303
+    assert not (cfg.paths.sessions_dir / SID).exists()
+    trashed = list((cfg.paths.sessions_dir / ".trash").iterdir())
+    assert len(trashed) == 1 and (trashed[0] / f"{SID}.others.flac").exists()
+    assert list((archive / ".trash").iterdir())[0].joinpath(f"{SID}.mic.opus").exists()
+    assert app.store.jobs(session_id=SID) == [] and app.store.session_origin(SID) is None
+    assert SID not in httpx.get(f"{base}/").text
+
+    # A client retry must not bring it back.
+    assert _upload(base, d).status_code == 410
+    view = httpx.get(f"{base}/api/sessions", params={"origin": "mac"}, headers=AUTH).json()
+    assert view["deleted"] == [SID] and view["sessions"] == []
+
+
+def test_delete_refused_while_a_job_runs(srv):
+    app, base, cfg, tmp = srv
+    assert _upload(base, _pack(tmp)).status_code == 202
+    job = app.store.claim_next()
+    assert job.state == J_RUNNING
+    with pytest.raises(SessionBusy):
+        delete_session(cfg, app.store, SID)
+    r = httpx.post(f"{base}/session/{SID}/delete", headers={"Origin": base})
+    assert r.status_code == 409
+    assert (cfg.paths.sessions_dir / SID).exists()
+
+
+def test_agent_drops_outbox_copy_of_deleted_session(tmp_path, monkeypatch):
+    outbox = tmp_path / "outbox"
+    kept, gone = outbox / "session_20261201_090000", outbox / SID
+    for d in (kept, gone):
+        d.mkdir(parents=True)
+        (d / "client_state.json").write_text(json.dumps({"state": "sent"}))
+    s = ClientSettings(server_url="http://x", token="t", outbox_dir=outbox)
+    monkeypatch.setattr(client, "push_pending", lambda s, printer: 0)
+    monkeypatch.setattr(client, "fetch_server_view",
+                        lambda s, origin=None: {"sessions": [], "deleted": [SID]})
+    client.agent_tick(s, printer=lambda *_: None)
+    assert kept.exists() and not gone.exists()

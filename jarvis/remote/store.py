@@ -57,6 +57,14 @@ CREATE TABLE IF NOT EXISTS kv (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Tombstones: sessions the user deleted. Uploads of these ids are refused
+-- (a client retry must not bring them back) and each client learns from
+-- /api/sessions that it can drop its own copy.
+CREATE TABLE IF NOT EXISTS deleted (
+    id          TEXT PRIMARY KEY,
+    origin      TEXT NOT NULL DEFAULT '',
+    deleted_at  TEXT NOT NULL
+);
 """
 
 
@@ -159,6 +167,28 @@ class Store:
     def session_origin(self, session_id: str) -> dict[str, str] | None:
         rows = self._q("SELECT * FROM sessions WHERE id=?", (session_id,))
         return {"origin": rows[0]["origin"], "received_at": rows[0]["received_at"]} if rows else None
+
+    def forget_session(self, session_id: str) -> None:
+        """Drop a deleted session: tombstone it, remove its registry row and
+        every finished/queued job. Callers make sure nothing is running."""
+        with self.tx() as db:
+            row = db.execute("SELECT origin FROM sessions WHERE id=?", (session_id,)).fetchone()
+            db.execute(
+                "INSERT OR REPLACE INTO deleted(id, origin, deleted_at) VALUES (?, ?, ?)",
+                (session_id, row[0] if row else "", now()),
+            )
+            db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+            db.execute("DELETE FROM jobs WHERE session_id=? AND state<>?", (session_id, J_RUNNING))
+
+    def is_deleted(self, session_id: str) -> bool:
+        return bool(self._q("SELECT 1 FROM deleted WHERE id=?", (session_id,)))
+
+    def deleted_sessions(self, origin: str | None = None) -> list[str]:
+        if origin:
+            rows = self._q("SELECT id FROM deleted WHERE origin=? ORDER BY id", (origin,))
+        else:
+            rows = self._q("SELECT id FROM deleted ORDER BY id")
+        return [r[0] for r in rows]
 
     # ---- jobs ---------------------------------------------------------------
 

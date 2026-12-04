@@ -228,13 +228,18 @@ STATE_ES = {"pending": "pendiente", "queued": "en cola", "running": "en curso",
             "failed": "falló", "stale": "desactualizado"}
 
 
-def fetch_statuses(s: ClientSettings, origin: str | None = None) -> list[dict[str, Any]]:
+def fetch_server_view(s: ClientSettings, origin: str | None = None) -> dict[str, Any]:
+    """`{"sessions": [...statuses], "deleted": [ids deleted on the server]}`."""
     import httpx
 
     params = {"origin": origin} if origin else {}
     r = httpx.get(f"{s.server_url}/api/sessions", params=params, headers=_headers(s), timeout=15)
     r.raise_for_status()
-    return r.json().get("sessions", [])
+    return r.json()
+
+
+def fetch_statuses(s: ClientSettings, origin: str | None = None) -> list[dict[str, Any]]:
+    return fetch_server_view(s, origin).get("sessions", [])
 
 
 def phase(st: dict[str, Any]) -> str:
@@ -270,10 +275,18 @@ def cmd_status(s: ClientSettings, all_origins: bool) -> int:
 def agent_tick(s: ClientSettings, printer: Printer = print) -> None:
     push_pending(s, printer)
     try:
-        rows = {st["id"]: st for st in fetch_statuses(s, client_host())}
+        view = fetch_server_view(s, client_host())
     except Exception:
         return
+    rows = {st["id"]: st for st in view.get("sessions", [])}
+    deleted = set(view.get("deleted") or [])
     for d in outbox_sessions(s):
+        if d.name in deleted:
+            # Deleted from the web panel: the local copy goes too, or it
+            # would sit in the outbox forever (it never reaches "done").
+            shutil.rmtree(d, ignore_errors=True)
+            printer(f"🗑️  removed {d.name} (deleted on the server)")
+            continue
         st = rows.get(d.name)
         if st is None:
             continue

@@ -19,8 +19,8 @@ Crear workstreams nuevos o fusionar temas se sigue haciendo con <code>/organize-
   <span class="muted">Usa el mismo modelo que al resumir y reexporta las notas que cambian. Las que no encajen quedan abajo para que elijas.</span>
 {% endif %}
 {% if last and not organizing %}
-  <p class="muted">Última vez: {{ last.finished_at|dt }} · {{ JOB_STATE_LABEL.get(last.state, last.state) }}
-  {% if last.result %}· asignadas {{ last.result.assigned }}, sin decidir {{ last.result.left }}{% endif %}</p>
+  <p class="muted">Último intento automático: {{ last.finished_at|dt }} · {{ JOB_STATE_LABEL.get(last.state, last.state) }}
+  {% if last.result %}· asignó {{ last.result.assigned }}{% if last.result.left %}; {{ last.result.left }} no encajaban con seguridad en ningún workstream (mira la columna «Automático»){% endif %}{% endif %}</p>
   <details><summary>Ver log</summary><pre class="log" data-log-job="{{ last.id }}" data-once="1"></pre></details>
 {% endif %}
 </div>
@@ -29,13 +29,18 @@ Crear workstreams nuevos o fusionar temas se sigue haciendo con <code>/organize-
 {% if unassigned %}
 <form method="post" action="/organize/assign" class="organize">
 <table class="jobs">
-<thead><tr><th>Fecha</th><th>Reunión</th><th>Participantes</th><th>Workstream</th></tr></thead>
+<thead><tr><th>Fecha</th><th>Reunión</th><th>Participantes</th><th>Automático</th><th>Workstream</th></tr></thead>
 <tbody>
 {% for r in unassigned %}
 <tr>
   <td>{{ r.session_id|sid_date }}</td>
   <td><a href="/session/{{ r.session_id }}">{{ r.title }}</a></td>
   <td class="muted">{{ r.participants|join(', ') }}</td>
+  {% set o = outcomes.get(r.session_id, '') %}
+  <td class="muted">{% if o == 'none' %}no encaja en ninguno
+    {% elif o.startswith('unsure:') %}dudoso: ¿{{ o[7:] }}?
+    {% elif o == 'no_summary' %}sin resumen
+    {% elif o %}{{ o }}{% else %}—{% endif %}</td>
   <td>{% if r.session_id in pending %}<span class="chip queued">en cola</span>
     {% else %}<select name="ws_{{ r.session_id }}">
       <option value="">—</option>

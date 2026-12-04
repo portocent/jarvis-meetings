@@ -170,7 +170,8 @@ class Renderer:
         last = store.last_job(GLOBAL_SID, "organize")
         return self._page("organize.html", hubs=ov["hubs"], unassigned=ov["unassigned"],
                           organizing=[j for j in busy if j.action == "organize"], pending=pending,
-                          last=last, error=error, ws_rel=ws_rel, nav="organize")
+                          last=last, error=error, ws_rel=ws_rel, nav="organize",
+                          outcomes=(last.result.get("outcomes") or {}) if last else {})
 
     def label(self, sid: str) -> str:
         from .labeler import label_context

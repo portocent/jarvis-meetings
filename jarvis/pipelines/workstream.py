@@ -138,6 +138,9 @@ def organize_overview(cfg: Config) -> dict:
     return {"hubs": hubs, "unassigned": unassigned}
 
 
+VOTES = 3  # answers that must agree before a meeting is filed automatically
+
+
 def organize_unassigned(
     cfg: Config,
     client: LLMClient | None = None,
@@ -145,8 +148,10 @@ def organize_unassigned(
 ) -> dict[str, object]:
     """Ask the LLM for a hub for each unassigned meeting; write the picks.
 
-    Returns `{"assigned": {session_id: hub}, "left": [session_id, ...]}`.
-    Meetings without a summary are left for a manual decision.
+    Returns `{"assigned": {session_id: hub}, "left": [session_id, ...],
+    "outcomes": {session_id: "assigned:<hub>" | "none" | "unsure:<hubs>" |
+    "no_summary"}}`. Meetings without a summary, or where the model does not
+    give the same hub VOTES times, are left for a manual decision.
     """
     from ..export_obsidian import resolve_paths
     from ..llm import make_client
@@ -158,22 +163,40 @@ def organize_unassigned(
     left: list[str] = []
     if not catalog:
         printer("No workstream hubs in the vault yet: create them with /organize-vault.")
-        return {"assigned": assigned, "left": [r.session_id for r in overview["unassigned"]]}
+        return {"assigned": assigned, "left": [r.session_id for r in overview["unassigned"]],
+                "outcomes": {}}
     client = client or make_client(cfg)
+    outcomes: dict[str, str] = {}
     for ref in overview["unassigned"]:
         sdir = resolve_session_dir(cfg.paths.sessions_dir, ref.session_id)
         summary = sdir / f"{ref.session_id}.summary.md"
         if not summary.exists():
             printer(f"· {ref.session_id} {ref.title}: no summary, left for you")
             left.append(ref.session_id)
+            outcomes[ref.session_id] = "no_summary"
             continue
-        name = pick_workstream(client, catalog, title=ref.title, participants=ref.participants,
-                               summary_md=summary.read_text(encoding="utf-8"), printer=printer)
-        if name:
-            set_workstream(sdir / f"{ref.session_id}.json", name)
-            assigned[ref.session_id] = name
-            printer(f"✓ {ref.session_id} {ref.title} → {name}")
+        # The provider is not deterministic (not even at temperature 0), so a
+        # borderline meeting can flip between a hub and NONE. Only file it
+        # when VOTES answers agree; stop at the first disagreement.
+        votes: list[str] = []
+        for _ in range(VOTES):
+            votes.append(pick_workstream(
+                client, catalog, title=ref.title, participants=ref.participants,
+                summary_md=summary.read_text(encoding="utf-8"), printer=printer))
+            if not votes[0] or votes[-1] != votes[0]:
+                break
+        if len(votes) == VOTES and votes[0] and len(set(votes)) == 1:
+            set_workstream(sdir / f"{ref.session_id}.json", votes[0])
+            assigned[ref.session_id] = votes[0]
+            outcomes[ref.session_id] = "assigned:" + votes[0]
+            printer(f"✓ {ref.session_id} {ref.title} → {votes[0]}")
+        elif not any(votes):
+            left.append(ref.session_id)
+            outcomes[ref.session_id] = "none"
+            printer(f"· {ref.session_id} {ref.title}: none fits, left for you")
         else:
             left.append(ref.session_id)
-            printer(f"· {ref.session_id} {ref.title}: none fits, left for you")
-    return {"assigned": assigned, "left": left}
+            maybe = sorted({v for v in votes if v})
+            outcomes[ref.session_id] = "unsure:" + " / ".join(maybe)
+            printer(f"· {ref.session_id} {ref.title}: unsure ({', '.join(v or 'NONE' for v in votes)}), left for you")
+    return {"assigned": assigned, "left": left, "outcomes": outcomes}

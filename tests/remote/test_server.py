@@ -226,6 +226,16 @@ def test_organize_page_and_manual_assign(srv, monkeypatch):
     assert r.status_code == 303
     assert [j.action for j in app.store.jobs(session_id="vault")] == ["organize"]
 
+    # After a run, each meeting says what the automatic pass concluded.
+    job = app.store.claim_next()
+    while job.action != "organize":
+        app.store.finish_job(job.id, "done")
+        job = app.store.claim_next()
+    app.store.finish_job(job.id, "done", result={
+        "assigned": 0, "left": 1, "outcomes": {SID: "unsure:Daily Ops"}})
+    html = httpx.get(f"{base}/organize").text
+    assert "dudoso: ¿Daily Ops?" in html and "no encajaban con seguridad" in html
+
 
 def test_organize_unassigned_files_only_confident_picks(tmp_path, monkeypatch):
     import types
@@ -255,8 +265,13 @@ def test_organize_unassigned_files_only_confident_picks(tmp_path, monkeypatch):
                                title=f"M{i}", wikilink_target=f"M{i}"))
     monkeypatch.setattr(workstream, "organize_overview",
                         lambda cfg: {"hubs": {}, "unassigned": refs})
-    res = workstream.organize_unassigned(
-        cfg, client=MockLLMClient(responses=["Ops Follow-up", "NONE"]), printer=lambda *_: None)
-    assert res == {"assigned": {ids[0]: "Ops Follow-up"}, "left": [ids[1], ids[2]]}
+    # ids[0]: three agreeing answers → filed. ids[1]: the model flips → left
+    # as "unsure" (no 3rd call). ids[2]: no summary → never asked.
+    answers = ["Ops Follow-up"] * 3 + ["Ops Follow-up", "NONE"]
+    client = MockLLMClient(responses=answers)
+    res = workstream.organize_unassigned(cfg, client=client, printer=lambda *_: None)
+    assert res == {"assigned": {ids[0]: "Ops Follow-up"}, "left": [ids[1], ids[2]],
+                   "outcomes": {ids[0]: "assigned:Ops Follow-up", ids[1]: "unsure:Ops Follow-up",
+                                ids[2]: "no_summary"}}
     meta = json.loads((cfg.paths.sessions_dir / ids[0] / f"{ids[0]}.json").read_text())["metadata"]
     assert meta["workstream"] == "Ops Follow-up"

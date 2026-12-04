@@ -1,0 +1,120 @@
+"""HTTP server: upload/commit, auth, Host/Origin guards, viewer paths."""
+
+import json
+import socket
+from pathlib import Path
+
+import httpx
+import pytest
+
+pytest.importorskip("jinja2")
+pytest.importorskip("markdown_it")
+
+from jarvis.config import Config  # noqa: E402
+from jarvis.remote.protocol import build_manifest  # noqa: E402
+from jarvis.remote.server import App, serve  # noqa: E402
+from jarvis.remote.settings import ServerSettings  # noqa: E402
+
+SID = "session_20261228_101500"
+TOKEN = "t0k"
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+@pytest.fixture
+def srv(tmp_path):
+    cfg = Config()
+    cfg.paths.sessions_dir = tmp_path / "sessions"
+    cfg.paths.sessions_dir.mkdir()
+    cfg.export.obsidian.vault_path = str(tmp_path / "vault")
+    (tmp_path / "vault" / "Jarvis").mkdir(parents=True)
+    (tmp_path / "vault" / "Index.md").write_text("# Hi [[Note]]\n<script>x</script>")
+    (tmp_path / "vault" / "Jarvis" / "Note.md").write_text("back to [[Index]]")
+    (tmp_path / "secret.txt").write_text("nope")
+    settings = ServerSettings(bind=["127.0.0.1"], port=_free_port(), token=TOKEN,
+                              queue_dir=tmp_path / "q", min_free_gb=0,
+                              tailscale_socket=tmp_path / "no.sock")
+    app = App(settings, cfg_loader=lambda: cfg)
+    app.resolve_network()
+    servers = serve(app)  # worker NOT started: jobs stay queued
+    base = f"http://127.0.0.1:{settings.port}"
+    yield app, base, cfg, tmp_path
+    for s in servers:
+        s.shutdown()
+    app.store.close()
+
+
+def _pack(tmp_path: Path) -> Path:
+    d = tmp_path / "client" / SID
+    d.mkdir(parents=True)
+    (d / f"{SID}.json").write_text(json.dumps({"metadata": {"meeting_title": "T"}}))
+    (d / f"{SID}.others.flac").write_bytes(b"fLaC" + b"\0" * 100)
+    m = build_manifest(d, session_id=SID, client_host="mac", started_at="x", language="en")
+    (d / "manifest.json").write_text(m.to_json())
+    return d
+
+
+def test_upload_commit_enqueues_and_is_idempotent(srv):
+    app, base, cfg, tmp = srv
+    d = _pack(tmp)
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    for f in (f"{SID}.json", f"{SID}.others.flac"):
+        r = httpx.put(f"{base}/api/sessions/{SID}/files/{f}", content=(d / f).read_bytes(), headers=auth)
+        assert r.status_code == 201
+    manifest = (d / "manifest.json").read_bytes()
+    r = httpx.post(f"{base}/api/sessions/{SID}/commit", content=manifest, headers=auth)
+    assert r.status_code == 202, r.text
+    assert (cfg.paths.sessions_dir / SID / f"{SID}.others.flac").exists()
+    jobs = app.store.jobs(session_id=SID)
+    assert [(j.action, j.args) for j in jobs] == [("transcribe", {"lang": "en"})]
+    # retry of the same commit: accepted, nothing duplicated
+    r = httpx.post(f"{base}/api/sessions/{SID}/commit", content=manifest, headers=auth)
+    assert r.status_code == 202 and r.json()["already"]
+    assert len(app.store.jobs(session_id=SID)) == 1
+
+
+def test_commit_rejects_bad_checksum(srv):
+    app, base, cfg, tmp = srv
+    d = _pack(tmp)
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    httpx.put(f"{base}/api/sessions/{SID}/files/{SID}.json", content=(d / f"{SID}.json").read_bytes(), headers=auth)
+    httpx.put(f"{base}/api/sessions/{SID}/files/{SID}.others.flac", content=b"corrupted", headers=auth)
+    r = httpx.post(f"{base}/api/sessions/{SID}/commit", content=(d / "manifest.json").read_bytes(), headers=auth)
+    assert r.status_code == 409 and r.json()["files"]
+    assert not (cfg.paths.sessions_dir / SID).exists()
+    assert app.store.jobs(session_id=SID) == []
+
+
+def test_auth_guards(srv):
+    app, base, cfg, tmp = srv
+    assert httpx.get(f"{base}/api/health").status_code == 401
+    assert httpx.get(f"{base}/api/health", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert httpx.put(f"{base}/api/sessions/{SID}/files/evil.sh", content=b"x",
+                     headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 400
+    assert httpx.get(f"{base}/", headers={"Host": "evil.example"}).status_code == 421
+    assert httpx.get(f"{base}/").status_code == 200
+    # POST without a same-origin header is refused (CSRF guard)
+    assert httpx.post(f"{base}/queue/pause").status_code == 403
+    assert httpx.post(f"{base}/queue/pause", headers={"Origin": "http://evil.example"}).status_code == 403
+    r = httpx.post(f"{base}/queue/pause", headers={"Origin": base})
+    assert r.status_code == 303 and app.store.is_paused()
+
+
+def test_vault_viewer_escapes_and_confines(srv):
+    app, base, cfg, tmp = srv
+    r = httpx.get(f"{base}/vault/Index.md")
+    assert r.status_code == 200
+    assert "<script>x</script>" not in r.text and "&lt;script&gt;" in r.text
+    assert 'href="/vault/Jarvis/Note.md"' in r.text
+    for bad in ("/vault/../secret.txt", "/vault/_raw/../secret.txt", "/vault/_raw/..%2Fsecret.txt",
+                "/vault/_raw/%2E%2E/secret.txt"):
+        r = httpx.get(base + bad)
+        assert "nope" not in r.text and r.status_code in (200, 404), bad
+    note = httpx.get(f"{base}/vault/Jarvis/Note.md").text
+    assert "Enlaces entrantes" in note and 'href="/vault/Index.md">Index<' in note

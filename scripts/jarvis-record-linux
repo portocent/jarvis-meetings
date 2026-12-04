@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# jarvis-record — keybinding launcher for a Jarvis recording session.
+#
+# Two roles selected by $JARVIS_RECORD_INNER:
+#   outer  (default): opened by the Hyprland binding. Spawns a Ghostty window
+#                     and re-execs itself inside as the "inner" role.
+#   inner  (=1):      runs inside Ghostty, executes ./jarvis-cli with the
+#                     pre-set flags. On a clean finish it then opens the
+#                     interactive speaker labeler, runs the summary pipeline
+#                     (which also exports to Obsidian), then waits for a
+#                     keypress so the window stays open (output paths, etc.).
+#
+# Close-of-session flow (all automatic now):
+#   record → optional title prompt → voice fingerprinting auto-assigns known
+#   voices into <id>.speakers.toml → --label-speakers opens so you confirm the
+#   auto matches and fill in the unknown / low-confidence speakers →
+#   --summarize runs and, with [export.obsidian] auto_on_summarize = true,
+#   exports the session to your Obsidian vault.
+#
+# Edit the JARVIS_CMD block to change devices, language, or any other flag.
+# The title prompt at the end is intentionally NOT pre-filled; it stays
+# optional (just press Enter to skip).
+
+set -uo pipefail
+
+# Repo root = parent of this script's real location (follows the
+# ~/.local/bin/jarvis-record symlink).
+_src="${BASH_SOURCE[0]}"
+while [ -h "$_src" ]; do
+    _dir="$(cd -P "$(dirname "$_src")" && pwd)"
+    _src="$(readlink "$_src")"
+    [[ "$_src" != /* ]] && _src="$_dir/$_src"
+done
+REPO_ROOT="$(cd -P "$(dirname "$_src")/.." && pwd)"
+JARVIS_CLI="$REPO_ROOT/jarvis-cli"
+PYBIN="$REPO_ROOT/.venv/bin/python"
+
+# Resolve where sessions are stored. Honors an uncommented `sessions_dir` or
+# `log_dir` in ~/.config/jarvis/config.toml; otherwise the Jarvis default.
+_resolve_sessions_dir() {
+    local cfg="$HOME/.config/jarvis/config.toml"
+    local sd="" ld=""
+    if [[ -f "$cfg" ]]; then
+        sd="$(grep -E '^[[:space:]]*sessions_dir[[:space:]]*=' "$cfg" 2>/dev/null \
+              | head -1 | sed -E 's/^[^=]*=[[:space:]]*"?([^"#]*)"?.*/\1/' \
+              | sed -E 's/[[:space:]]+$//')"
+        ld="$(grep -E '^[[:space:]]*log_dir[[:space:]]*=' "$cfg" 2>/dev/null \
+              | head -1 | sed -E 's/^[^=]*=[[:space:]]*"?([^"#]*)"?.*/\1/' \
+              | sed -E 's/[[:space:]]+$//')"
+    fi
+    local dir=""
+    if   [[ -n "$sd" ]]; then dir="$sd"
+    elif [[ -n "$ld" ]]; then dir="$ld/sessions"
+    else dir="$HOME/Jarvis_Logs/sessions"
+    fi
+    printf '%s' "${dir/#\~/$HOME}"
+}
+
+# The session just recorded is the one with the newest timestamped name
+# (session_YYYYMMDD_HHMMSS sorts lexicographically = chronologically).
+_latest_session_id() {
+    local dir; dir="$(_resolve_sessions_dir)"
+    [[ -d "$dir" ]] || return 0
+    local p
+    p="$(ls -1d "$dir"/session_* 2>/dev/null | sort | tail -1)" || return 0
+    [[ -n "$p" ]] && basename "$p"
+}
+
+# The session recorded by THIS window is the OLDEST session dir created
+# after $1 (the newest dir at launch). Back-to-back meetings: if you join
+# the next meeting while this one is still recording/post-processing, its
+# session dir already exists by close time, so "newest dir" would grab the
+# NEXT meeting instead of the one just recorded.
+_recorded_session_id() {
+    local dir; dir="$(_resolve_sessions_dir)"
+    [[ -d "$dir" ]] || return 0
+    local pre="$1" s best=""
+    local p
+    for p in "$dir"/session_*; do
+        [[ -d "$p" ]] || continue
+        s="$(basename "$p")"
+        [[ -n "$pre" && !("$s" > "$pre") ]] && continue
+        [[ -z "$best" || "$s" < "$best" ]] && best="$s"
+    done
+    if [[ -n "$best" ]]; then
+        printf '%s' "$best"
+        return 0
+    fi
+    # Fallback: nothing newer than the snapshot (recording aborted before
+    # creating its dir, etc.) — keep the old "newest overall" behavior.
+    _latest_session_id
+}
+
+# Pre-set recording flags. `--no-confirm` skips every initial prompt
+# (language, proper-nouns, device picker). `prompt_title_at_close = true`
+# in ~/.config/jarvis/config.toml still triggers the optional title prompt
+# at the end of the session.
+#
+# `--mode single` + `--diarize whisperx` keep the GPU idle while recording:
+# ffmpeg only writes the master WAVs (no VAD, no live Whisper). At close,
+# WhisperX transcribes both WAVs once. `--lang en` is the language for that
+# re-pass (no live auto-detect).
+JARVIS_CMD=(
+    "$JARVIS_CLI"
+    --no-confirm
+    --mode single
+    --lang en
+    --diarize whisperx
+    --mic-source     "alsa_input.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.mono-fallback"
+    --monitor-source "alsa_output.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.analog-stereo"
+)
+
+# $JARVIS_TITLE pre-fills the meeting title, which also suppresses the
+# end-of-session prompt (Jarvis only asks when the title is still empty).
+# Set by jarvis-join-meeting from the calendar event; unset for a manual
+# Super+R recording, which keeps the prompt.
+if [[ -n "${JARVIS_TITLE:-}" ]]; then
+    JARVIS_CMD+=(--title "$JARVIS_TITLE")
+fi
+
+# Client-server mode: with `[client] server_url` in config.toml the recording
+# is handed to jarvis-server (the GPU container, usually on this same PC) and
+# labeling / summary happen through its queue and web panel.
+# JARVIS_LOCAL=1 forces the old all-local flow (uses the GPU outside the queue).
+REMOTE=0
+if [[ "${JARVIS_LOCAL:-0}" != "1" && -x "$PYBIN" ]] && "$PYBIN" -c "
+import sys
+from jarvis.remote.settings import _section
+sys.exit(0 if _section('client', None).get('server_url') else 1)
+" 2>/dev/null; then
+    REMOTE=1
+    JARVIS_CMD+=(--record-only)
+fi
+
+if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
+    # ---- inner role: running inside the Ghostty window ----
+    notify-send -a Jarvis "Recording started. Ctrl+C in the terminal to stop." 2>/dev/null || true
+
+    # Deterministic session handoff: jarvis-cli writes the session id it just
+    # assigned into this file (--session-id-file). One file per launch, so
+    # back-to-back / overlapping meetings can never cross wires.
+    _sid_file="$(mktemp /tmp/jarvis-session.XXXXXX)"
+    trap 'rm -f "$_sid_file" "${_sid_file}.tmp" 2>/dev/null' EXIT
+
+    # Fallback only: if the id file is missing/empty (e.g. jarvis died before
+    # writing it), fall back to the dir heuristic — the OLDEST session dir
+    # created after this snapshot is the one this window recorded.
+    _pre="$(_latest_session_id)"
+
+    "${JARVIS_CMD[@]}" --session-id-file "$_sid_file"
+    ec=$?
+
+    # On a clean finish, run the post-recording steps on the session we just
+    # recorded: (1) speaker labeling, (2) summary pipeline, (3) Obsidian export.
+    if (( ec == 0 && REMOTE == 1 )); then
+        echo
+        echo "🏷️  Label speakers and follow progress in the web panel (jarvis-client open)."
+    elif (( ec == 0 )); then
+        sid="$(cat "$_sid_file" 2>/dev/null || true)"
+        if [[ -z "$sid" ]]; then
+            echo "⚠️  jarvis-cli did not report its session id (--session-id-file);"
+            echo "    falling back to a directory heuristic to pick the session."
+            sid="$(_recorded_session_id "$_pre")"
+        fi
+        sdir="$(_resolve_sessions_dir)/$sid"
+
+        # (1) Speaker labeling. Voice fingerprinting already auto-assigned the
+        # voices it recognized (>= threshold) into <id>.speakers.toml at close;
+        # this lets you confirm those and name the unknown / uncertain speakers
+        # in one pass. Skip silently if there is nothing to label (no `others`
+        # speakers ⇒ no <id>.speakers.toml was written).
+        if [[ -n "$sid" && -f "$sdir/$sid.speakers.toml" ]]; then
+            echo
+            echo "🔖 Speaker labeling — $sid"
+            echo "   Known voices were auto-assigned by fingerprint (verify them);"
+            echo "   assign the unknown / uncertain ones. Press 'q' to finish when done."
+            echo
+            "$JARVIS_CLI" --label-speakers "$sid"
+            lec=$?
+            if (( lec != 0 )); then
+                echo "⚠️  --label-speakers exited with code $lec (recording itself is safe)."
+            fi
+        fi
+
+        # (2) Summary pipeline. Runs AFTER labeling so summary/decisions/
+        # action_items/topics reflect the final speaker names. Idempotent
+        # (skips if the transcript hasn't changed). With
+        # `[export.obsidian] auto_on_summarize = true` in config.toml, this
+        # ALSO exports the session to the Obsidian vault at the tail — so no
+        # separate --export-obsidian step is needed here (it would just
+        # export a second time).
+        if [[ -n "$sid" && -d "$sdir" ]]; then
+            echo
+            echo "🧠 Summarizing $sid (also exports to Obsidian)..."
+            "$JARVIS_CLI" --summarize "$sid"
+            sec=$?
+            if (( sec != 0 )); then
+                echo "⚠️  Summary exited with code $sec (recording is safe;"
+                echo "    check the [llm] provider/key in your config.toml)."
+            fi
+        fi
+    fi
+
+    echo
+    if (( ec == 0 )); then
+        echo "✅ Jarvis finished cleanly. Press any key to close this window..."
+    else
+        echo "⚠️  Jarvis exited with code $ec. Press any key to close this window..."
+    fi
+    read -n 1 -s -r
+    exit "$ec"
+fi
+
+# ---- outer role: spawn the Ghostty window and re-exec inside as inner ----
+#
+# Snapshot the title before importing the systemd environment below, so a
+# stale JARVIS_TITLE exported into the user manager can never shadow the one
+# this invocation was given.
+_title="${JARVIS_TITLE:-}"
+#
+# Pull in the systemd --user manager environment (HF_TOKEN, GEMINI_API_KEY,
+# anything else exported by ~/.config/environment.d/*.conf or set later via
+# `systemctl --user import-environment`). Hyprland's `exec, ...` runs this
+# script without loading ~/.zshrc, and the `uwsm-app -- …` call underneath
+# uses `systemd-run --user --scope`, which inherits env from the *caller*,
+# NOT from the systemd user manager. Without this step, secrets that live
+# only in `environment.d/` are invisible inside the recording — that is the
+# `❌ Missing the Hugging Face token in $HF_TOKEN` symptom from the runner.
+if command -v systemctl >/dev/null 2>&1; then
+    set -a
+    eval "$(systemctl --user show-environment 2>/dev/null)" || true
+    set +a
+fi
+
+exec uwsm-app -- ghostty \
+    --title="Jarvis — recording" \
+    --class=jarvis-record \
+    -e env JARVIS_RECORD_INNER=1 JARVIS_TITLE="$_title" "$0"

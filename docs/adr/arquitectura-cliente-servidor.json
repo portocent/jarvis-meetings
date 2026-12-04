@@ -1,0 +1,321 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Jarvis cliente-servidor",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1320,
+      720
+    ],
+    "views": [
+      {
+        "id": "grabacion",
+        "label": "Grabar y enviar",
+        "focus": [
+          "mac",
+          "pcclient",
+          "http",
+          "store"
+        ],
+        "note": "Los clientes graban en el host y envían FLAC + manifest; el servidor verifica y encola."
+      },
+      {
+        "id": "colas",
+        "label": "Colas y workers",
+        "focus": [
+          "store",
+          "gpuw",
+          "lightw",
+          "vols",
+          "llm"
+        ],
+        "note": "SQLite guarda pasos y trabajos; un worker GPU y uno ligero los ejecutan en paralelo."
+      },
+      {
+        "id": "interfaz",
+        "label": "Interfaz web",
+        "focus": [
+          "browser",
+          "http",
+          "tswhois"
+        ],
+        "note": "Panel, etiquetado y visor; acceso solo para tu usuario de Tailscale."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "mac",
+      "type": "frontend",
+      "label": "jarvis-client",
+      "sublabel": "MacBook · graba",
+      "pos": [
+        40,
+        180
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "tag": "BlackHole + ffmpeg"
+    },
+    {
+      "id": "browser",
+      "type": "frontend",
+      "label": "Navegador",
+      "sublabel": "Mac · iPhone · iPad",
+      "pos": [
+        40,
+        400
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "tswhois",
+      "type": "security",
+      "label": "Tailscale",
+      "sublabel": "whois · LocalAPI",
+      "pos": [
+        330,
+        40
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "jarvis-server",
+      "sublabel": "HTTP :JARVIS_PORT",
+      "pos": [
+        330,
+        290
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "tag": "API + panel + visor"
+    },
+    {
+      "id": "pcclient",
+      "type": "frontend",
+      "label": "jarvis-client",
+      "sublabel": "PC host · SUPER+R",
+      "pos": [
+        330,
+        520
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "SQLite",
+      "sublabel": "sesiones · pasos · trabajos",
+      "pos": [
+        600,
+        290
+      ],
+      "size": [
+        180,
+        64
+      ]
+    },
+    {
+      "id": "gpuw",
+      "type": "backend",
+      "label": "Worker GPU",
+      "sublabel": "transcribir · rediarizar",
+      "pos": [
+        860,
+        175
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "tag": "RTX 4070 · 1 a la vez"
+    },
+    {
+      "id": "lightw",
+      "type": "backend",
+      "label": "Worker ligero",
+      "sublabel": "resumen · Obsidian",
+      "pos": [
+        860,
+        405
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "vols",
+      "type": "database",
+      "label": "Volúmenes host",
+      "sublabel": "sessions · vault · people",
+      "pos": [
+        1110,
+        290
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "label": "LLM",
+      "sublabel": "API OpenAI-compatible",
+      "pos": [
+        860,
+        630
+      ],
+      "size": [
+        170,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "PC pc (Linux)",
+      "wraps": [
+        "tswhois",
+        "http",
+        "pcclient",
+        "store",
+        "gpuw",
+        "lightw",
+        "vols"
+      ]
+    },
+    {
+      "kind": "security-group",
+      "label": "Contenedor Docker · --gpus all · --network host",
+      "wraps": [
+        "http",
+        "store",
+        "gpuw",
+        "lightw"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "mac-upload",
+      "from": "mac",
+      "to": "http",
+      "label": "FLAC + manifest",
+      "variant": "emphasis"
+    },
+    {
+      "id": "browser-ui",
+      "from": "browser",
+      "to": "http",
+      "label": "panel · etiquetar"
+    },
+    {
+      "id": "pc-upload",
+      "from": "pcclient",
+      "to": "http",
+      "label": "127.0.0.1",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "whois",
+      "from": "http",
+      "to": "tswhois",
+      "label": "¿quién es?",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "enqueue",
+      "from": "http",
+      "to": "store",
+      "label": "encola"
+    },
+    {
+      "id": "gpu-take",
+      "from": "store",
+      "to": "gpuw",
+      "label": "cola GPU"
+    },
+    {
+      "id": "light-take",
+      "from": "store",
+      "to": "lightw",
+      "label": "cola ligera"
+    },
+    {
+      "id": "gpu-write",
+      "from": "gpuw",
+      "to": "vols",
+      "label": "WAV · JSON"
+    },
+    {
+      "id": "light-write",
+      "from": "lightw",
+      "to": "vols",
+      "label": "notas"
+    },
+    {
+      "id": "light-llm",
+      "from": "lightw",
+      "to": "llm",
+      "label": "resumen",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelAt": [
+        945,
+        569
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Clientes (en el host)",
+      "items": [
+        "Graban con el audio del sistema; sin GPU",
+        "Reintentan si no hay red",
+        "El PC también es cliente (127.0.0.1)"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Contenedor jarvis-server",
+      "items": [
+        "CUDA + ffmpeg + Jarvis [server]",
+        "Puerto por parámetro (JARVIS_PORT)",
+        "Token en la API; web solo para tu usuario"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Flujo por pasos",
+      "items": [
+        "Transcribir → etiquetar → resumir → Obsidian",
+        "Etiquetado se salta si voiceid reconoce a todos",
+        "Cada paso visible y relanzable"
+      ]
+    }
+  ]
+}

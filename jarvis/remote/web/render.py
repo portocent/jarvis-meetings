@@ -1,0 +1,155 @@
+"""HTML pages (Jinja2, autoescaped). Jinja2 ships with torch in the server image."""
+
+from __future__ import annotations
+
+import datetime as _dt
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from ..pipeline import STEPS, list_session_ids, session_status
+from ..store import ACTIVE, J_QUEUED, J_RUNNING
+
+if TYPE_CHECKING:
+    from ..server import App
+
+STEP_LABEL = {
+    "receive": "Recepción", "transcribe": "Transcripción", "label": "Etiquetado",
+    "summarize": "Resumen", "export": "Obsidian",
+}
+STATE_LABEL = {
+    "pending": "pendiente", "queued": "en cola", "running": "en curso",
+    "waiting": "por etiquetar", "done": "hecho", "skipped": "no aplica",
+    "failed": "falló", "stale": "desactualizado", "cancelled": "cancelado",
+}
+JOB_STATE_LABEL = {
+    "queued": "en cola", "running": "en curso", "done": "hecho",
+    "failed": "falló", "cancelled": "cancelado",
+}
+ACTION_LABEL = {
+    "transcribe": "Transcribir", "apply_labels": "Guardar etiquetas",
+    "summarize": "Resumir", "export": "Exportar a Obsidian",
+    "set_title": "Cambiar título", "learn_voices": "Aprender voces",
+}
+
+
+def _fmt_dt(s: str) -> str:
+    if not s:
+        return ""
+    try:
+        d = _dt.datetime.fromisoformat(s)
+    except ValueError:
+        return s
+    return d.strftime("%d-%m %H:%M")
+
+
+def _fmt_dur(sec: float | int) -> str:
+    sec = int(sec or 0)
+    if not sec:
+        return ""
+    h, m = divmod(sec // 60, 60)
+    return f"{h}h{m:02d}" if h else f"{m} min"
+
+
+def _elapsed(started_at: str) -> str:
+    if not started_at:
+        return ""
+    try:
+        s = int((_dt.datetime.now() - _dt.datetime.fromisoformat(started_at)).total_seconds())
+    except ValueError:
+        return ""
+    return f"{s // 60}m{s % 60:02d}s"
+
+
+def _date_from_id(sid: str) -> str:
+    try:
+        return _dt.datetime.strptime(sid[8:], "%Y%m%d_%H%M%S").strftime("%d-%m %H:%M")
+    except ValueError:
+        return sid
+
+
+class Renderer:
+    def __init__(self, app: App) -> None:
+        self.app = app
+        self.env = Environment(
+            loader=FileSystemLoader(str(Path(__file__).parent / "templates")),
+            autoescape=select_autoescape(["html"]),
+            trim_blocks=True, lstrip_blocks=True,
+        )
+        self.env.filters.update(dt=_fmt_dt, dur=_fmt_dur, elapsed=_elapsed, sid_date=_date_from_id)
+        self.env.globals.update(
+            STEPS=STEPS, STEP_LABEL=STEP_LABEL, STATE_LABEL=STATE_LABEL,
+            ACTION_LABEL=ACTION_LABEL, JOB_STATE_LABEL=JOB_STATE_LABEL,
+        )
+
+    def _page(self, template: str, **ctx: Any) -> str:
+        store = self.app.store
+        queued = store.jobs(states=(J_QUEUED,), limit=500)
+        running = store.jobs(states=(J_RUNNING,), limit=5)
+        ctx.setdefault("nav", "")
+        return self.env.get_template(template).render(
+            version=store.version(), paused=store.is_paused(),
+            n_queued=len(queued), running=running[0] if running else None, **ctx,
+        )
+
+    def _statuses(self, limit: int = 120) -> list[dict[str, Any]]:
+        cfg = self.app.cfg_loader()
+        active = self.app.store.active_jobs_by_session()
+        return [session_status(cfg, self.app.store, sid, active.get(sid, []))
+                for sid in list_session_ids(cfg, limit)]
+
+    # ---- pages ---------------------------------------------------------
+
+    def panel(self, flt: str) -> str:
+        rows = self._statuses()
+        counts = {
+            "label": sum(1 for r in rows if r["steps"]["label"] == "waiting"),
+            "running": sum(1 for r in rows if r["active"]),
+            "failed": sum(1 for r in rows if "failed" in r["steps"].values()),
+        }
+        if flt == "label":
+            rows = [r for r in rows if r["steps"]["label"] == "waiting"]
+        elif flt == "running":
+            rows = [r for r in rows if r["active"]]
+        elif flt == "failed":
+            rows = [r for r in rows if "failed" in r["steps"].values()]
+        return self._page("panel.html", rows=rows[:60], flt=flt, counts=counts, nav="panel")
+
+    def session(self, sid: str) -> str:
+        cfg = self.app.cfg_loader()
+        st = session_status(cfg, self.app.store, sid)
+        jobs = self.app.store.jobs(session_id=sid, limit=50)
+        from ..pipeline import _sdir
+
+        sdir = _sdir(cfg, sid)
+        audio = {s: bool(sdir and any((sdir / f"{sid}.{s}.{e}").exists() for e in ("wav", "flac")))
+                 for s in ("mic", "others")}
+        summary = ""
+        if sdir and (sdir / f"{sid}.summary.md").exists():
+            summary = (sdir / f"{sid}.summary.md").read_text(encoding="utf-8")[:20000]
+        return self._page("session.html", s=st, jobs=jobs, audio=audio, summary=summary,
+                          exists=bool(sdir), nav="panel")
+
+    def queue(self) -> str:
+        store = self.app.store
+        return self._page(
+            "queue.html",
+            queued=store.jobs(states=(J_QUEUED,), limit=200),
+            running_jobs=store.jobs(states=(J_RUNNING,), limit=5),
+            history=[j for j in store.jobs(limit=60) if j.state not in ACTIVE][:50],
+            nav="queue",
+        )
+
+    def label_inbox(self) -> str:
+        rows = [r for r in self._statuses() if r["steps"]["label"] == "waiting"]
+        rows.sort(key=lambda r: r["id"])  # oldest first
+        return self._page("label_inbox.html", rows=rows, nav="label")
+
+    def label(self, sid: str) -> str:
+        from .labeler import label_context
+
+        cfg = self.app.cfg_loader()
+        ctx = label_context(cfg, sid)
+        st = session_status(cfg, self.app.store, sid)
+        return self._page("label.html", s=st, **ctx, nav="label")

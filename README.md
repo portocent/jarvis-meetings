@@ -172,6 +172,14 @@ jarvis/
 └── README.md
 ```
 
+## Client-server mode (record anywhere, process on the GPU PC)
+
+Record on a laptop without a GPU (`jarvis-cli --record-only`), send the
+session to `jarvis-server` (Docker, GPU) over Tailscale, and manage every
+step — transcription queue, speaker labeling, summary, Obsidian export,
+vault viewer — from a web panel. Setup and usage (Spanish):
+[docs/CLIENTE-SERVIDOR.md](docs/CLIENTE-SERVIDOR.md).
+
 ## Quick Start
 
 > Requires **Python 3.13** (pinned by `scripts/setup.sh` and `tools/doctor.py`).

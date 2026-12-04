@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Etiquetar{% endblock %}
+{% block main %}
+<h1>Por etiquetar</h1>
+<p class="muted">Reuniones transcritas que esperan nombres. El resumen se lanza al guardar.</p>
+<ul class="inbox">
+{% for r in rows %}
+  <li><a href="/label/{{ r.id }}"><strong>{{ r.title or "Sin título" }}</strong></a>
+    <span class="muted">{{ r.id|sid_date }} · faltan {{ r.unresolved|length }} de {{ r.n_speakers }}</span></li>
+{% else %}<li class="muted">Nada pendiente.</li>{% endfor %}
+</ul>
+{% endblock %}

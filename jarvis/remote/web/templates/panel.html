@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Panel{% endblock %}
+{% block main %}
+<div class="filters">
+  <a href="/?f=all" class="{{ 'on' if flt == 'all' }}">Todas</a>
+  <a href="/?f=label" class="{{ 'on' if flt == 'label' }}">Por etiquetar ({{ counts.label }})</a>
+  <a href="/?f=running" class="{{ 'on' if flt == 'running' }}">En curso ({{ counts.running }})</a>
+  <a href="/?f=failed" class="{{ 'on' if flt == 'failed' }}">Con fallos ({{ counts.failed }})</a>
+</div>
+<div class="tablewrap">
+<table class="sessions">
+  <thead><tr><th>Sesión</th><th class="hide-s">Origen</th>{% for st in STEPS %}<th>{{ STEP_LABEL[st] }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for r in rows %}
+    <tr>
+      <td><a href="/session/{{ r.id }}"><strong>{{ r.title or "Sin título" }}</strong></a>
+        <div class="muted">{{ r.id|sid_date }}{% if r.duration_s %} · {{ r.duration_s|dur }}{% endif %}</div></td>
+      <td class="hide-s">{{ r.origin }}</td>
+      {% for st in STEPS %}{% set v = r.steps[st] %}
+      <td>{% if st == 'label' and v == 'waiting' %}<a class="chip waiting" href="/label/{{ r.id }}">por etiquetar ({{ r.unresolved|length }})</a>{% else %}<span class="chip {{ v }}">{{ STATE_LABEL.get(v, v) }}</span>{% endif %}</td>
+      {% endfor %}
+    </tr>
+  {% else %}
+    <tr><td colspan="7" class="muted">No hay sesiones en este filtro.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

@@ -1,0 +1,50 @@
+# jarvis-server on the GPU PC.
+#
+#   cp .env.example .env      # set JARVIS_TOKEN (jarvis-server --init), port, paths
+#   docker compose build
+#   docker compose up -d
+#   docker compose logs -f
+#
+# Every host folder is mounted at the SAME absolute path and HOME points at
+# the host home, so the paths in config.toml (~, sessions_dir, vault_path,
+# audio_archive_dir…) mean the same thing inside and outside the container.
+services:
+  jarvis-server:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.server
+    image: jarvis-server:latest
+    restart: unless-stopped
+    # Host networking: the server binds to the Tailscale IP + 127.0.0.1 itself
+    # and sees the real client IP (needed for the Tailscale whois check).
+    network_mode: host
+    user: "${JARVIS_UID:-1000}:${JARVIS_GID:-1000}"
+    command: ["jarvis-server"]
+    environment:
+      HOME: ${JARVIS_HOME}
+      TZ: ${TZ:-America/Bogota}
+      JARVIS_PORT: ${JARVIS_PORT:-8765}
+      JARVIS_TOKEN: ${JARVIS_TOKEN:?set JARVIS_TOKEN in .env}
+      JARVIS_QUEUE_DIR: ${JARVIS_HOME}/Jarvis_Queue
+      HF_HOME: ${JARVIS_HOME}/.cache/huggingface
+      TORCH_HOME: ${JARVIS_HOME}/.cache/torch
+    # HF_TOKEN, GEMINI_API_KEY… (same file the desktop session uses).
+    env_file:
+      - ${JARVIS_SECRETS_FILE:-${JARVIS_HOME}/.config/environment.d/jarvis.conf}
+    volumes:
+      - ${JARVIS_HOME}/Jarvis_Logs:${JARVIS_HOME}/Jarvis_Logs
+      - ${JARVIS_HOME}/Jarvis_Queue:${JARVIS_HOME}/Jarvis_Queue
+      - ${JARVIS_HOME}/.config/jarvis:${JARVIS_HOME}/.config/jarvis
+      - ${JARVIS_VAULT:-${JARVIS_HOME}/obsidian_vault}:${JARVIS_VAULT:-${JARVIS_HOME}/obsidian_vault}
+      - ${JARVIS_HOME}/.cache/huggingface:${JARVIS_HOME}/.cache/huggingface
+      - ${JARVIS_HOME}/.cache/torch:${JARVIS_HOME}/.cache/torch
+      - ${JARVIS_HOME}/.cache/jarvis:${JARVIS_HOME}/.cache/jarvis
+      - ${JARVIS_AUDIO_ARCHIVE:-/mnt/media/Jarvis_Audio}:${JARVIS_AUDIO_ARCHIVE:-/mnt/media/Jarvis_Audio}
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

@@ -22,6 +22,9 @@
 # Usage:
 #   ./scripts/setup-macos.sh
 #   ./scripts/setup-macos.sh --skip-audio-midi   # don't open Audio MIDI Setup
+#   ./scripts/setup-macos.sh --client            # light recording client only
+#                                                # (no torch/models: jarvis-server
+#                                                # on the GPU PC does the processing)
 #   ./scripts/setup-macos.sh --help
 
 set -euo pipefail
@@ -35,11 +38,13 @@ SECRETS_ENV="$CONFIG_DIR/env"
 BIN_DIR="$HOME/.local/bin"
 LAUNCHER_LINK="$BIN_DIR/jarvis-record"
 OPEN_AUDIO_MIDI=1
+CLIENT_ONLY=0
 
 # ---------- Arguments ----------
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --skip-audio-midi) OPEN_AUDIO_MIDI=0; shift ;;
+        --client) CLIENT_ONLY=1; shift ;;
         --help|-h) sed -n '2,38p' "$0"; exit 0 ;;
         *) echo "❌ Unknown argument: $1"; exit 2 ;;
     esac
@@ -93,15 +98,24 @@ brew_ensure_cask() {
 say "Installing the audio + Python toolchain via Homebrew"
 brew_ensure_formula uv
 brew_ensure_formula ffmpeg
-brew_ensure_formula ffmpeg@7
+[[ "$CLIENT_ONLY" == "1" ]] || brew_ensure_formula ffmpeg@7
 brew_ensure_cask blackhole-2ch
 
 # ---------- Python venv (delegates to the cross-platform setup) ----------
-say "Creating/syncing the Python environment (.venv)"
-"$REPO_ROOT/scripts/setup.sh"
+if [[ "$CLIENT_ONLY" == "1" ]]; then
+    say "Creating the light client environment (.venv, no torch)"
+    [[ -x "$REPO_ROOT/.venv/bin/python" ]] || uv venv --python 3.13 "$REPO_ROOT/.venv"
+    uv pip install --python "$REPO_ROOT/.venv/bin/python" -r "$REPO_ROOT/requirements/client.in"
+    ok "Client environment ready (jarvis-cli --record-only, jarvis-client)"
+else
+    say "Creating/syncing the Python environment (.venv)"
+    "$REPO_ROOT/scripts/setup.sh"
+fi
 
 # ---------- MLX (Apple Silicon GPU transcription) ----------
-if [[ "$ARCH" == "arm64" ]]; then
+if [[ "$CLIENT_ONLY" == "1" ]]; then
+    :
+elif [[ "$ARCH" == "arm64" ]]; then
     say "Apple Silicon: installing mlx-whisper (GPU transcription backend)"
     if uv pip install --python "$REPO_ROOT/.venv/bin/python" mlx-whisper >/dev/null 2>&1; then
         ok "mlx-whisper installed (use --whisper-backend mlx)"

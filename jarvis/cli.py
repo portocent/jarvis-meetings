@@ -132,6 +132,14 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--title", help="Meeting title (metadata).")
     p.add_argument(
+        "--record-only", action="store_true",
+        help=(
+            "Client mode: record only (no model, no diarization, no summary) "
+            "into the client outbox ([client] outbox_dir), then hand the "
+            "session to jarvis-server for processing. Needs no GPU/torch."
+        ),
+    )
+    p.add_argument(
         "--session-id-file",
         metavar="PATH",
         help=(
@@ -745,6 +753,8 @@ def _skip_live_whisper(args: argparse.Namespace, cfg: Config) -> bool:
     Loading faster-whisper during the session (or for a one-shot pass over the
     masters) only burns VRAM; language for WhisperX comes from `--lang` / config.
     """
+    if getattr(args, "record_only", False):
+        return True
     return args.mode == "single" and cfg.diarize.backend == "whisperx"
 
 
@@ -1645,6 +1655,8 @@ def main() -> None:
 
     _apply_args(cfg, args)
 
+    if args.record_only:
+        _apply_record_only(args, cfg)
     skip_live = _skip_live_whisper(args, cfg)
 
     # Auto-tune for WhisperX: if backend=whisperx AND the user did not
@@ -2212,7 +2224,8 @@ def main() -> None:
             if path.exists():
                 print(f"   • wav.{speaker}: {path}")
 
-        _maybe_notify(outputs.get("md"))
+        if not args.record_only:
+            _maybe_notify(outputs.get("md"))
 
         # Auto-trigger §5.18 post-session summarize pipeline, inline.
         # Default OFF; opt in either GLOBALLY (`[summarize] auto = true`)
@@ -2220,11 +2233,15 @@ def main() -> None:
         # label speakers → re-finalize → summarize, so the LLM sees real
         # names instead of SPEAKER_XX. --auto-summarize wins over
         # --no-summarize (explicit per-run wins over global opt-out).
-        will_auto_summarize = (
+        will_auto_summarize = not args.record_only and (
             args.auto_summarize
             or (cfg.summarize.auto and not args.no_summarize)
         )
-        if not will_auto_summarize:
+        if args.record_only:
+            from .remote.client import hand_off
+
+            hand_off(session_dir, session_id, printer=printer)
+        elif not will_auto_summarize:
             printer("")
             printer("➡️  Next steps (manual):")
             printer("   1) Label speakers (interactive, recommended):")
@@ -2285,6 +2302,26 @@ def main() -> None:
                 printer(f"⚠️  Audio archive skipped: {e}")
         mark_recording_stop()
         print("✅ Jarvis offline.")
+
+
+def _apply_record_only(args: argparse.Namespace, cfg: Config) -> None:
+    """Client mode: capture only; the server does every model step.
+
+    Sessions go to the client outbox (never to `sessions_dir`, which on the
+    PC is where the server puts received sessions), and nothing at close
+    may load a model or touch the archive.
+    """
+    from .remote.settings import load_client_settings
+
+    outbox = load_client_settings(getattr(args, "config", None) and Path(args.config).expanduser()).outbox_dir
+    cfg.paths.sessions_dir = outbox
+    cfg.paths.audio_archive_dir = None
+    cfg.diarize.backend = "noop"
+    cfg.diarize.voiceid.enabled = False
+    cfg.summarize.auto = False
+    args.mode = "single"
+    args.auto_summarize = False
+    args.no_summarize = True
 
 
 def _make_master_chunk(path, speaker: str, timestamp: str):

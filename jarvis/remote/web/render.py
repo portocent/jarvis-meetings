@@ -171,7 +171,11 @@ class Renderer:
         return self._page("organize.html", hubs=ov["hubs"], unassigned=ov["unassigned"],
                           organizing=[j for j in busy if j.action == "organize"], pending=pending,
                           last=last, error=error, ws_rel=ws_rel, nav="organize",
-                          outcomes=(last.result.get("outcomes") or {}) if last else {})
+                          outcomes=(last.result.get("outcomes") or {}) if last else {},
+                          suggestions=[(i, w) for i, w in enumerate(
+                              (last.result.get("suggestions") or []) if last else [])
+                              if w["name"] not in ov["hubs"]],
+                          titles={r.session_id: r.title for r in ov["unassigned"]})
 
     def label(self, sid: str) -> str:
         from .labeler import label_context

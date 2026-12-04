@@ -351,7 +351,8 @@ def do_organize(cfg: Config, sid: str, args: dict[str, Any]) -> dict[str, Any]:
             print(f"⚠️  export {s_}: {e}")
         print(f"✓ re-exported {len(moved) - len(errors)}/{len(moved)} notes")
     print(f"Assigned {len(moved)}, left for you: {len(res['left'])}")
-    return {"assigned": len(moved), "left": len(res["left"]), "outcomes": res["outcomes"]}
+    return {"assigned": len(moved), "left": len(res["left"]), "outcomes": res["outcomes"],
+            "suggestions": res["suggestions"]}
 
 
 GLOBAL_ACTIONS = {"learn_voices", "organize"}

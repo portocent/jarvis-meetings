@@ -272,6 +272,68 @@ def test_organize_unassigned_files_only_confident_picks(tmp_path, monkeypatch):
     res = workstream.organize_unassigned(cfg, client=client, printer=lambda *_: None)
     assert res == {"assigned": {ids[0]: "Ops Follow-up"}, "left": [ids[1], ids[2]],
                    "outcomes": {ids[0]: "assigned:Ops Follow-up", ids[1]: "unsure:Ops Follow-up",
-                                ids[2]: "no_summary"}}
+                                ids[2]: "no_summary"},
+                   "suggestions": []}  # fewer than 3 left → nothing to group
     meta = json.loads((cfg.paths.sessions_dir / ids[0] / f"{ids[0]}.json").read_text())["metadata"]
     assert meta["workstream"] == "Ops Follow-up"
+
+
+def test_suggest_new_workstreams_keeps_only_valid_groups():
+    from jarvis.llm.mock import MockLLMClient
+    from jarvis.pipelines.workstream import suggest_new_workstreams
+
+    ids = [f"session_2026120{i}_090000" for i in range(1, 6)]
+    meetings = [{"session_id": s, "date": "", "title": "Hybrid", "participants": ["Gonzalo"],
+                 "summary": "site rollout"} for s in ids]
+    reply = json.dumps({"workstreams": [
+        {"name": "Site Rollout", "project": "EDI-Bus", "purpose": "Fix site rollouts",
+         "core_people": ["Gonzalo", "Calen"], "cadence": "ad hoc", "meetings": ids[:3]},
+        {"name": "Daily Ops", "meetings": ids[3:]},                      # existing name
+        {"name": "Too Small", "meetings": ids[3:]},                      # < 3 meetings
+        {"name": "Bad/Name", "meetings": ids},                           # unsafe name
+        {"name": "Ghosts", "project": "Nope", "meetings": ["session_20990101_000000"] * 3},
+    ]})
+    out = suggest_new_workstreams(MockLLMClient(responses=["```json\n" + reply + "\n```"]),
+                                  existing=["Daily Ops"], projects=["EDI-Bus"],
+                                  meetings=meetings, printer=lambda *_: None)
+    assert [w["name"] for w in out] == ["Site Rollout"]
+    assert out[0]["project"] == "EDI-Bus" and out[0]["meetings"] == ids[:3]
+
+
+def test_create_workstream_hub_matches_existing_format_and_never_overwrites(tmp_path):
+    from jarvis.pipelines.workstream import create_workstream_hub, workstream_catalog
+
+    kw = dict(name="Site Rollout", project="EDI-Bus", purpose="Fix site rollouts.",
+              core_people=["Gonzalo", "Calen Tilling"], cadence="ad hoc")
+    p = create_workstream_hub(tmp_path, **kw)
+    text = p.read_text()
+    assert text.startswith('---\ntype: workstream\nproject: "[[EDI-Bus]]"\ntags: [workstream]\n---')
+    assert "- **Core people:** [[Gonzalo]], [[Calen Tilling]]" in text
+    assert "Site Rollout" in workstream_catalog(tmp_path)
+    with pytest.raises(FileExistsError):
+        create_workstream_hub(tmp_path, **kw)
+    with pytest.raises(ValueError):
+        create_workstream_hub(tmp_path, **{**kw, "name": "a:b"})
+
+
+def test_organize_create_from_suggestion(srv):
+    from jarvis.export_obsidian import resolve_paths
+
+    app, base, cfg, tmp = srv
+    _hub(cfg)
+    job_id, _ = app.store.enqueue("vault", "organize")
+    app.store.claim_next()
+    app.store.finish_job(job_id, "done", result={"assigned": 0, "left": 3, "outcomes": {}, "suggestions": [
+        {"name": "Site Rollout", "project": "", "purpose": "p", "core_people": ["Gonzalo"],
+         "cadence": "", "meetings": [SID]}]})
+    origin = {"Origin": base}
+    assert "Workstreams nuevos sugeridos" in httpx.get(f"{base}/organize").text
+    assert httpx.post(f"{base}/organize/create", data={"n": "7"}, headers=origin).status_code == 400
+    r = httpx.post(f"{base}/organize/create", data={"n": "0", "name": "Site Rollouts"}, headers=origin)
+    assert r.status_code == 303
+    assert (resolve_paths(cfg).workstreams_dir / "Site Rollouts.md").exists()
+    [job] = app.store.jobs(session_id=SID)
+    assert (job.action, job.args) == ("set_workstream", {"workstream": "Site Rollouts"})
+    # Creating it twice is refused (the hub is the user's now).
+    assert httpx.post(f"{base}/organize/create", data={"n": "0", "name": "Site Rollouts"},
+                      headers=origin).status_code == 400

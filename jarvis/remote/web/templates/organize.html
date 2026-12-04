@@ -3,7 +3,7 @@
 {% block main %}
 <h1>Organizar reuniones</h1>
 <p class="muted">Reuniones del vault sin workstream. Las series con el mismo título lo heredan solas; aquí quedan las que nadie ha decidido.
-Crear workstreams nuevos o fusionar temas se sigue haciendo con <code>/organize-vault</code> en Claude Code.</p>
+Si varias no encajan pero comparten gente y propósito, el automático propone un workstream nuevo. Fusionar temas se sigue haciendo con <code>/organize-vault</code> en Claude Code.</p>
 
 {% if error %}<p class="warn">No se pudo leer el vault: {{ error }}</p>{% endif %}
 
@@ -20,10 +20,32 @@ Crear workstreams nuevos o fusionar temas se sigue haciendo con <code>/organize-
 {% endif %}
 {% if last and not organizing %}
   <p class="muted">Último intento automático: {{ last.finished_at|dt }} · {{ JOB_STATE_LABEL.get(last.state, last.state) }}
-  {% if last.result %}· asignó {{ last.result.assigned }}{% if last.result.left %}; {{ last.result.left }} no encajaban con seguridad en ningún workstream (mira la columna «Automático»){% endif %}{% endif %}</p>
+  {% if last.result %}· asignó {{ last.result.assigned }}{% if last.result.left %}; {{ last.result.left }} no encajaban con seguridad en ningún workstream existente (mira la columna «Automático»){% endif %}{% if suggestions %}, y propone {{ suggestions|length }} workstream{{ 's' if suggestions|length > 1 }} nuevo{{ 's' if suggestions|length > 1 }} (abajo){% endif %}.{% endif %}</p>
   <details><summary>Ver log</summary><pre class="log" data-log-job="{{ last.id }}" data-once="1"></pre></details>
 {% endif %}
 </div>
+
+{% if suggestions %}
+<h2>Workstreams nuevos sugeridos</h2>
+{% for n, w in suggestions %}
+<section class="speaker">
+  <form method="post" action="/organize/create" data-confirm="¿Crear el workstream y asignarle sus {{ w.meetings|length }} reuniones?">
+  <input type="hidden" name="n" value="{{ n }}">
+  <div class="nameline"><input name="name" value="{{ w.name }}" autocomplete="off" aria-label="Nombre del workstream">
+    <button class="primary">Crear y asignar</button></div>
+  <ul>
+    <li><strong>Proyecto:</strong> {{ w.project or '—' }}</li>
+    <li><strong>Propósito:</strong> {{ w.purpose or '—' }}</li>
+    <li><strong>Personas:</strong> {{ w.core_people|join(', ') or '—' }}</li>
+    <li><strong>Cadencia:</strong> {{ w.cadence or '—' }}</li>
+    <li><strong>Reuniones ({{ w.meetings|length }}):</strong>
+      {% for sid in w.meetings %}<a href="/session/{{ sid }}">{{ titles.get(sid, sid) }}</a>{{ ', ' if not loop.last }}{% endfor %}</li>
+  </ul>
+  </form>
+</section>
+{% endfor %}
+<p class="muted">Si prefieres otro nombre, cámbialo antes de crear. Para fusionar temas o reorganizar a fondo, usa <code>/organize-vault</code>.</p>
+{% endif %}
 
 <h2>Sin workstream ({{ unassigned|length }})</h2>
 {% if unassigned %}
@@ -40,6 +62,7 @@ Crear workstreams nuevos o fusionar temas se sigue haciendo con <code>/organize-
   <td class="muted">{% if o == 'none' %}no encaja en ninguno
     {% elif o.startswith('unsure:') %}dudoso: ¿{{ o[7:] }}?
     {% elif o == 'no_summary' %}sin resumen
+    {% elif o.startswith('new:') %}<strong>nuevo workstream sugerido:</strong> {{ o[4:] }}
     {% elif o %}{{ o }}{% else %}—{% endif %}</td>
   <td>{% if r.session_id in pending %}<span class="chip queued">en cola</span>
     {% else %}<select name="ws_{{ r.session_id }}">

@@ -150,8 +150,10 @@ def organize_unassigned(
 
     Returns `{"assigned": {session_id: hub}, "left": [session_id, ...],
     "outcomes": {session_id: "assigned:<hub>" | "none" | "unsure:<hubs>" |
-    "no_summary"}}`. Meetings without a summary, or where the model does not
-    give the same hub VOTES times, are left for a manual decision.
+    "no_summary" | "new:<hub>"}, "suggestions": [new hub proposals]}`.
+    Meetings without a summary, or where the model does not give the same
+    hub VOTES times, are left for a manual decision; if 3+ of them share
+    people and purpose, a new hub is suggested (never created here).
     """
     from ..export_obsidian import resolve_paths
     from ..llm import make_client
@@ -164,7 +166,7 @@ def organize_unassigned(
     if not catalog:
         printer("No workstream hubs in the vault yet: create them with /organize-vault.")
         return {"assigned": assigned, "left": [r.session_id for r in overview["unassigned"]],
-                "outcomes": {}}
+                "outcomes": {}, "suggestions": []}
     client = client or make_client(cfg)
     outcomes: dict[str, str] = {}
     for ref in overview["unassigned"]:
@@ -199,4 +201,140 @@ def organize_unassigned(
             maybe = sorted({v for v in votes if v})
             outcomes[ref.session_id] = "unsure:" + " / ".join(maybe)
             printer(f"· {ref.session_id} {ref.title}: unsure ({', '.join(v or 'NONE' for v in votes)}), left for you")
-    return {"assigned": assigned, "left": left, "outcomes": outcomes}
+    suggestions = _suggest_for_left(cfg, client, catalog, overview["unassigned"], outcomes, printer)
+    return {"assigned": assigned, "left": left, "outcomes": outcomes, "suggestions": suggestions}
+
+
+def _suggest_for_left(cfg, client, catalog, refs, outcomes, printer) -> list[dict]:
+    """Offer new hubs for the meetings no existing hub fits (best effort)."""
+    from ..export_obsidian import resolve_paths
+    from ..storage import resolve_session_dir
+
+    pool = []
+    for r in refs:
+        o = outcomes.get(r.session_id, "")
+        if not (o == "none" or o.startswith("unsure:")):
+            continue
+        sdir = resolve_session_dir(cfg.paths.sessions_dir, r.session_id)
+        pool.append({"session_id": r.session_id, "date": r.date, "title": r.title,
+                     "participants": r.participants,
+                     "summary": (sdir / f"{r.session_id}.summary.md").read_text(encoding="utf-8")})
+    if len(pool) < MIN_MEETINGS_NEW_HUB:
+        return []
+    projects_dir = resolve_paths(cfg).projects_dir
+    projects = sorted(p.stem for p in projects_dir.glob("*.md")) if projects_dir.is_dir() else []
+    try:
+        found = suggest_new_workstreams(client, existing=list(catalog), projects=projects,
+                                        meetings=pool, printer=printer)
+    except Exception as e:  # noqa: BLE001  (a suggestion must never fail the job)
+        printer(f"   ⚠️  Could not suggest new workstreams: {e}")
+        return []
+    for w in found:
+        printer(f"💡 New workstream suggested: {w['name']} ({len(w['meetings'])} meetings)")
+        for sid in w["meetings"]:
+            outcomes[sid] = "new:" + w["name"]
+    return found
+
+
+# ---------------------------------------------------------------- new hubs
+
+SUGGEST_SYSTEM = """You organize meeting notes into workstreams.
+
+A workstream is a recurring series of meetings with the same purpose and the
+same core people. None of the meetings below fits an existing workstream.
+Group them and propose NEW workstreams, following these rules:
+- Propose one only for 3 or more meetings that share core people AND purpose.
+- Never reuse or rename an existing workstream name.
+- Name: short, Title Case, no ":" or "/".
+- project: copy one name from PROJECTS, or "" if none fits.
+- Leave one-off meetings out (tests, demos, single conversations).
+
+Reply with JSON only, no prose:
+{"workstreams": [{"name": "...", "project": "...", "purpose": "one sentence",
+  "core_people": ["..."], "cadence": "weekly|ad hoc|...", "meetings": ["session_id", ...]}]}"""
+
+MIN_MEETINGS_NEW_HUB = 3  # same rule as /organize-vault
+
+
+def suggest_new_workstreams(
+    client: LLMClient,
+    *,
+    existing: list[str],
+    projects: list[str],
+    meetings: list[dict],
+    printer: Callable[[str], None] = print,
+) -> list[dict]:
+    """Propose new hubs for meetings no existing hub fits. Never writes.
+
+    `meetings`: [{"session_id", "date", "title", "participants", "summary"}].
+    Invalid or unsafe proposals (existing name, unknown meetings, fewer than
+    MIN_MEETINGS_NEW_HUB, bad characters) are dropped.
+    """
+    if len(meetings) < MIN_MEETINGS_NEW_HUB:
+        return []
+    lines = [f"EXISTING WORKSTREAMS: {', '.join(existing) or '(none)'}",
+             f"PROJECTS: {', '.join(projects) or '(none)'}", "", "MEETINGS:"]
+    for m in meetings:
+        lines.append(f"- session_id: {m['session_id']}\n  date: {m['date']}\n  title: {m['title']}\n"
+                     f"  participants: {', '.join(m['participants']) or 'unknown'}\n"
+                     f"  summary: {m['summary'][:1200]}")
+    resp = complete_with_transient_backoff(
+        client, prompt="\n".join(lines), system_prompt=SUGGEST_SYSTEM,
+        max_output_tokens=4000, printer=printer,
+    )
+    text = resp.text.strip()
+    text = re.sub(r"\A```(?:json)?\s*|\s*```\Z", "", text)
+    try:
+        raw = json.loads(text).get("workstreams") or []
+    except (json.JSONDecodeError, AttributeError):
+        printer("   ⚠️  The new-workstream suggestion was not valid JSON; skipped.")
+        return []
+    known = {m["session_id"] for m in meetings}
+    taken = {n.casefold() for n in existing}
+    out, used = [], set()
+    for w in raw if isinstance(raw, list) else []:
+        if not isinstance(w, dict):
+            continue
+        name = str(w.get("name", "")).strip()
+        ids = [s for s in dict.fromkeys(w.get("meetings") or []) if s in known and s not in used]
+        if (not name or re.search(r"[:/\\\\]", name) or name.casefold() in taken
+                or len(ids) < MIN_MEETINGS_NEW_HUB):
+            continue
+        project = str(w.get("project", "")).strip()
+        out.append({
+            "name": name[:80],
+            "project": project if project in projects else "",
+            "purpose": str(w.get("purpose", "")).strip()[:300],
+            "core_people": [str(p).strip() for p in (w.get("core_people") or []) if str(p).strip()][:8],
+            "cadence": str(w.get("cadence", "")).strip()[:40],
+            "meetings": ids,
+        })
+        used.update(ids)
+        taken.add(name.casefold())
+    return out
+
+
+def create_workstream_hub(workstreams_dir: Path, *, name: str, project: str, purpose: str,
+                          core_people: list[str], cadence: str) -> Path:
+    """Write a new hub with the same hand-written header as the existing ones.
+
+    Refuses to overwrite: an existing hub is the user's. The managed
+    meetings list below the header is filled by the next export.
+    """
+    if not name or re.search(r"[:/\\\\]", name):
+        raise ValueError(f"invalid workstream name: {name!r}")
+    target = workstreams_dir / f"{name}.md"
+    if target.exists():
+        raise FileExistsError(f"workstream already exists: {name}")
+    proj = f'project: "[[{project}]]"\n' if project else ""
+    people = ", ".join(f"[[{p}]]" for p in core_people) or "—"
+    body = (f"---\ntype: workstream\n{proj}tags: [workstream]\n---\n\n# {name}\n\n"
+            f"- **Project:** {f'[[{project}]]' if project else '—'}\n"
+            f"- **Purpose:** {purpose or '—'}\n"
+            f"- **Core people:** {people}\n"
+            f"- **Cadence:** {cadence or '—'}\n")
+    workstreams_dir.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".md.tmp")
+    tmp.write_text(body, encoding="utf-8")
+    tmp.replace(target)
+    return target

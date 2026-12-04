@@ -516,6 +516,36 @@ class Handler(BaseHTTPRequestHandler):
                                    priority=HIGH, args={"workstream": name})
         self.redirect("/organize")
 
+    def post_organize_create(self) -> None:
+        """Create a hub the automatic pass suggested and file its meetings.
+
+        The proposal comes from the last organize job's stored result, not
+        from the form (only the name may be edited before creating)."""
+        from ..export_obsidian import resolve_paths
+        from ..pipelines.workstream import create_workstream_hub
+        from .tasks import GLOBAL_SID
+
+        f = self.form()
+        last = self.app.store.last_job(GLOBAL_SID, "organize")
+        sugg = (last.result.get("suggestions") or []) if last else []
+        try:
+            w = sugg[int(f.get("n", "-1"))]
+        except (ValueError, IndexError):
+            raise HttpError(400, "unknown suggestion") from None
+        name = (f.get("name") or w["name"]).strip()[:80]
+        cfg = self.app.cfg_loader()
+        try:
+            create_workstream_hub(resolve_paths(cfg).workstreams_dir, name=name,
+                                  project=w["project"], purpose=w["purpose"],
+                                  core_people=w["core_people"], cadence=w["cadence"])
+        except (ValueError, FileExistsError) as e:
+            raise HttpError(400, str(e)) from None
+        for sid in w["meetings"]:
+            check_session_id(sid)
+            self.app.store.enqueue(sid, "set_workstream", requested_by="user",
+                                   priority=HIGH, args={"workstream": name})
+        self.redirect("/organize")
+
     def post_session_delete(self, sid: str) -> None:
         check_session_id(sid)
         try:
@@ -574,6 +604,7 @@ ROUTES = [
     ("GET", r"/organize", Handler.web_organize, "web"),
     ("POST", r"/organize/auto", Handler.post_organize_auto, "post"),
     ("POST", r"/organize/assign", Handler.post_organize_assign, "post"),
+    ("POST", r"/organize/create", Handler.post_organize_create, "post"),
     ("GET", rf"/label/{SID}", Handler.web_label, "web"),
     ("POST", rf"/label/{SID}", Handler.post_label, "post"),
     ("GET", rf"/label/{SID}/clip/([A-Za-z0-9_]{{1,40}})/(\d{{1,2}})", Handler.web_clip, "web"),

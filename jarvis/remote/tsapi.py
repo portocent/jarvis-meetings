@@ -50,9 +50,11 @@ class TailscaleAPI:
             conn.close()
 
     def status(self) -> dict[str, Any]:
-        s = self._get("/localapi/v0/status").get("Self", {})
+        data = self._get("/localapi/v0/status") or {}
+        s = data.get("Self") or {}
+        ips = s.get("TailscaleIPs") or []
         return {
-            "ips": [ip for ip in s.get("TailscaleIPs", []) if ":" not in ip],
+            "ips": [ip for ip in ips if ":" not in ip],
             "dns_name": (s.get("DNSName") or "").rstrip("."),
             "host_name": s.get("HostName") or "",
         }

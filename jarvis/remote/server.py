@@ -63,19 +63,28 @@ class App:
 
     def resolve_network(self) -> None:
         ts_ips: list[str] = []
-        if self.ts.available():
-            try:
-                st = self.ts.status()
-                ts_ips = st["ips"]
-                for h in (st["dns_name"], st["host_name"], st["dns_name"].split(".")[0]):
-                    if h:
-                        self.allowed_hosts.add(h.lower())
-                if not self.allowed_logins and ts_ips:
-                    owner = self.ts.login_for(ts_ips[0])
-                    if owner:
-                        self.allowed_logins.add(owner)
-            except Exception as e:
-                print(f"⚠️  Tailscale LocalAPI unavailable: {e}")
+        last_err: Exception | None = None
+        for _ in range(20):
+            if self.ts.available():
+                try:
+                    st = self.ts.status()
+                    if st and st.get("ips"):
+                        ts_ips = st["ips"]
+                        for h in (st["dns_name"], st["host_name"], st["dns_name"].split(".")[0]):
+                            if h:
+                                self.allowed_hosts.add(h.lower())
+                        if not self.allowed_logins and ts_ips:
+                            owner = self.ts.login_for(ts_ips[0])
+                            if owner:
+                                self.allowed_logins.add(owner)
+                        last_err = None
+                        break
+                except Exception as e:
+                    last_err = e
+            time.sleep(1)
+        if last_err is not None:
+            print(f"⚠️  Tailscale LocalAPI unavailable: {last_err}")
+
         self.allowed_hosts.update(ts_ips)
         for extra in os.environ.get("JARVIS_ALLOWED_HOSTS", "").split(","):
             if extra.strip():

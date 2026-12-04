@@ -127,3 +127,58 @@ def test_find_session_audio_follows_the_archive(cfg):
     assert sessions.find_session_audio(cfg, d, sid, "others") == opus
     cfg.paths.audio_archive_dir = None
     assert sessions.find_session_audio(cfg, d, sid, "others") is None
+
+
+@needs_ffmpeg
+def test_archived_session_audio_is_decoded_for_voice_learning(cfg):
+    # After archiving, others.wav is gone; voice learning decodes the Opus
+    # copy to a temporary 16 kHz WAV instead of skipping the session.
+    import wave as _wave
+
+    from jarvis.voiceid import _archived_others_wav
+
+    sid = "session_20260815_100000"
+    d = _session(cfg.paths.sessions_dir, sid)
+    assert _archived_others_wav(cfg, d, sid) is None   # WAV still there: nothing to decode
+    sessions.archive_session_audio(cfg, now=NOW)
+    tmp = _archived_others_wav(cfg, d, sid)
+    try:
+        with _wave.open(str(tmp)) as w:
+            assert (w.getnchannels(), w.getframerate()) == (1, 16000)
+            assert abs(w.getnframes() / 16000 - 2.0) < 0.1
+    finally:
+        tmp.unlink()
+
+
+def test_learn_from_sessions_uses_archived_audio(cfg, tmp_path, monkeypatch):
+    # No WAV in the session folder: the loop must embed from the decoded
+    # archive copy (and delete it), not count the session as "no audio".
+    import numpy as np
+
+    from jarvis import voiceid
+    from jarvis.people import Person
+
+    sid = "session_20260815_100000"
+    d = cfg.paths.sessions_dir / sid
+    d.mkdir(parents=True)
+    (d / f"{sid}.json").write_text("{}")
+    (d / f"{sid}.speakers.toml").write_text('[speakers]\nSPEAKER_00 = "Gonzalo"\n')
+    cfg.diarize.voiceid.store_dir = tmp_path / "voices"
+    decoded = tmp_path / "decoded.wav"
+    decoded.write_bytes(b"RIFF" + b"\0" * 100)
+    seen = {}
+
+    monkeypatch.setattr(voiceid, "VoiceEmbedder", lambda vcfg: object())
+    monkeypatch.setattr(voiceid, "_archived_others_wav", lambda cfg, sdir, s: decoded)
+
+    def fake_embed(sdir, s, vcfg, *, embedder=None, wav=None, segments=None):
+        seen["wav"] = wav
+        return {"SPEAKER_00": np.ones(4, dtype=np.float32)}
+
+    monkeypatch.setattr(voiceid, "embed_session", fake_embed)
+    people = {"gonzalo": Person(slug="gonzalo", canonical="Gonzalo")}
+    store, stats = voiceid.learn_from_sessions(cfg, rebuild=True, people=people,
+                                               printer=lambda *_: None)
+    assert seen["wav"] == decoded and not decoded.exists()
+    assert (stats.sessions_used, stats.sessions_from_archive, stats.skipped_no_wav) == (1, 1, 0)
+    assert set(store.entries) == {"gonzalo"}

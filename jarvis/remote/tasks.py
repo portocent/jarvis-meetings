@@ -311,15 +311,46 @@ def do_set_title(cfg: Config, sid: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def do_learn_voices(cfg: Config, sid: str, args: dict[str, Any]) -> dict[str, Any]:
-    from ..commands.voiceid import handle_learn_voices
+    """Rebuild every voice print from all labeled sessions (archived audio too).
+
+    Guarded: if the new store would lose anyone who has a print today (e.g.
+    the archive disk is not mounted, so old sessions have no audio), nothing
+    is written and the job fails with the list. Otherwise the current store
+    is copied to `voices.bak-<timestamp>` before it is replaced.
+    """
+    import shutil
+
+    from ..people import load_people, save_people
+    from ..voiceid import VoiceStore, _store_dir, learn_from_sessions
 
     setup_cuda_libs()
-    try:
-        handle_learn_voices(cfg, argparse.Namespace(rebuild=True, json=False))
-    except SystemExit as e:
-        if e.code not in (0, None):
-            raise TaskError("learn-voices failed") from None
-    return {}
+    store_dir = _store_dir(cfg)
+    before = VoiceStore(store_dir).load()
+    people_path = cfg.paths.resolve_people_file()
+    people = load_people(people_path)
+    if not people:
+        raise TaskError(f"no people in {people_path}: label a session first")
+    store, stats = learn_from_sessions(cfg, rebuild=True, people=people, printer=print)
+    print(f"Scanned {stats.sessions_scanned} sessions; used {stats.sessions_used} "
+          f"({stats.sessions_from_archive} from the audio archive); "
+          f"{stats.skipped_no_wav} without audio.")
+    lost = sorted(set(before.entries) - set(store.entries))
+    if lost:
+        print("Not saved: these people would lose their voice print "
+              "(their sessions have no audio available right now):")
+        for slug in lost:
+            print(f"  - {slug}")
+        raise TaskError(f"rebuild would drop {len(lost)} voice print(s); nothing changed")
+    if store_dir.exists():
+        backup = store_dir.with_name(f"{store_dir.name}.bak-{_ts()}")
+        shutil.copytree(store_dir, backup)
+        print(f"💾 previous voice prints kept in {backup}")
+    store.save()
+    save_people(people, people_path)
+    print(f"✓ {len(store.entries)} people with a voice print "
+          f"(before: {len(before.entries)}), {stats.embeddings_added} samples")
+    return {"people": len(store.entries), "before": len(before.entries),
+            "sessions_used": stats.sessions_used, "from_archive": stats.sessions_from_archive}
 
 
 def do_set_workstream(cfg: Config, sid: str, args: dict[str, Any]) -> dict[str, Any]:

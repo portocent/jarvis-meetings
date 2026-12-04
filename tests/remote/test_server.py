@@ -37,6 +37,7 @@ def srv(tmp_path):
 
     cfg.paths.people_file = tmp_path / "people.toml"  # never the user's real catalog
     cfg.speakers.me = "Jacobo"
+    cfg.diarize.voiceid.store_dir = tmp_path / "voices"  # never the user's real prints
     save_people({
         "calen-tilling": Person(slug="calen-tilling", canonical="Calen Tilling"),
         "gonzalo": Person(slug="gonzalo", canonical="Gonzalo", aliases=["Gera"]),
@@ -392,3 +393,68 @@ def test_match_existing_person():
     assert match_existing_person("Jake", people) == ""                  # ambiguous
     assert match_existing_person("Calen Smith", people) == ""           # full new name
     assert match_existing_person("", people) == ""
+
+
+# ---------- voice prints: rebuild button + guard ----------
+
+
+def _voices(store_dir, slugs):
+    import numpy as np
+
+    from jarvis.voiceid import VoiceStore
+
+    st = VoiceStore(store_dir).load()
+    for slug in slugs:
+        st.enroll(slug, np.ones(4, dtype=np.float32), model="pyannote/embedding")
+    st.save()
+
+
+def test_learn_voices_button_enqueues_global_job(srv):
+    app, base, cfg, tmp = srv
+    _voices(cfg.diarize.voiceid.store_dir, ["gonzalo"])
+    html = httpx.get(f"{base}/label").text
+    assert "1 personas tienen huella" in html and "Reconstruir huellas de voz" in html
+    assert httpx.post(f"{base}/voices/learn", headers={"Origin": base}).status_code == 303
+    assert [j.action for j in app.store.jobs(session_id="vault")] == ["learn_voices"]
+    # The per-session action form can no longer start it under a session id.
+    r = httpx.post(f"{base}/session/{SID}/action", data={"action": "learn_voices"},
+                   headers={"Origin": base})
+    assert r.status_code == 400
+
+
+def test_learn_voices_refuses_to_drop_prints_and_backs_up(srv, monkeypatch):
+    import numpy as np
+
+    from jarvis import voiceid
+    from jarvis.remote import tasks
+    from jarvis.voiceid import LearnStats, VoiceStore
+
+    app, base, cfg, tmp = srv
+    sd = cfg.diarize.voiceid.store_dir
+    _voices(sd, ["gonzalo", "calen-tilling"])
+    monkeypatch.setattr(tasks, "setup_cuda_libs", lambda: None)
+
+    def fake_learn(keep):
+        def run(cfg, rebuild, people, printer):
+            st = VoiceStore(sd).load()
+            st.clear()
+            for slug in keep:
+                st.enroll(slug, np.full(4, 2, dtype=np.float32), model="pyannote/embedding")
+            return st, LearnStats(sessions_used=len(keep))
+        return run
+
+    # Archive disk unplugged → only Gonzalo's sessions have audio: refuse.
+    monkeypatch.setattr(voiceid, "learn_from_sessions", fake_learn(["gonzalo"]))
+    with pytest.raises(tasks.TaskError, match="drop 1"):
+        tasks.do_learn_voices(cfg, "vault", {})
+    assert set(VoiceStore(sd).load().entries) == {"gonzalo", "calen-tilling"}
+    assert not list(sd.parent.glob("voices.bak-*"))
+
+    # Everyone still there (+1): saved, previous store kept as a backup.
+    monkeypatch.setattr(voiceid, "learn_from_sessions",
+                        fake_learn(["gonzalo", "calen-tilling", "jake-a"]))
+    res = tasks.do_learn_voices(cfg, "vault", {})
+    assert res["people"] == 3 and res["before"] == 2
+    assert set(VoiceStore(sd).load().entries) == {"gonzalo", "calen-tilling", "jake-a"}
+    [bak] = sd.parent.glob("voices.bak-*")
+    assert set(VoiceStore(bak).load().entries) == {"gonzalo", "calen-tilling"}

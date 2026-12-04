@@ -40,7 +40,7 @@ from .tsapi import TailscaleAPI
 from .worker import Worker
 
 STATIC_DIR = Path(__file__).parent / "web" / "static"
-USER_ACTIONS = {"transcribe", "summarize", "export", "learn_voices", "set_title"}
+USER_ACTIONS = {"transcribe", "summarize", "export", "set_title"}
 SID = r"(session_\d{8}_\d{6})"
 
 
@@ -488,6 +488,12 @@ class Handler(BaseHTTPRequestHandler):
                                priority=HIGH if action in ("set_title", "export") else 0)
         self.redirect(f"/session/{sid}")
 
+    def post_voices_learn(self) -> None:
+        from .tasks import GLOBAL_SID
+
+        self.app.store.enqueue(GLOBAL_SID, "learn_voices", requested_by="user")
+        self.redirect("/label")
+
     def web_organize(self) -> None:
         self.send_html(self.app.render.organize())
 
@@ -623,6 +629,7 @@ ROUTES = [
     ("GET", r"/jobs/(\d+)/log", Handler.web_job_log, "web"),
     ("GET", r"/label", Handler.web_label_inbox, "web"),
     ("GET", r"/organize", Handler.web_organize, "web"),
+    ("POST", r"/voices/learn", Handler.post_voices_learn, "post"),
     ("POST", r"/organize/auto", Handler.post_organize_auto, "post"),
     ("POST", r"/organize/assign", Handler.post_organize_assign, "post"),
     ("POST", r"/organize/create", Handler.post_organize_create, "post"),

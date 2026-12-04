@@ -146,7 +146,16 @@ class Renderer:
     def label_inbox(self) -> str:
         rows = [r for r in self._statuses() if r["steps"]["label"] == "waiting"]
         rows.sort(key=lambda r: r["id"])  # oldest first
-        return self._page("label_inbox.html", rows=rows, nav="label")
+        from ...voiceid import VoiceStore, _store_dir
+        from ..tasks import GLOBAL_SID
+
+        cfg = self.app.cfg_loader()
+        n_voices = len(VoiceStore(_store_dir(cfg)).load().entries)
+        store = self.app.store
+        learning = [j for j in store.jobs(states=ACTIVE, session_id=GLOBAL_SID, limit=10)
+                    if j.action == "learn_voices"]
+        return self._page("label_inbox.html", rows=rows, nav="label", n_voices=n_voices,
+                          learning=learning, last_learn=store.last_job(GLOBAL_SID, "learn_voices"))
 
     def organize(self) -> str:
         from ...pipelines.workstream import organize_overview

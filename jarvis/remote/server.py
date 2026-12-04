@@ -488,6 +488,34 @@ class Handler(BaseHTTPRequestHandler):
                                priority=HIGH if action in ("set_title", "export") else 0)
         self.redirect(f"/session/{sid}")
 
+    def web_organize(self) -> None:
+        self.send_html(self.app.render.organize())
+
+    def post_organize_auto(self) -> None:
+        from .tasks import GLOBAL_SID
+
+        self.app.store.enqueue(GLOBAL_SID, "organize", requested_by="user", priority=HIGH)
+        self.redirect("/organize")
+
+    def post_organize_assign(self) -> None:
+        """Manual picks from the organize page: one set_workstream job each
+        (it re-exports the note when the meeting has a summary)."""
+        from ..export_obsidian import resolve_paths
+        from ..pipelines.workstream import workstream_catalog
+
+        cfg = self.app.cfg_loader()
+        hubs = set(workstream_catalog(resolve_paths(cfg).workstreams_dir))
+        for key, value in self.form().items():
+            m = re.fullmatch(r"ws_(session_\d{8}_\d{6})", key)
+            name = value.strip()
+            if not m or not name:
+                continue
+            if name not in hubs:
+                raise HttpError(400, f"unknown workstream: {name}")
+            self.app.store.enqueue(m.group(1), "set_workstream", requested_by="user",
+                                   priority=HIGH, args={"workstream": name})
+        self.redirect("/organize")
+
     def post_session_delete(self, sid: str) -> None:
         check_session_id(sid)
         try:
@@ -543,6 +571,9 @@ ROUTES = [
     ("POST", r"/jobs/(\d+)/(cancel|up|down)", Handler.post_job, "post"),
     ("GET", r"/jobs/(\d+)/log", Handler.web_job_log, "web"),
     ("GET", r"/label", Handler.web_label_inbox, "web"),
+    ("GET", r"/organize", Handler.web_organize, "web"),
+    ("POST", r"/organize/auto", Handler.post_organize_auto, "post"),
+    ("POST", r"/organize/assign", Handler.post_organize_assign, "post"),
     ("GET", rf"/label/{SID}", Handler.web_label, "web"),
     ("POST", rf"/label/{SID}", Handler.post_label, "post"),
     ("GET", rf"/label/{SID}/clip/([A-Za-z0-9_]{{1,40}})/(\d{{1,2}})", Handler.web_clip, "web"),

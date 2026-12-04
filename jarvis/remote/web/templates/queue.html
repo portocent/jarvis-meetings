@@ -10,7 +10,7 @@
 <h2>En curso</h2>
 {% for j in running_jobs %}
   <div class="job">
-    <a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a> · {{ ACTION_LABEL.get(j.action, j.action) }} · {{ j.started_at|elapsed }}
+    {% if j.session_id == "vault" %}<a href="/organize">Vault</a>{% else %}<a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a>{% endif %} · {{ ACTION_LABEL.get(j.action, j.action) }} · {{ j.started_at|elapsed }}
     <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline" data-confirm="¿Cancelar el trabajo en curso?"><button class="danger">Cancelar</button></form>
     <pre class="log" data-log-job="{{ j.id }}"></pre>
   </div>
@@ -23,7 +23,7 @@
 {% for j in queued %}
 <tr>
   <td>{{ loop.index }}</td>
-  <td><a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a></td>
+  <td>{% if j.session_id == "vault" %}<a href="/organize">Vault</a>{% else %}<a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a>{% endif %}</td>
   <td>{{ ACTION_LABEL.get(j.action, j.action) }}</td><td>{{ j.priority }}</td>
   <td class="nowrap">
     <form method="post" action="/jobs/{{ j.id }}/up" class="inline"><button title="Subir">▲</button></form>
@@ -39,7 +39,7 @@
 <thead><tr><th>#</th><th>Sesión</th><th>Acción</th><th>Estado</th><th>Fin</th></tr></thead>
 <tbody>
 {% for j in history %}
-<tr><td>{{ j.id }}</td><td><a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a></td>
+<tr><td>{{ j.id }}</td><td>{% if j.session_id == "vault" %}<a href="/organize">Vault</a>{% else %}<a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a>{% endif %}</td>
 <td>{{ ACTION_LABEL.get(j.action, j.action) }}</td>
 <td><span class="chip {{ j.state }}">{{ JOB_STATE_LABEL.get(j.state, j.state) }}</span>{% if j.error %}<div class="err">{{ j.error }}</div>{% endif %}</td>
 <td>{{ j.finished_at|dt }}</td></tr>

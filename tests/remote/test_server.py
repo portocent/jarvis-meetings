@@ -186,3 +186,77 @@ def test_agent_drops_outbox_copy_of_deleted_session(tmp_path, monkeypatch):
                         lambda s, origin=None: {"sessions": [], "deleted": [SID]})
     client.agent_tick(s, printer=lambda *_: None)
     assert kept.exists() and not gone.exists()
+
+
+# ---------- organize page (/organize-vault, step 1) ----------
+
+
+def _hub(cfg, name="Ops Follow-up"):
+    from jarvis.export_obsidian import resolve_paths
+
+    d = resolve_paths(cfg).workstreams_dir
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{name}.md").write_text(f"---\ntype: workstream\n---\n# {name}\n- **Purpose:** x\n")
+
+
+def test_organize_page_and_manual_assign(srv, monkeypatch):
+    from jarvis.obsidian.index import MeetingRef
+    from jarvis.pipelines import workstream
+
+    app, base, cfg, tmp = srv
+    _hub(cfg)
+    ref = MeetingRef(session_id=SID, date="2026-12-28", started_at="", duration_s=60,
+                     title="Weekly sync", wikilink_target="Weekly sync", participants=["Calen"])
+    monkeypatch.setattr(workstream, "organize_overview",
+                        lambda cfg: {"hubs": {"Ops Follow-up": 3}, "unassigned": [ref]})
+    html = httpx.get(f"{base}/organize").text
+    assert "Weekly sync" in html and f'name="ws_{SID}"' in html
+    assert "Asignar automáticamente (1)" in html
+
+    origin = {"Origin": base}
+    r = httpx.post(f"{base}/organize/assign", data={f"ws_{SID}": "Made Up"}, headers=origin)
+    assert r.status_code == 400 and app.store.jobs(session_id=SID) == []
+    r = httpx.post(f"{base}/organize/assign", data={f"ws_{SID}": "Ops Follow-up"}, headers=origin)
+    assert r.status_code == 303
+    [job] = app.store.jobs(session_id=SID)
+    assert (job.action, job.args) == ("set_workstream", {"workstream": "Ops Follow-up"})
+    assert "en cola" in httpx.get(f"{base}/organize").text
+
+    r = httpx.post(f"{base}/organize/auto", headers=origin)
+    assert r.status_code == 303
+    assert [j.action for j in app.store.jobs(session_id="vault")] == ["organize"]
+
+
+def test_organize_unassigned_files_only_confident_picks(tmp_path, monkeypatch):
+    import types
+
+    from jarvis import export_obsidian
+    from jarvis.config import Config
+    from jarvis.llm.mock import MockLLMClient
+    from jarvis.obsidian.index import MeetingRef
+    from jarvis.pipelines import workstream
+
+    cfg = Config()
+    cfg.paths.sessions_dir = tmp_path / "sessions"
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    (ws_dir / "Ops Follow-up.md").write_text("# Ops Follow-up\n- **Purpose:** Calen follow-up\n")
+    monkeypatch.setattr(export_obsidian, "resolve_paths",
+                        lambda cfg: types.SimpleNamespace(workstreams_dir=ws_dir))
+    ids = ["session_20261201_090000", "session_20261202_090000", "session_20261203_090000"]
+    refs = []
+    for i, sid in enumerate(ids):
+        d = cfg.paths.sessions_dir / sid
+        d.mkdir(parents=True)
+        (d / f"{sid}.json").write_text(json.dumps({"metadata": {"meeting_title": f"M{i}"}}))
+        if i < 2:  # the last one has no summary yet
+            (d / f"{sid}.summary.md").write_text("Calen and me reviewed the OPS plan.")
+        refs.append(MeetingRef(session_id=sid, date="", started_at="", duration_s=0,
+                               title=f"M{i}", wikilink_target=f"M{i}"))
+    monkeypatch.setattr(workstream, "organize_overview",
+                        lambda cfg: {"hubs": {}, "unassigned": refs})
+    res = workstream.organize_unassigned(
+        cfg, client=MockLLMClient(responses=["Ops Follow-up", "NONE"]), printer=lambda *_: None)
+    assert res == {"assigned": {ids[0]: "Ops Follow-up"}, "left": [ids[1], ids[2]]}
+    meta = json.loads((cfg.paths.sessions_dir / ids[0] / f"{ids[0]}.json").read_text())["metadata"]
+    assert meta["workstream"] == "Ops Follow-up"

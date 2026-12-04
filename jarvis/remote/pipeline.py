@@ -23,6 +23,8 @@ ACTION_STEP = {
     "export": "export",
     "set_title": None,
     "learn_voices": None,
+    "set_workstream": None,
+    "organize": None,
 }
 HIGH = 10  # priority for steps the user is waiting on (after labeling)
 
@@ -47,7 +49,7 @@ def on_job_finished(store: Store, cfg: Config, job: Job, ok: bool, result: dict[
         store.enqueue(sid, "summarize", priority=HIGH)
     elif job.action == "summarize":
         store.enqueue(sid, "export", priority=job.priority)
-    elif job.action == "set_title":
+    elif job.action in ("set_title", "set_workstream"):
         sdir = _sdir(cfg, sid)
         if sdir and (sdir / f"{sid}.summary.md").exists():
             store.enqueue(sid, "export", priority=HIGH)

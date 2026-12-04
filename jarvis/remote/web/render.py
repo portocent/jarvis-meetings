@@ -30,7 +30,8 @@ JOB_STATE_LABEL = {
 ACTION_LABEL = {
     "transcribe": "Transcribir", "apply_labels": "Guardar etiquetas",
     "summarize": "Resumir", "export": "Exportar a Obsidian",
-    "set_title": "Cambiar título", "learn_voices": "Aprender voces",
+    "set_title": "Cambiar título", "learn_voices": "Aprender voces", "set_workstream": "Asignar workstream",
+    "organize": "Organizar reuniones",
 }
 
 
@@ -146,6 +147,30 @@ class Renderer:
         rows = [r for r in self._statuses() if r["steps"]["label"] == "waiting"]
         rows.sort(key=lambda r: r["id"])  # oldest first
         return self._page("label_inbox.html", rows=rows, nav="label")
+
+    def organize(self) -> str:
+        from ...pipelines.workstream import organize_overview
+        from ..tasks import GLOBAL_SID
+
+        cfg = self.app.cfg_loader()
+        error, ov = "", {"hubs": {}, "unassigned": []}
+        ws_rel = ""
+        try:
+            from ...export_obsidian import resolve_paths
+
+            ov = organize_overview(cfg)
+            vault = Path(cfg.export.obsidian.vault_path).expanduser()
+            ws_rel = resolve_paths(cfg).workstreams_dir.relative_to(vault).as_posix()
+        except Exception as e:  # noqa: BLE001  (vault missing/misconfigured)
+            error = str(e)
+        store = self.app.store
+        busy = store.jobs(states=ACTIVE, session_id=GLOBAL_SID, limit=10)
+        pending = {j.session_id for j in store.jobs(states=ACTIVE, limit=500)
+                   if j.action == "set_workstream"}
+        last = store.last_job(GLOBAL_SID, "organize")
+        return self._page("organize.html", hubs=ov["hubs"], unassigned=ov["unassigned"],
+                          organizing=[j for j in busy if j.action == "organize"], pending=pending,
+                          last=last, error=error, ws_rel=ws_rel, nav="organize")
 
     def label(self, sid: str) -> str:
         from .labeler import label_context

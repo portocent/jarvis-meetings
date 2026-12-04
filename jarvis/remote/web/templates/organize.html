@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Organizar{% endblock %}
+{% block main %}
+<h1>Organizar reuniones</h1>
+<p class="muted">Reuniones del vault sin workstream. Las series con el mismo título lo heredan solas; aquí quedan las que nadie ha decidido.
+Crear workstreams nuevos o fusionar temas se sigue haciendo con <code>/organize-vault</code> en Claude Code.</p>
+
+{% if error %}<p class="warn">No se pudo leer el vault: {{ error }}</p>{% endif %}
+
+<div class="stepactions">
+{% if organizing %}
+  <p><span class="chip {{ organizing[0].state }}">{{ JOB_STATE_LABEL.get(organizing[0].state, organizing[0].state) }}</span>
+    Asignación automática en marcha.</p>
+  {% if organizing[0].state == 'running' %}<pre class="log" data-log-job="{{ organizing[0].id }}"></pre>{% endif %}
+{% elif unassigned and hubs %}
+  <form method="post" action="/organize/auto">
+    <button class="primary">Asignar automáticamente ({{ unassigned|length }})</button>
+  </form>
+  <span class="muted">Usa el mismo modelo que al resumir y reexporta las notas que cambian. Las que no encajen quedan abajo para que elijas.</span>
+{% endif %}
+{% if last and not organizing %}
+  <p class="muted">Última vez: {{ last.finished_at|dt }} · {{ JOB_STATE_LABEL.get(last.state, last.state) }}
+  {% if last.result %}· asignadas {{ last.result.assigned }}, sin decidir {{ last.result.left }}{% endif %}</p>
+  <details><summary>Ver log</summary><pre class="log" data-log-job="{{ last.id }}" data-once="1"></pre></details>
+{% endif %}
+</div>
+
+<h2>Sin workstream ({{ unassigned|length }})</h2>
+{% if unassigned %}
+<form method="post" action="/organize/assign" class="organize">
+<table class="jobs">
+<thead><tr><th>Fecha</th><th>Reunión</th><th>Participantes</th><th>Workstream</th></tr></thead>
+<tbody>
+{% for r in unassigned %}
+<tr>
+  <td>{{ r.session_id|sid_date }}</td>
+  <td><a href="/session/{{ r.session_id }}">{{ r.title }}</a></td>
+  <td class="muted">{{ r.participants|join(', ') }}</td>
+  <td>{% if r.session_id in pending %}<span class="chip queued">en cola</span>
+    {% else %}<select name="ws_{{ r.session_id }}">
+      <option value="">—</option>
+      {% for h in hubs %}<option value="{{ h }}">{{ h }}</option>{% endfor %}
+    </select>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody></table>
+<div class="formactions"><button class="primary">Guardar asignaciones</button></div>
+</form>
+{% else %}
+<p class="muted">Todo asignado.</p>
+{% endif %}
+
+<h2>Workstreams</h2>
+<ul class="inbox">
+{% for name, n in hubs.items() %}
+  <li><a href="/vault/{{ (ws_rel ~ '/' ~ name ~ '.md')|urlencode }}"><strong>{{ name }}</strong></a> <span class="muted">{{ n }} reuniones</span></li>
+{% else %}<li class="muted">No hay workstreams en el vault.</li>{% endfor %}
+</ul>
+{% endblock %}

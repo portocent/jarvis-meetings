@@ -322,6 +322,41 @@ def do_learn_voices(cfg: Config, sid: str, args: dict[str, Any]) -> dict[str, An
     return {}
 
 
+def do_set_workstream(cfg: Config, sid: str, args: dict[str, Any]) -> dict[str, Any]:
+    from ..pipelines.workstream import set_workstream
+
+    name = str(args.get("workstream", "")).strip()
+    if not name:
+        raise TaskError("no workstream given")
+    set_workstream(session_dir(cfg, sid) / f"{sid}.json", name)
+    print(f"✓ {sid} → {name}")
+    return {"workstream": name}
+
+
+def do_organize(cfg: Config, sid: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Global job (session id "vault"): auto-file unassigned meetings, then
+    re-export the ones that moved so their notes and hubs show it."""
+    from ..export_obsidian import export_sessions_to_obsidian
+    from ..pipelines.workstream import organize_unassigned
+
+    res = organize_unassigned(cfg, printer=print)
+    moved = sorted(res["assigned"])
+    if moved:
+        errors: list[tuple[str, Any]] = []
+        export_sessions_to_obsidian(
+            cfg, moved, people_path=cfg.paths.resolve_people_file(),
+            on_session=lambda i, n, s, r, e: errors.append((s, e)) if e else None,
+        )
+        for s_, e in errors:
+            print(f"⚠️  export {s_}: {e}")
+        print(f"✓ re-exported {len(moved) - len(errors)}/{len(moved)} notes")
+    print(f"Assigned {len(moved)}, left for you: {len(res['left'])}")
+    return {"assigned": len(moved), "left": len(res["left"])}
+
+
+GLOBAL_ACTIONS = {"learn_voices", "organize"}
+GLOBAL_SID = "vault"  # session_id of jobs that are not about one session
+
 ACTIONS = {
     "transcribe": do_transcribe,
     "apply_labels": do_apply_labels,
@@ -329,6 +364,8 @@ ACTIONS = {
     "export": do_export,
     "set_title": do_set_title,
     "learn_voices": do_learn_voices,
+    "set_workstream": do_set_workstream,
+    "organize": do_organize,
 }
 
 
@@ -338,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("session_id")
     p.add_argument("--args", default="{}")
     a = p.parse_args(argv)
-    if a.action != "learn_voices":
+    if a.action not in GLOBAL_ACTIONS:
         check_session_id(a.session_id)
     cfg = load_cfg()
     try:

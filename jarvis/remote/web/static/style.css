@@ -69,6 +69,7 @@ audio { width: min(420px, 100%); height: 34px; vertical-align: middle; }
 .nameline { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 6px 0; }
 .nameline input { width: min(320px, 100%); }
 button.suggest.strong { border-color: var(--ok); color: var(--ok); }
+button.suggest.unknown { color: var(--muted); }
 ol.frags { padding-left: 20px; margin: 6px 0; }
 ol.frags li { margin: 6px 0; }
 .formactions { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0;

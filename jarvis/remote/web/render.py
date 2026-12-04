@@ -166,6 +166,11 @@ class Renderer:
                 projects = sorted(p.stem for p in paths.projects_dir.glob("*.md"))
         except Exception as e:  # noqa: BLE001  (vault missing/misconfigured)
             error = str(e)
+        from ...people import load_people, match_existing_person
+
+        people = load_people(cfg.paths.resolve_people_file())
+        catalog = sorted(({"name": p.canonical, "aliases": p.aliases}
+                          for p in people.values() if p.canonical), key=lambda x: x["name"].lower())
         store = self.app.store
         busy = store.jobs(states=ACTIVE, session_id=GLOBAL_SID, limit=10)
         pending = {j.session_id for j in store.jobs(states=ACTIVE, limit=500)
@@ -175,9 +180,12 @@ class Renderer:
                           organizing=[j for j in busy if j.action == "organize"], pending=pending,
                           last=last, error=error, ws_rel=ws_rel, nav="organize",
                           outcomes=(last.result.get("outcomes") or {}) if last else {},
-                          suggestions=[(i, w) for i, w in enumerate(
-                              (last.result.get("suggestions") or []) if last else [])
+                          suggestions=[
+                              (i, {**w, "core_people": [match_existing_person(n, people) or n
+                                                        for n in w.get("core_people", [])]})
+                              for i, w in enumerate((last.result.get("suggestions") or []) if last else [])
                               if w["name"] not in ov["hubs"]],
+                          people_catalog=catalog,
                           titles={r.session_id: r.title for r in ov["unassigned"]},
                           projects=projects)
 

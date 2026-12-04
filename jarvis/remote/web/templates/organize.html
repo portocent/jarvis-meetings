@@ -28,6 +28,8 @@ Si varias no encajan pero comparten gente y propósito, el automático propone u
 {% if suggestions %}
 <h2>Workstreams nuevos sugeridos</h2>
 <p class="muted">Revisa y corrige cualquier campo antes de crear.</p>
+<datalist id="people-all">{% for p in people_catalog %}<option value="{{ p.name }}">{% endfor %}</datalist>
+<script type="application/json" id="people-catalog">{{ people_catalog|tojson }}</script>
 <datalist id="cadences"><option value="weekly"><option value="biweekly"><option value="monthly"><option value="ad hoc"></datalist>
 {% for n, w in suggestions %}
 <section class="speaker">
@@ -38,8 +40,15 @@ Si varias no encajan pero comparten gente y propósito, el automático propone u
     <option value="">— ninguno —</option>
     {% for p in projects %}<option value="{{ p }}" {{ 'selected' if p == w.project }}>{{ p }}</option>{% endfor %}
   </select></label>
-  <label>Propósito<textarea name="purpose" rows="2" maxlength="300">{{ w.purpose }}</textarea></label>
-  <label>Personas <span class="muted">(separadas por comas)</span><input name="core_people" value="{{ w.core_people|join(', ') }}" autocomplete="off"></label>
+  <label>Propósito<textarea name="purpose" rows="4" maxlength="300">{{ w.purpose }}</textarea></label>
+  <div class="field">Personas
+    <div class="people" data-people-input>
+      <input type="hidden" name="core_people" value="{{ w.core_people|join(', ') }}">
+      <ul class="chips" aria-live="polite"></ul>
+      <input class="adder" list="people-all" placeholder="Añadir persona…" autocomplete="off" aria-label="Añadir persona">
+    </div>
+    <span class="muted hint">Elige de la lista para no duplicar personas. Un nombre que no esté en la lista se marca como <em>nueva</em>.</span>
+  </div>
   <label>Cadencia<input name="cadence" value="{{ w.cadence }}" maxlength="40" list="cadences" autocomplete="off"></label>
   <fieldset><legend>Reuniones</legend>
     {% for sid in w.meetings %}<label class="check"><input type="checkbox" name="meeting" value="{{ sid }}" checked>

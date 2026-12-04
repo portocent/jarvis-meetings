@@ -544,7 +544,15 @@ class Handler(BaseHTTPRequestHandler):
         if project and not (paths.projects_dir / f"{project}.md").is_file():
             raise HttpError(400, f"unknown project: {project}")
         name = f.get("name", "").strip()[:80]
-        people = [p.strip() for p in f.get("core_people", "").split(",") if p.strip()][:12]
+        from ..people import load_people, match_existing_person
+
+        catalog = load_people(cfg.paths.resolve_people_file())
+        people: list[str] = []
+        for typed in (p.strip() for p in f.get("core_people", "").split(",")):
+            person = match_existing_person(typed, catalog) or typed
+            if person and person.casefold() not in {x.casefold() for x in people}:
+                people.append(person)
+        people = people[:12]
         try:
             create_workstream_hub(paths.workstreams_dir, name=name, project=project,
                                   purpose=f.get("purpose", "").strip()[:300],

@@ -33,6 +33,15 @@ def srv(tmp_path):
     cfg.paths.sessions_dir = tmp_path / "sessions"
     cfg.paths.sessions_dir.mkdir()
     cfg.export.obsidian.vault_path = str(tmp_path / "vault")
+    from jarvis.people import Person, save_people
+
+    cfg.paths.people_file = tmp_path / "people.toml"  # never the user's real catalog
+    save_people({
+        "calen-tilling": Person(slug="calen-tilling", canonical="Calen Tilling"),
+        "gonzalo": Person(slug="gonzalo", canonical="Gonzalo", aliases=["Gera"]),
+        "jake-a": Person(slug="jake-a", canonical="Jake Adams"),
+        "jake-b": Person(slug="jake-b", canonical="Jake Brown"),
+    }, cfg.paths.people_file)
     (tmp_path / "vault" / "Jarvis").mkdir(parents=True)
     (tmp_path / "vault" / "Index.md").write_text("# Hi [[Note]]\n<script>x</script>")
     (tmp_path / "vault" / "Jarvis" / "Note.md").write_text("back to [[Index]]")
@@ -334,11 +343,13 @@ def test_organize_create_from_suggestion(srv):
     origin = {"Origin": base}
     html = httpx.get(f"{base}/organize").text
     assert '<option value="Customer Portal" selected>' in html and 'name="purpose"' in html
+    assert '<option value="Calen Tilling">' in html  # people catalog for the picker
 
     def post(**over):
         form = {"n": "0", "name": "Site Rollouts", "project": "EDI-Bus",
                 "purpose": "Site rollouts across Salesforce and NetSuite",
-                "core_people": "Gonzalo, Calen Tilling", "cadence": "weekly", "meeting": [SID]}
+                "core_people": "gera, calen, Gonzalo, Jake, Nadia Pérez", "cadence": "weekly",
+                "meeting": [SID]}
         form.update(over)
         return httpx.post(f"{base}/organize/create", data=form, headers=origin)
 
@@ -348,11 +359,34 @@ def test_organize_create_from_suggestion(srv):
     assert post(meeting=[]).status_code == 400                              # nothing ticked
     assert not paths.workstreams_dir.joinpath("Site Rollouts.md").exists()
 
-    assert post().status_code == 303   # edited fields, `other` unticked
+    r = post()
+    assert r.status_code == 303, r.text   # edited fields, `other` unticked
     text = (paths.workstreams_dir / "Site Rollouts.md").read_text()
-    assert 'project: "[[EDI-Bus]]"' in text and "[[Gonzalo]], [[Calen Tilling]]" in text
+    assert 'project: "[[EDI-Bus]]"' in text
+    # alias and unique first name → catalog names; duplicates dropped; an
+    # ambiguous first name ("Jake": two people) and a new person stay as typed.
+    assert "- **Core people:** [[Gonzalo]], [[Calen Tilling]], [[Jake]], [[Nadia Pérez]]" in text
     assert "across Salesforce and NetSuite" in text and "**Cadence:** weekly" in text
     [job] = app.store.jobs(session_id=SID)
     assert (job.action, job.args) == ("set_workstream", {"workstream": "Site Rollouts"})
     assert app.store.jobs(session_id=other) == []
     assert post().status_code == 400   # the hub exists now: never overwritten
+
+
+def test_match_existing_person():
+    from jarvis.people import Person, match_existing_person
+
+    people = {
+        "c": Person(slug="c", canonical="Calen Tilling"),
+        "g": Person(slug="g", canonical="Gonzalo", aliases=["Gera"]),
+        "a": Person(slug="a", canonical="Jake Adams"),
+        "b": Person(slug="b", canonical="Jake Brown"),
+        "l": Person(slug="l", canonical="Lucía Gómez"),
+    }
+    assert match_existing_person("calen tilling", people) == "Calen Tilling"
+    assert match_existing_person("GERA", people) == "Gonzalo"           # alias
+    assert match_existing_person("Calen", people) == "Calen Tilling"    # unique first name
+    assert match_existing_person("lucia", people) == "Lucía Gómez"     # accents folded
+    assert match_existing_person("Jake", people) == ""                  # ambiguous
+    assert match_existing_person("Calen Smith", people) == ""           # full new name
+    assert match_existing_person("", people) == ""

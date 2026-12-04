@@ -405,6 +405,28 @@ def resolve_canonical(name: str, people: dict[str, Person]) -> tuple[str, Person
     return (name, None)
 
 
+def match_existing_person(name: str, people: dict[str, Person]) -> str:
+    """Canonical name of the catalog person `name` refers to, or "".
+
+    Exact canonical/alias match first (case-insensitive, same as
+    `resolve_canonical`); then a bare first name that belongs to exactly
+    ONE person ("Calen" → "Calen Tilling"). Two people sharing that first
+    name → "" (ambiguous: the caller must not guess).
+    """
+    name = (name or "").strip()
+    if not name:
+        return ""
+    canonical, person = resolve_canonical(name, people)
+    if person is not None:
+        return canonical
+    if " " in name:
+        return ""
+    key = _fold_for_search(name)
+    hits = {p.canonical for p in people.values()
+            if p.canonical and _fold_for_search(p.canonical.split()[0]) == key}
+    return hits.pop() if len(hits) == 1 else ""
+
+
 def _fold_for_search(s: str) -> str:
     """Lowercase + strip accents for tolerant search matching.
 

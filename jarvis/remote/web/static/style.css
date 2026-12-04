@@ -98,8 +98,22 @@ ul.inbox li { background: var(--panel); border: 1px solid var(--line); border-ra
 }
 
 /* organize: editable new-workstream suggestion */
-form.wsform { display: grid; gap: .6rem; max-width: 46rem; }
-form.wsform label { display: grid; gap: .2rem; }
-form.wsform input:not([type=checkbox]), form.wsform select, form.wsform textarea { width: 100%; box-sizing: border-box; font: inherit; }
-form.wsform fieldset { border: 1px solid var(--line); border-radius: 6px; padding: .5rem .75rem; }
-form.wsform label.check { display: flex; gap: .5rem; align-items: baseline; }
+form.wsform { display: grid; gap: .9rem; max-width: 60rem; width: 100%; }
+form.wsform label, form.wsform .field { display: grid; gap: .3rem; font-weight: 600; }
+form.wsform input:not([type=checkbox]), form.wsform select, form.wsform textarea {
+  width: 100%; box-sizing: border-box; font: inherit; font-weight: normal; padding: .5rem .6rem; }
+form.wsform input[name=name] { font-size: 1.1rem; }
+form.wsform textarea { min-height: 5.5rem; resize: vertical; line-height: 1.4; }
+form.wsform .hint { font-weight: normal; font-size: .85rem; }
+form.wsform fieldset { border: 1px solid var(--line); border-radius: 6px; padding: .6rem .8rem; display: grid; gap: .35rem; }
+form.wsform legend { font-weight: 600; padding: 0 .3rem; }
+form.wsform label.check { display: flex; gap: .5rem; align-items: baseline; font-weight: normal; }
+.people { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; border: 1px solid var(--line);
+  border-radius: 6px; padding: .4rem; background: var(--panel); }
+.people .chips { display: contents; list-style: none; margin: 0; padding: 0; }
+.people .chips li { display: inline-flex; align-items: center; gap: .3rem; padding: .2rem .3rem .2rem .6rem;
+  border: 1px solid var(--line); border-radius: 999px; font-weight: normal; }
+.people .chips li.new { border-style: dashed; }
+.people .chips li .tag { font-size: .75rem; color: var(--muted); }
+.people .chips li button { border: 0; background: none; cursor: pointer; padding: 0 .3rem; font-size: 1rem; line-height: 1; color: var(--muted); }
+.people input.adder { flex: 1 1 12rem; min-width: 12rem; border: 0 !important; background: transparent; outline: none; }

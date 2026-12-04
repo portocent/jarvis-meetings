@@ -325,6 +325,29 @@ def _audio_duration(path) -> float | None:
         return None
 
 
+def find_session_audio(cfg: Config, session_dir, sid: str, stream: str):
+    """Path to a session's `mic`/`others` audio, wherever it lives now.
+
+    Order: WAV in the session folder (live / not archived yet), FLAC (client
+    upload), then the Opus copy that `archive_session_audio` leaves in
+    `<audio_archive_dir>/<YYYY-MM>/<sid>/`. Returns None when none exists
+    (e.g. the archive disk is unplugged or the month was purged).
+    """
+    from pathlib import Path
+
+    for ext in ("wav", "flac"):
+        p = Path(session_dir) / f"{sid}.{stream}.{ext}"
+        if p.exists() and p.stat().st_size > 44:
+            return p
+    root = cfg.paths.audio_archive_dir
+    m = re.match(r"^session_(\d{4})(\d{2})\d{2}_\d{6}$", sid)
+    if root is not None and m:
+        p = Path(root) / f"{m.group(1)}-{m.group(2)}" / sid / f"{sid}.{stream}.opus"
+        if p.exists():
+            return p
+    return None
+
+
 def archive_session_audio(cfg: Config, dry_run: bool = False, now=None) -> dict:
     """Move WAVs of sessions older than N days to the archive as Opus.
 

@@ -452,12 +452,13 @@ class Handler(BaseHTTPRequestHandler):
         sdir = _sdir(cfg, sid)
         if sdir is None:
             raise HttpError(404)
-        for ext, ctype in (("wav", "audio/wav"), ("flac", "audio/flac")):
-            p = sdir / f"{sid}.{stream}.{ext}"
-            if p.exists():
-                self.send_ranged(p, ctype)
-                return
-        raise HttpError(404, "no audio")
+        from ..commands.sessions import find_session_audio
+
+        p = find_session_audio(cfg, sdir, sid, stream)
+        if p is None:
+            raise HttpError(404, "no audio")
+        ctype = {"wav": "audio/wav", "flac": "audio/flac", "opus": "audio/ogg"}[p.suffix[1:]]
+        self.send_ranged(p, ctype)
 
     def web_clip(self, sid: str, speaker: str, n: str) -> None:
         from .web.labeler import clip_wav

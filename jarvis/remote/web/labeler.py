@@ -27,12 +27,13 @@ def _load(cfg: Config, sid: str):
 
 
 def label_context(cfg: Config, sid: str) -> dict[str, Any]:
+    from ...commands.sessions import find_session_audio
     from ...diarize import is_diarizer_unknown_id
     from ...label_speakers import select_top_fragments
     from ...people import load_people
     from ...voiceid import load_sidecar
 
-    data, sdir, _mic, others, mapping, speakers = _load(cfg, sid)
+    data, sdir, _mic, _others, mapping, speakers = _load(cfg, sid)
     sidecar = load_sidecar(sdir, sid)
     people = load_people(cfg.paths.resolve_people_file())
     vcfg = cfg.diarize.voiceid
@@ -59,23 +60,26 @@ def label_context(cfg: Config, sid: str) -> dict[str, Any]:
             "sample": next((f["text"] for f in frags if len(f["text"]) > 20), ""),
         })
     names = sorted({p.canonical for p in people.values() if p.canonical})
-    return {"speakers": rows, "people": names, "has_others_audio": others is not None,
+    has_others = find_session_audio(cfg, sdir, sid, "others") is not None
+    return {"speakers": rows, "people": names, "has_others_audio": has_others,
             "title": (data.get("metadata") or {}).get("meeting_title", "")}
 
 
 def clip_wav(cfg: Config, sid: str, speaker: str, n: int) -> bytes:
     """WAV bytes for fragment `n` of `speaker` (cut on the fly with ffmpeg)."""
+    from ...commands.sessions import find_session_audio
     from ...label_speakers import select_top_fragments
     from ..errors import HttpError
 
-    data, sdir, mic, others, _mapping, speakers = _load(cfg, sid)
+    data, sdir, _mic, _others, _mapping, speakers = _load(cfg, sid)
     sp = next((s for s in speakers if s.id == speaker), None)
     if sp is None:
         raise HttpError(404, "unknown speaker")
     frags = select_top_fragments(sp.segments, N_FRAGMENTS)
     if not 0 <= n < len(frags):
         raise HttpError(404, "unknown fragment")
-    wav = others if sp.role == "others" else mic
+    # Archived sessions keep their audio as Opus outside the session folder.
+    wav = find_session_audio(cfg, sdir, sid, "others" if sp.role == "others" else "mic")
     if wav is None:
         raise HttpError(404, "no audio for this speaker")
     start = max(0.0, float(frags[n].get("start", 0)) - 0.2)

@@ -113,3 +113,17 @@ def test_rearchive_after_restore_reuses_opus(cfg):
     res = sessions.archive_session_audio(cfg, now=NOW)
     assert res["archived"] == [old.name] and not list(old.glob("*.wav"))
     assert opus.stat().st_mtime_ns == before
+
+
+@needs_ffmpeg
+def test_find_session_audio_follows_the_archive(cfg):
+    # The web labeler cuts clips from whatever copy exists: WAV before
+    # archiving, the Opus copy after (it lives outside the session folder).
+    sid = "session_20260815_100000"
+    d = _session(cfg.paths.sessions_dir, sid)
+    assert sessions.find_session_audio(cfg, d, sid, "others") == d / f"{sid}.others.wav"
+    sessions.archive_session_audio(cfg, now=NOW)
+    opus = cfg.paths.audio_archive_dir / "2026-08" / sid / f"{sid}.others.opus"
+    assert sessions.find_session_audio(cfg, d, sid, "others") == opus
+    cfg.paths.audio_archive_dir = None
+    assert sessions.find_session_audio(cfg, d, sid, "others") is None

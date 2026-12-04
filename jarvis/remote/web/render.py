@@ -169,8 +169,12 @@ class Renderer:
         from ...people import load_people, match_existing_person
 
         people = load_people(cfg.paths.resolve_people_file())
-        catalog = sorted(({"name": p.canonical, "aliases": p.aliases}
-                          for p in people.values() if p.canonical), key=lambda x: x["name"].lower())
+        catalog = [{"name": p.canonical, "aliases": p.aliases}
+                   for p in people.values() if p.canonical]
+        me = (cfg.speakers.me or "").strip()  # you are never in people.toml
+        if me and not match_existing_person(me, people):
+            catalog.append({"name": me, "aliases": []})
+        catalog.sort(key=lambda x: x["name"].lower())
         store = self.app.store
         busy = store.jobs(states=ACTIVE, session_id=GLOBAL_SID, limit=10)
         pending = {j.session_id for j in store.jobs(states=ACTIVE, limit=500)

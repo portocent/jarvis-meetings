@@ -547,9 +547,11 @@ class Handler(BaseHTTPRequestHandler):
         from ..people import load_people, match_existing_person
 
         catalog = load_people(cfg.paths.resolve_people_file())
+        me = (cfg.speakers.me or "").strip()
         people: list[str] = []
         for typed in (p.strip() for p in f.get("core_people", "").split(",")):
-            person = match_existing_person(typed, catalog) or typed
+            person = match_existing_person(typed, catalog) or (
+                me if me and typed.casefold() == me.casefold() else typed)
             if person and person.casefold() not in {x.casefold() for x in people}:
                 people.append(person)
         people = people[:12]

@@ -277,6 +277,16 @@ class SessionOutputSwitcher:
                     "switch back in System Settings → Sound if you want)."
                 )
                 return False
+            # Rebuild the MOD around the CURRENT output on every session.
+            # create-multioutput reuses an existing device untouched, so a
+            # MOD built while e.g. headphones were plugged in kept routing
+            # to the (now absent) headphones + BlackHole only: recorded,
+            # but silent for the user. Safe here: we are not on the MOD, so
+            # no other session is playing through it.
+            try:
+                destroy_jarvis_multioutput()
+            except MacosAudioError as e:
+                self._warn(f"Could not rebuild '{MOD_NAME}' ({e}); reusing it.")
             mod = create_jarvis_multioutput()
             atexit.register(self.stop)
             set_default_output(mod["uid"])

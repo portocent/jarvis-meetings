@@ -462,7 +462,12 @@ def _macos_default_mic(devices: list[AVDevice]) -> str:
     """
     physical = [d for d in devices
                 if d.kind == "audio" and not is_virtual_monitor(d.name)]
-    return f":{physical[0].index}" if physical else ":0"
+    # Prefer the Mac's own microphone over Continuity (iPhone) or USB mics
+    # that happen to be listed first.
+    builtin = [d for d in physical
+               if any(k in d.name.lower() for k in ("macbook", "built-in", "builtin", "integrad"))]
+    pick = (builtin or physical)
+    return f":{pick[0].index}" if pick else ":0"
 
 
 def _macos_sources(
@@ -489,7 +494,17 @@ def _macos_sources(
         else:
             msg += "\nNo virtual loopback device detected. Install one with:\n  brew install blackhole-2ch\nthen create a Multi-Output Device in Audio MIDI Setup to hear it."
         raise RuntimeError(msg)
-    mic, mic_name = _resolve_macos_audio(mic_raw, "mic", devices)
+    try:
+        mic, mic_name = _resolve_macos_audio(mic_raw, "mic", devices)
+    except RuntimeError as e:
+        # A saved mic that is simply unplugged (external/USB mic left at
+        # home) must not cost the meeting: record with the built-in mic and
+        # say so loudly. Ambiguous names still fail (that is a config error).
+        if "does not match any audio device" not in str(e):
+            raise
+        fallback = _macos_default_mic(devices)
+        mic, mic_name = _resolve_macos_audio(fallback, "mic", devices)
+        print(f"⚠️  Mic '{mic_raw}' is not connected; recording with '{mic_name}' instead.")
     monitor, mon_name = _resolve_macos_audio(monitor_raw, "system monitor", devices)
     return AudioSources(
         mic_input=mic, mic_format="avfoundation",

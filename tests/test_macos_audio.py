@@ -324,3 +324,23 @@ def test_switcher_restore_failure_is_contained(monkeypatch, tmp_path: Path, caps
     sw.stop()  # restore fails → warns, does not raise
     out = capsys.readouterr().out
     assert "Could not restore" in out
+
+
+def test_switcher_rebuilds_mod_around_current_output(helper_ok):
+    # A stale MOD (built when other outputs were active) must not be reused:
+    # start() destroys it first, then creates it around the current output.
+    sw = SessionOutputSwitcher()
+    assert sw.start() is True
+    verbs = [c[1] for c in helper_ok]
+    assert verbs.index("destroy-multioutput") < verbs.index("create-multioutput")
+    create = next(c for c in helper_ok if c[1] == "create-multioutput")
+    assert create[create.index("--add") + 1] == "uid.speakers"
+    sw.stop()
+
+
+def test_switcher_already_on_mod_does_not_destroy(helper_ok, monkeypatch):
+    # Another session is recording through the MOD → leave it alone.
+    monkeypatch.setitem(_HELPER_RESPONSES, "get-default", f"{macos_audio.MOD_UID}\t{MOD_NAME}")
+    sw = SessionOutputSwitcher()
+    assert sw.start() is False
+    assert all(c[1] != "destroy-multioutput" for c in helper_ok)

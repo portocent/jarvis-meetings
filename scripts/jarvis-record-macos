@@ -109,6 +109,11 @@ if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
     # shellcheck disable=SC1090
     [[ -f "$DEVICES_ENV" ]] && set -a && . "$DEVICES_ENV" && set +a
 
+    # The terminal opens in $HOME; the `$PYBIN -c` checks below import the
+    # `jarvis` package from the repo (the venv does not install it), so run
+    # from the repo root. jarvis-cli does the same cd on its own.
+    cd "$REPO_ROOT" || exit 1
+
     # Transcription backend by architecture:
     #   Apple Silicon → MLX on the M-series GPU. Intel → CPU int8.
     if [[ "$(uname -m)" == "arm64" ]]; then

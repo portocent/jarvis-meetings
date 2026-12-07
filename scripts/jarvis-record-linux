@@ -106,9 +106,16 @@ JARVIS_CMD=(
     --mode single
     --lang en
     --diarize whisperx
-    --mic-source     "alsa_input.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.mono-fallback"
-    --monitor-source "alsa_output.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.analog-stereo"
 )
+
+# Preferred headset. Used only when it is plugged in; otherwise Jarvis takes
+# [audio] mic_device_name / monitor_device_name from config.toml, or the
+# PipeWire defaults (so the same launcher works on any Linux laptop).
+JABRA_MIC="alsa_input.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.mono-fallback"
+JABRA_OUT="alsa_output.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.analog-stereo"
+if pactl list short sources 2>/dev/null | cut -f2 | grep -qxF "$JABRA_MIC"; then
+    JARVIS_CMD+=(--mic-source "$JABRA_MIC" --monitor-source "$JABRA_OUT")
+fi
 
 # $JARVIS_TITLE pre-fills the meeting title, which also suppresses the
 # end-of-session prompt (Jarvis only asks when the title is still empty).

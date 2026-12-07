@@ -2240,7 +2240,8 @@ def main() -> None:
         if args.record_only:
             from .remote.client import hand_off
 
-            hand_off(session_dir, session_id, printer=printer)
+            hand_off(session_dir, session_id, printer=printer,
+                     config_path=getattr(args, "config", None) and Path(args.config).expanduser())
         elif not will_auto_summarize:
             printer("")
             printer("➡️  Next steps (manual):")

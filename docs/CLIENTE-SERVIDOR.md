@@ -71,6 +71,29 @@ ln -sf ~/python/assistant/scripts/jarvis-record-linux ~/.local/bin/jarvis-record
 - `JARVIS_LOCAL=1 jarvis-record` fuerza el flujo local de siempre. **Ojo:** ese modo usa la GPU fuera de la cola.
 - Opcional en el PC: `scripts/install-client-agent.sh` instala el agente, que avisa con `notify-send` cuando una reunión está lista para etiquetar o terminada.
 
+### Otro equipo Linux (portátil)
+
+El mismo lanzador sirve en cualquier Linux con PipeWire. Si el Jabra está conectado lo usa; si no, usa `[audio] mic_device_name` / `monitor_device_name` de `config.toml` o, sin ellos, el micrófono y la salida por defecto. El lanzador abre Ghostty con `uwsm-app` (Omarchy); en otro escritorio, cambia la última línea de `scripts/jarvis-record-linux`.
+
+```bash
+cd ~/python && git clone -b feat/client-server https://github.com/<owner>/jarvis assistant-cs
+cd assistant-cs
+uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements/client.in
+# entorno ligero: numpy + httpx + rich, sin torch. Hace falta ffmpeg y pactl en el sistema.
+ln -sf ~/python/assistant-cs/scripts/jarvis-record-linux ~/.local/bin/jarvis-record
+scripts/install-client-agent.sh       # journalctl --user -u jarvis-client-agent -f
+```
+
+En `~/.config/jarvis/config.toml`:
+
+```toml
+[client]
+server_url = "http://pc:8766"
+token = "<el mismo JARVIS_TOKEN>"
+```
+
+En Omarchy, el atajo va en `~/.config/hypr/bindings.conf`: `bindd = SUPER, R, Jarvis record, exec, $HOME/.local/bin/jarvis-record` (con la ruta completa de tu home).
+
 ## 3. Cliente en el MacBook
 
 Así está montado el Mac (2026-12-04). El Jarvis local de antes (`~/projects/jarvis`) no se tocó; el Mac ya no procesa nada.

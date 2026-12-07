@@ -191,9 +191,10 @@ def push_pending(s: ClientSettings, printer: Printer = print) -> int:
     return sent
 
 
-def hand_off(session_dir: Path, sid: str, printer: Printer = print) -> None:
+def hand_off(session_dir: Path, sid: str, printer: Printer = print,
+             config_path: Path | None = None) -> None:
     """Called by `jarvis-cli --record-only` right after the recording closes."""
-    s = load_client_settings()
+    s = load_client_settings(config_path)
     try:
         pack(session_dir, sid, printer)
         write_state(session_dir, state="pending")

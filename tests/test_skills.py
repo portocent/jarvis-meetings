@@ -79,8 +79,15 @@ def test_builtin_skills_render_without_residual_placeholders():
             "language": "es",
             "separator": "---JSON---",
             "existing_topics": "- AWS",
+            "meeting_date": "2026-12-08",
+            "active_initiatives": "(none)",
         },
-        "architecture": {"language": "en", "separator": "---JSON---"},
+        "architecture": {
+            "language": "en",
+            "separator": "---JSON---",
+            "meeting_date": "2026-12-08",
+            "active_initiatives": "(none)",
+        },
         "topic_synthesis": {},
         "judge": {"transcript": "T", "summary": "S", "structured": "{}"},
     }

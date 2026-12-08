@@ -199,3 +199,36 @@ def test_two_managed_blocks_are_independent() -> None:
     assert "new stats" in out2
     assert "old meetings" not in out2
     assert "old stats" not in out2
+
+
+# ---------------------------------------------------------------------------
+# Checkbox preservation across re-exports (`_preserve_checked_states`)
+# ---------------------------------------------------------------------------
+
+from jarvis.export_obsidian import _preserve_checked_states  # noqa: E402
+
+
+def test_preserve_keeps_tasks_plugin_done_date() -> None:
+    """Obsidian Tasks appends `✅ date` on check; the re-export (without it)
+    must stay checked and keep the date, not reopen the task."""
+    existing = "- [x] Ship it — owner: **You** ✅ 2026-11-24\n"
+    new = "- [ ] Ship it — owner: **You**\n- [ ] Other\n"
+    assert _preserve_checked_states(new, existing) == (
+        "- [x] Ship it — owner: **You** ✅ 2026-11-24\n- [ ] Other\n"
+    )
+
+
+def test_preserve_keeps_cancelled_and_indented() -> None:
+    existing = "- [-] Drop it ❌ 2026-11-20\n  - [x] Sub step\n"
+    new = "- [ ] Drop it\n  - [ ] Sub step\n"
+    assert _preserve_checked_states(new, existing) == (
+        "- [-] Drop it ❌ 2026-11-20\n  - [x] Sub step\n"
+    )
+
+
+def test_preserve_plain_check_and_untouched_open() -> None:
+    existing = "- [X] Done thing\n- [ ] Still open\n"
+    new = "- [ ] Done thing\n- [ ] Still open\n"
+    assert _preserve_checked_states(new, existing) == (
+        "- [x] Done thing\n- [ ] Still open\n"
+    )

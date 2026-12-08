@@ -308,8 +308,14 @@ def _collect_daily_stats(
     meetings_on_date: list[MeetingRef],
     sessions_root: Path,
     people_catalog: dict[str, Person] | None = None,
+    task_format: str = "legacy",
+    me_name: str = "",
 ) -> DailyStats:
-    """Aggregate decisions, actions, topics, and people across `meetings_on_date`."""
+    """Aggregate decisions, actions, topics, and people across `meetings_on_date`.
+
+    With ``task_format="structured"`` your tasks follow the exporter's
+    `kind` rule: assigned to you (``You`` or `me_name`) or unassigned.
+    """
     stats = DailyStats(
         date=date,
         meetings_count=len(meetings_on_date),
@@ -390,7 +396,11 @@ def _collect_daily_stats(
                 a.get("assignee") or ""
                 if isinstance(a.get("assignee"), str) else ""
             ).strip()
-            if task and assignee.lower() == "you":
+            mine = assignee.lower() == "you" or (
+                task_format == "structured"
+                and (not assignee or assignee.casefold() == me_name.casefold())
+            )
+            if task and mine:
                 stats.user_action_items.append(
                     (task, meeting.wikilink_target)
                 )

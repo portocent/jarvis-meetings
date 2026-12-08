@@ -10,6 +10,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -18,8 +19,9 @@ from pydantic import BaseModel, Field, ValidationError
 from ..config import Config
 from ..llm import LLMClient, Response, make_client
 from ..skills import load_skill
-from ..storage import resolve_session_dir
+from ..storage import _date_from_session_id, resolve_session_dir
 from .retries import complete_with_transient_backoff
+from .task_fields import _TaskFields
 
 if TYPE_CHECKING:
     from .summarize import _Payload
@@ -92,7 +94,12 @@ OUTPUT FORMAT (STRICT — follow exactly):
       "evidence": "explicit OR inferred",
       "owner": "Speaker name OR null",
       "due": "Explicit due date if mentioned OR null",
-      "source_ts": "Timestamp HH:MM:SS OR null"
+      "source_ts": "Timestamp HH:MM:SS OR null",
+      "source_speaker": "Speaker who asked for the task OR null",
+      "owed_to": "Speaker the result is delivered to OR null",
+      "due_date": "YYYY-MM-DD resolved against the meeting date OR null",
+      "effort": "quick OR normal",
+      "initiative": "One name copied from ACTIVE INITIATIVES OR null"
     }
   ],
   "risks": [
@@ -125,6 +132,13 @@ RULES:
 - Use sequential ids with prefixes: at, ad, aa, ar, aq.
 - Do NOT wrap the JSON in ```code fences```.
 - Do NOT add text after the JSON object.
+- Architecture tasks: the meeting date is {meeting_date}. "due_date" is an
+  absolute YYYY-MM-DD resolved against it, or null (never relative text).
+  "effort" is "quick" for 10 minutes or less, else "normal". "initiative"
+  is copied verbatim from ACTIVE INITIATIVES, or null.
+
+ACTIVE INITIATIVES (one per line):
+{active_initiatives}
 """
 
 _ARCHITECTURE_USER_PROMPT_TEMPLATE = """Analyze this meeting for architecture-relevant content.
@@ -165,7 +179,7 @@ class _ArchitectureDecision(BaseModel):
     source_ts: str | None = None
 
 
-class _ArchitectureTask(BaseModel):
+class _ArchitectureTask(_TaskFields):
     id: str
     task: str
     priority: Literal["high", "medium", "low"]
@@ -174,6 +188,7 @@ class _ArchitectureTask(BaseModel):
     owner: str | None = None
     due: str | None = None
     source_ts: str | None = None
+    source_speaker: str | None = None
 
 
 class _ArchitectureRisk(BaseModel):
@@ -267,6 +282,8 @@ def generate_architecture_brief(
     max_output_tokens: int,
     max_retries: int,
     printer: Callable[[str], None],
+    meeting_date: str = "",
+    active_initiatives: str = "(none)",
 ) -> tuple[str, _ArchitecturePayload, Response, int, list[str]]:
     """Run the architecture-focused second pass over a summarized session."""
     from .summarize import SummarySchemaError
@@ -276,11 +293,15 @@ def generate_architecture_brief(
         system_prompt = cfg.summarize.architecture.system_prompt.format(
             language=language,
             separator=JSON_SEPARATOR,
+            meeting_date=meeting_date or date.today().isoformat(),
+            active_initiatives=active_initiatives,
         )
     else:
         system_prompt = arch_skill.render_system(
             language=language,
             separator=JSON_SEPARATOR,
+            meeting_date=meeting_date or date.today().isoformat(),
+            active_initiatives=active_initiatives,
         )
     user_prompt = arch_skill.render_user(
         summary_md=summary_md,
@@ -451,6 +472,7 @@ def summarize_architecture_session(
     architecture_md, architecture_payload, response, retries, schema_errors = (
         generate_architecture_brief(
             client,
+            meeting_date=_date_from_session_id(session_id),
             cfg=cfg,
             language=language,
             transcript_md=transcript_md,

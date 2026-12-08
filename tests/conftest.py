@@ -59,6 +59,8 @@ def base_config(tmp_path: Path) -> Config:
     # tested separately) and never auto-trigger from summarize.
     cfg.export.obsidian.transcript_mode = "summary_only"
     cfg.export.obsidian.auto_on_summarize = False
+    # Existing golden tests pin the legacy task lines; structured has its own tests.
+    cfg.export.obsidian.task_format = "legacy"
     return cfg
 
 

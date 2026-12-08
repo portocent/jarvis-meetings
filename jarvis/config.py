@@ -702,6 +702,14 @@ class ObsidianExportConfig:
     # `- [ ]`.
     auto_check_others_tasks: bool = True
 
+    # "structured": action items carry [owner::] [kind::] 📅 🆔 fields and
+    # only your own tasks are checkboxes (others' are plain bullets, so
+    # `auto_check_others_tasks` is ignored). "legacy": the previous format.
+    task_format: str = "structured"
+
+    # Initiative notes (`Initiatives/<Name>.md`, `type: initiative`).
+    initiatives_subdir: str = "Initiatives"
+
 
 @dataclass
 class ExportConfig:

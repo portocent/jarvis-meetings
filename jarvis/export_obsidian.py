@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,9 +74,11 @@ from .obsidian.index import (
 )
 from .obsidian.managed import (
     _TASK_LINE_RE,
+    VaultLockTimeout,
     _managed_markers,
     _preserve_checked_states,
     _replace_managed_section,
+    vault_lock,
 )
 from .obsidian.paths import (
     ExportPaths,
@@ -84,6 +87,7 @@ from .obsidian.paths import (
     _safe_wikilink_text,
     resolve_paths,
 )
+from .obsidian.tasks_format import render_task_sections
 from .obsidian.wikilinks import (
     Participant,
     _embed_transcript,
@@ -455,8 +459,15 @@ def _render_action_items(
     actions: list[dict[str, Any]],
     lookup: dict[str, Participant],
     auto_check_others_tasks: bool = True,
+    task_format: str = "legacy",
+    session_id: str = "",
 ) -> str:
     r"""Render action items as Obsidian-Tasks-compatible checkboxes.
+
+    With ``task_format="structured"`` the lines come from
+    `tasks_format.render_task_sections`: own tasks stay under
+    ``## Action items``, other people's go to ``## Others' action items``.
+    The legacy text below describes the default format.
 
     Syntax: ``- [ ] <task> [due:: <date>] — [[Assignee]] `[ts]` ``.
     The ``[due:: ...]`` inline field is what the Tasks plugin reads, so
@@ -472,6 +483,12 @@ def _render_action_items(
     """
     if not actions:
         return ""
+    if task_format == "structured":
+        return render_task_sections(
+            actions, lookup, namespace="a", session_id=session_id,
+            mine_heading="## Action items",
+            others_heading="## Others' action items",
+        )
     parts = ["## Action items", ""]
     for a in actions:
         task = str(a.get("task") or "").strip()
@@ -505,6 +522,8 @@ def _render_architecture_section(
     architecture: dict[str, Any],
     architecture_md: str,
     lookup: dict[str, Participant],
+    task_format: str = "legacy",
+    session_id: str = "",
 ) -> str:
     """Render the architecture second-pass output into stable Obsidian markdown."""
     if not architecture:
@@ -574,7 +593,16 @@ def _render_architecture_section(
         parts.append("")
 
     tasks = _dict_items(architecture.get("architecture_tasks"))
-    if tasks:
+    if tasks and task_format == "structured":
+        section = render_task_sections(
+            tasks, lookup, namespace="aa", session_id=session_id,
+            mine_heading="### Architecture Tasks",
+            others_heading="### Others' architecture tasks",
+            assignee_key="owner", why_key="rationale",
+        )
+        if section:
+            parts.append(section)
+    elif tasks:
         parts.extend(["### Architecture Tasks", ""])
         for item in tasks:
             task = str(item.get("task") or "").strip()
@@ -679,6 +707,7 @@ def _render_meeting_note(
     people_catalog: dict[str, Person] | None = None,
     auto_check_others_tasks: bool = True,
     projects: list[str] | None = None,
+    task_format: str = "legacy",
 ) -> str:
     """Compose the full markdown body of one meeting note.
 
@@ -718,12 +747,15 @@ def _render_meeting_note(
         _render_participants_section(participants),
         _render_decisions(inputs.decisions, body_lookup),
         _render_action_items(
-            inputs.action_items, body_lookup, auto_check_others_tasks
+            inputs.action_items, body_lookup, auto_check_others_tasks,
+            task_format=task_format, session_id=inputs.session_id,
         ),
         _render_architecture_section(
             inputs.architecture,
             inputs.architecture_md,
             body_lookup,
+            task_format=task_format,
+            session_id=inputs.session_id,
         ),
         _render_bookmarks(inputs.bookmarks, body_lookup),
         _embed_transcript(transcript_linked, transcript_mode),
@@ -736,6 +768,7 @@ def _render_architecture_note(
     participants: list[Participant],
     people_catalog: dict[str, Person] | None = None,
     meeting_ref: str = "",
+    task_format: str = "legacy",
 ) -> str:
     """Compose a STANDALONE architecture note that links to its meeting.
 
@@ -753,6 +786,8 @@ def _render_architecture_note(
         inputs.architecture,
         inputs.architecture_md,
         body_lookup,
+        task_format=task_format,
+        session_id=inputs.session_id,
     )
     if not section.strip():
         return ""
@@ -1721,7 +1756,7 @@ class ExportResult:
     decisions_path: Path | None = None
 
 
-def export_session_to_obsidian(
+def _export_session_unlocked(
     cfg: Config,
     session_id: str,
     *,
@@ -1730,8 +1765,12 @@ def export_session_to_obsidian(
     people_path: Path | None = None,
     meeting_index: list[MeetingRef] | None = None,
     paths_override: ExportPaths | None = None,
+    meeting_only: bool = False,
 ) -> ExportResult:
-    """Export one session into the configured Obsidian vault.
+    """Export one session into the configured Obsidian vault (no lock; see wrapper).
+
+    ``meeting_only`` writes just the meeting note: the fallback when the
+    shared vault lock stays busy.
 
     Args:
         cfg: loaded Jarvis config (uses `cfg.export.obsidian` + `cfg.paths`).
@@ -1830,6 +1869,7 @@ def export_session_to_obsidian(
         auto_check_others_tasks=getattr(
             cfg.export.obsidian, "auto_check_others_tasks", True
         ),
+        task_format=_task_format(cfg),
     )
     meeting_path = _find_existing_meeting(
         paths.meetings_dir, inputs.session_id
@@ -1857,6 +1897,8 @@ def export_session_to_obsidian(
         meeting_path=meeting_path,
         vault_root=paths.vault_root,
     )
+    if meeting_only:
+        return result
 
     # People notes: one upsert per non-self participant of the session
     # we just exported. Each note shows ALL of that person's meetings
@@ -1885,6 +1927,8 @@ def export_session_to_obsidian(
             meetings_today,
             sessions_root,
             people_catalog=people_catalog,
+            task_format=_task_format(cfg),
+            me_name=cfg.speakers.me or "",
         )
         # The stats block lives in the Daily note, separate from the
         # meeting note's body, so it needs its own name lookup. Reuse
@@ -1994,7 +2038,7 @@ class ArchitectureExportResult:
     vault_root: Path = Path()
 
 
-def export_architecture_to_obsidian(
+def _export_architecture_unlocked(
     cfg: Config,
     session_id: str,
     *,
@@ -2048,6 +2092,7 @@ def export_architecture_to_obsidian(
     note_body = _render_architecture_note(
         inputs, participants, people_catalog,
         meeting_ref=existing_meeting.stem if existing_meeting else "",
+        task_format=_task_format(cfg),
     )
     if not note_body.strip():
         return ArchitectureExportResult(
@@ -2067,6 +2112,10 @@ def export_architecture_to_obsidian(
 
     note_path = paths.architecture_dir / _architecture_filename(inputs)
     try:
+        existing_note = (
+            note_path.read_text(encoding="utf-8") if note_path.exists() else ""
+        )
+        note_body = _preserve_checked_states(note_body, existing_note)
         note_path.write_text(note_body, encoding="utf-8")
     except OSError as e:
         raise ObsidianExportError(
@@ -2079,6 +2128,40 @@ def export_architecture_to_obsidian(
         skipped=False,
         vault_root=paths.vault_root,
     )
+
+
+def _task_format(cfg: Config) -> str:
+    value = getattr(cfg.export.obsidian, "task_format", "structured")
+    return value if value in ("structured", "legacy") else "structured"
+
+
+def export_session_to_obsidian(cfg: Config, session_id: str, **kwargs: Any) -> ExportResult:
+    """Export one session under the vault lock shared with Working Helper.
+
+    Waits for the lock, retries once, and if it is still busy writes only
+    the meeting note: the daily note, hubs, people, ledger and index (which
+    other writers also touch) wait for the next export.
+    """
+    for _attempt in range(2):
+        try:
+            with vault_lock():
+                return _export_session_unlocked(cfg, session_id, **kwargs)
+        except VaultLockTimeout:
+            continue
+    print(
+        f"⚠️  Vault lock busy: exported only the meeting note for {session_id}; "
+        "re-run --export-obsidian to refresh daily/topic/people notes.",
+        file=sys.stderr,
+    )
+    return _export_session_unlocked(cfg, session_id, meeting_only=True, **kwargs)
+
+
+def export_architecture_to_obsidian(
+    cfg: Config, session_id: str, **kwargs: Any
+) -> ArchitectureExportResult:
+    """Export a standalone architecture note under the shared vault lock."""
+    with vault_lock():
+        return _export_architecture_unlocked(cfg, session_id, **kwargs)
 
 
 # ---------- Batch export ----------

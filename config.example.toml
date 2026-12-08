@@ -902,6 +902,15 @@ proper_nouns = [
 # Default: false
 # auto_on_summarize = false
 
+# Task line format: "structured" (owner/kind/due/ID fields; only your own
+# tasks are checkboxes, others' are plain bullets) or "legacy".
+# Default: "structured"
+# task_format = "structured"
+
+# Initiative notes folder (`type: initiative`, read by Working Helper).
+# Default: "Initiatives"
+# initiatives_subdir = "Initiatives"
+
 # Topic → project mapping that drives the Projects/ hub notes. The
 # code default maps this installation's topics to: Customer Portal,
 # EDI-Bus, Automation & Tools, Operaciones & Gestión. Override individual

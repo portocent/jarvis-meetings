@@ -350,8 +350,10 @@ def summarize_session(
     )
 
     meeting_date = _date_from_session_id(session_id) or date.today().isoformat()
-    # Filled from Jarvis/Initiatives in F3 (Working Helper); empty until then.
-    active_initiatives_block = "(none)"
+    active_initiatives = _gather_active_initiatives(cfg)
+    active_initiatives_block = (
+        "\n".join(f"- {n}" for n in active_initiatives) if active_initiatives else "(none)"
+    )
 
     skill = load_skill("summarize", fallback_prompt=DEFAULT_SYSTEM_PROMPT)
     if cfg.summarize.system_prompt:
@@ -382,6 +384,8 @@ def summarize_session(
         max_retries=cfg.summarize.max_retries,
         printer=printer,
     )
+
+    _drop_unknown_initiatives(payload.action_items, active_initiatives)
 
     architecture_md = ""
     architecture_payload: _ArchitecturePayload | None = None
@@ -441,6 +445,9 @@ def summarize_session(
                     f"(summary is unaffected): {e}"
                 )
             else:
+                _drop_unknown_initiatives(
+                    architecture_payload.architecture_tasks, active_initiatives
+                )
                 if not _architecture_payload_has_content(architecture_payload):
                     _remove_architecture_outputs(session_dir, session_id)
                     architecture_md = ""
@@ -451,7 +458,7 @@ def summarize_session(
                     )
 
     _warn_topic_duplicates(cfg, list(payload.topics), printer)
-    topic_syntheses: tuple[dict[str, str], dict[str, str]] | None = None
+    topic_syntheses: tuple[dict[str, str], dict[str, str], dict[str, dict]] | None = None
     if cfg.summarize.topic_synthesis.enabled:
         synth_max_out = (
             cfg.summarize.topic_synthesis.max_output_tokens or max_out
@@ -871,6 +878,26 @@ def _parse_response(text: str) -> tuple[str, _Payload]:
     return summary, payload
 
 
+def _gather_active_initiatives(cfg: Config) -> list[str]:
+    """Active initiative names from the vault, or [] (never fails)."""
+    if not cfg.export.obsidian.enabled or not cfg.export.obsidian.vault_path:
+        return []
+    try:
+        from jarvis.export_obsidian import resolve_paths
+        from jarvis.obsidian.index import read_active_initiatives
+
+        return read_active_initiatives(resolve_paths(cfg))
+    except Exception:  # noqa: BLE001 — invalid vault path
+        return []
+
+
+def _drop_unknown_initiatives(items: list[Any], known: list[str]) -> None:
+    """An `initiative` the LLM did not copy from the list becomes None."""
+    for item in items:
+        if item.initiative not in known:
+            item.initiative = None
+
+
 def _write_outputs(
     session_dir: Path,
     session_id: str,
@@ -881,7 +908,7 @@ def _write_outputs(
     *,
     architecture_md: str = "",
     architecture_payload: _ArchitecturePayload | None = None,
-    topic_syntheses: tuple[dict[str, str], dict[str, str]] | None = None,
+    topic_syntheses: tuple[dict[str, str], dict[str, str], dict[str, dict]] | None = None,
 ) -> dict[str, Path]:
     """Persist all derived files atomically (write to tmp + rename)."""
     base = session_dir / session_id
@@ -929,7 +956,7 @@ def _write_outputs(
         architecture_outputs = {}
     topic_synthesis_outputs: dict[str, Path] = {}
     if topic_syntheses:
-        syntheses, assignments = topic_syntheses
+        syntheses, assignments, topic_state = topic_syntheses
         topic_synthesis_path = base.with_name(
             f"{session_id}.topic_synthesis.json"
         )
@@ -942,6 +969,13 @@ def _write_outputs(
             ) + "\n",
         )
         topic_synthesis_outputs = {"topic_synthesis": topic_synthesis_path}
+        if topic_state:
+            topic_state_path = base.with_name(f"{session_id}.topic_state.json")
+            _atomic_write_text(
+                topic_state_path,
+                json.dumps(topic_state, indent=2, ensure_ascii=False) + "\n",
+            )
+            topic_synthesis_outputs["topic_state"] = topic_state_path
     _atomic_write_text(
         metrics_path,
         json.dumps(asdict(metrics), indent=2, ensure_ascii=False) + "\n",

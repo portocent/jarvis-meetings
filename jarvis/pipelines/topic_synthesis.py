@@ -55,6 +55,31 @@ Rules for assignments:
 - Every topic must get exactly one assignment. When genuinely torn between two, pick the more specific fit; only fall back to the default project if none of the descriptions covers the topic at all.
 """
 
+STATE_FIELDS = ("avance", "decisiones", "bloqueos", "abierto", "esperando_a", "proximo_hito")
+
+STATE_REQUEST = """
+
+ALSO add a third key "state": one object per topic, keyed exactly like "topics", saying where that topic stands AFTER this meeting:
+"state": {"<Topic Name>": {"avance": F, "decisiones": F, "bloqueos": F, "abierto": F, "esperando_a": F, "proximo_hito": F}}
+where each F is {"text": "<one short sentence>", "source_ts": "<timestamp copied from MEETING DECISIONS or MEETING ACTION ITEMS>"} or null when this meeting said nothing about it.
+Use only what this meeting said about that topic; never invent. Write the text in the meeting's language. "esperando_a" names who we are waiting on and for what."""
+
+
+def _valid_state(obj: object) -> dict[str, dict[str, str] | None] | None:
+    """One topic's `state`, normalized; None when it does not validate."""
+    if not isinstance(obj, dict):
+        return None
+    out: dict[str, dict[str, str] | None] = {}
+    for f in STATE_FIELDS:
+        v = obj.get(f)
+        if v is None:
+            out[f] = None
+        elif isinstance(v, dict) and str(v.get("text") or "").strip():
+            out[f] = {"text": str(v["text"]).strip(), "source_ts": str(v.get("source_ts") or "")}
+        else:
+            return None
+    return out if any(out.values()) else None
+
 
 def read_existing_topic_synthesis(topic: str, topics_dir: Path) -> str:
     """Return the current synthesis prose of `Topics/<Topic>.md`, or ""."""
@@ -166,8 +191,9 @@ def generate_topic_syntheses(
     max_retries: int,
     printer: Callable[[str], None],
     meeting_ref: str = "",
-) -> tuple[dict[str, str], dict[str, str]]:
-    """Fold meeting content into syntheses and classify topics into projects."""
+) -> tuple[dict[str, str], dict[str, str], dict[str, dict]]:
+    """Fold meeting content into syntheses, classify topics into projects and
+    extract each topic's state (`{}` when the model gave none that validates)."""
     topic_skill = load_skill(
         "topic_synthesis", fallback_prompt=DEFAULT_TOPIC_SYNTHESIS_SYSTEM_PROMPT
     )
@@ -211,24 +237,27 @@ def generate_topic_syntheses(
         f"MEETING SUMMARY:\n{summary_md}\n\n"
         "MEETING DECISIONS:\n"
         f"{json.dumps([d.model_dump() for d in payload.decisions], ensure_ascii=False, indent=2)}\n\n"
+        "MEETING ACTION ITEMS:\n"
+        f"{json.dumps([a.model_dump() for a in payload.action_items], ensure_ascii=False, indent=2)}\n\n"
         "TOPICS TO UPDATE (one JSON entry per topic, keyed exactly):\n"
         + "\n\n".join(topic_blocks)
     )
 
-    prompt = user_prompt
     last_error: str | None = None
 
-    for attempt in range(max_retries + 1):
+    # One extra attempt without `state` once the normal retries run out, so
+    # the extra field never costs the synthesis itself.
+    for attempt, with_state in enumerate([True] * (max_retries + 1) + [False]):
+        prompt = user_prompt + (STATE_REQUEST if with_state else "")
         if attempt > 0:
             printer(
                 f"   ↻ Retry {attempt}/{max_retries} after topic-synthesis "
-                f"schema error..."
+                f"schema error{'' if with_state else ' (without state)'}..."
             )
             prompt = (
-                f"{user_prompt}\n\n--- IMPORTANT ---\nYour previous response "
+                f"{prompt}\n\n--- IMPORTANT ---\nYour previous response "
                 f"was invalid. Error: {last_error}\nReturn ONLY one JSON "
-                f'object: {{"topics": {{"<Topic Name>": "<prose>"}}, '
-                f'"assignments": {{"<Topic Name>": "<Project Name>"}}}}.'
+                f"object with the keys described above."
             )
 
         response = complete_with_transient_backoff(
@@ -258,6 +287,12 @@ def generate_topic_syntheses(
             for t in topics:
                 given = str(raw_assignments.get(t) or "")
                 assignments[str(t)] = given if given in known else default
+            raw_state = data.get("state") if with_state else None
+            state = {
+                str(t): st
+                for t, raw in (raw_state.items() if isinstance(raw_state, dict) else [])
+                if t in topics and (st := _valid_state(raw))
+            }
             root = paths.jarvis_root
             has_vault = str(root) not in {"", "."} and root.is_dir()
             known_notes = (
@@ -270,6 +305,7 @@ def generate_topic_syntheses(
                     if str(v).strip()
                 },
                 assignments,
+                state,
             )
         except Exception as e:  # noqa: BLE001
             last_error = str(e)[:300]
@@ -278,7 +314,7 @@ def generate_topic_syntheses(
 
     raise SummarySchemaError(
         f"Topic synthesis response failed schema validation after "
-        f"{max_retries + 1} attempt(s). Last error: {last_error}"
+        f"{max_retries + 2} attempt(s). Last error: {last_error}"
     )
 
 
@@ -293,7 +329,7 @@ def generate_topic_syntheses_best_effort(
     max_retries: int | None = None,
     printer: Callable[[str], None],
     meeting_ref: str = "",
-) -> tuple[dict[str, str], dict[str, str]] | None:
+) -> tuple[dict[str, str], dict[str, str], dict[str, dict]] | None:
     """Wrap `generate_topic_syntheses` to never fail the summary pipeline."""
     if not payload.topics:
         return None

@@ -723,10 +723,10 @@ proper_nouns = [
 # Default: true
 # enabled = true
 
-# Max tokens for the synthesis response. 0 = inherit the effective
-# summarize output cap.
-# Default: 0 (inherit)
-# max_output_tokens = 0
+# Max tokens for the synthesis response (prose + per-topic state).
+# 0 = inherit the effective summarize output cap.
+# Default: 6000
+# max_output_tokens = 6000
 
 # Override the synthesis system prompt. Empty = built-in default
 # (jarvis/pipelines/summarize.py::DEFAULT_TOPIC_SYNTHESIS_SYSTEM_PROMPT).

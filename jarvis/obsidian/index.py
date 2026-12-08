@@ -92,6 +92,28 @@ def _load_speakers_toml(path: Path) -> dict[str, str]:
     return out
 
 
+def read_active_initiatives(paths: Any) -> list[str]:
+    """Names of `Initiatives/*.md` notes whose frontmatter has
+    `type: initiative` and `status: active` (Working Helper creates them)."""
+    d = paths.initiatives_dir
+    if str(d) in {"", "."} or not d.is_dir():
+        return []
+    names: list[str] = []
+    for note in sorted(d.glob("*.md")):
+        try:
+            text = note.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not text.startswith("---"):
+            continue
+        front = text[3:].split("\n---", 1)[0]
+        if re.search(r"(?m)^type:\s*initiative\s*$", front) and re.search(
+            r"(?m)^status:\s*active\s*$", front
+        ):
+            names.append(note.stem)
+    return names
+
+
 def _format_hms(total_seconds: float) -> str:
     """Format seconds as `HH:MM:SS` (e.g. `00:20:34`)."""
     if total_seconds is None or total_seconds <= 0:

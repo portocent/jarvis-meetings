@@ -127,6 +127,7 @@ class SessionInputs:
     architecture: dict[str, Any] = field(default_factory=dict)
     bookmarks: list[dict[str, Any]] = field(default_factory=list)
     topics: list[str] = field(default_factory=list)              # raw strings, post-LLM
+    topic_state: dict[str, Any] = field(default_factory=dict)    # topic → state fields
     md_path: Path | None = None                                  # for transcript extraction
 
 
@@ -186,6 +187,7 @@ def _load_session_inputs(session_dir: Path, session_id: str) -> SessionInputs:
     inputs.speakers_map = _load_speakers_toml(speakers_path)
 
     inputs.topics = _load_session_topics(session_dir, session_id)
+    inputs.topic_state = _load_json_object(session_dir / f"{session_id}.topic_state.json")
 
     md_path = session_dir / f"{session_id}.md"
     if md_path.exists():
@@ -412,6 +414,44 @@ def _render_decisions(
         parts.append(" ".join(bits))
     parts.append("")
     return "\n".join(parts)
+
+
+_TOPIC_STATE_LABELS = (
+    ("avance", "Avance"),
+    ("decisiones", "Decisiones"),
+    ("bloqueos", "Bloqueos"),
+    ("abierto", "Abierto"),
+    ("esperando_a", "Esperando a"),
+    ("proximo_hito", "Próximo hito"),
+)
+
+
+def _render_topic_state(
+    state: dict[str, Any],
+    lookup: dict[str, Participant],
+    topics_subdir_enabled: bool,
+) -> str:
+    """Per-topic state extracted by the synthesis pass, in a managed block
+    that Working Helper reads to update each topic's state note."""
+    parts: list[str] = []
+    for topic, fields in state.items():
+        stem = _topic_filename_stem(str(topic))
+        if not stem or not isinstance(fields, dict):
+            continue
+        link = f"[[Topics/{stem}|{topic}]]" if topics_subdir_enabled else f"[[{stem}|{topic}]]"
+        lines = [f"### {link}"]
+        for key, label in _TOPIC_STATE_LABELS:
+            f = fields.get(key)
+            if isinstance(f, dict) and str(f.get("text") or "").strip():
+                ts = f" `[{f['source_ts']}]`" if f.get("source_ts") else ""
+                text = _wikilink_names_in_text(str(f["text"]).strip(), lookup)
+                lines.append(f"- **{label}:** {text}{ts}")
+        if len(lines) > 1:
+            parts.append("\n".join(lines))
+    if not parts:
+        return ""
+    start, end = _managed_markers("topic-state")
+    return f"{start}\n## Topic state\n\n" + "\n\n".join(parts) + f"\n{end}\n"
 
 
 def _render_bookmarks(
@@ -746,6 +786,7 @@ def _render_meeting_note(
         ),
         _render_participants_section(participants),
         _render_decisions(inputs.decisions, body_lookup),
+        _render_topic_state(inputs.topic_state, body_lookup, topics_subdir_enabled),
         _render_action_items(
             inputs.action_items, body_lookup, auto_check_others_tasks,
             task_format=task_format, session_id=inputs.session_id,

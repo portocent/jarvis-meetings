@@ -405,9 +405,9 @@ class TopicSynthesisConfig:
 
     enabled: bool = True
 
-    # Max tokens for the synthesis response. 0 = inherit the effective
-    # summarize output cap.
-    max_output_tokens: int = 0
+    # Max tokens for the synthesis response (prose + per-topic state).
+    # 0 = inherit the effective summarize output cap.
+    max_output_tokens: int = 6000
 
     # Override for the synthesis system prompt template. Empty = use the
     # built-in default in `jarvis.pipelines.summarize`.

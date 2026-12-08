@@ -1472,6 +1472,20 @@ not language.
       (`cli.py:2130-2133`); the live pass exists only as UX. The streaming
       and quality numbers describe two different engines and should not be
       compared or reported as one.
+- [ ] **Echo cancellation of the mic track using the system track as
+      reference** (noted 2026-12-04, after the first real Mac client test).
+      On a call played through the laptop speakers (no headset), the mic
+      also picks up the remote voices: they end up in both
+      `{sid}.mic.wav` and `{sid}.others.wav`, so diarization can attribute
+      other people's words to "you". We already record the clean far-end
+      signal through BlackHole, which is exactly the reference an AEC
+      needs. Run AEC (e.g. WebRTC AEC3 / speexdsp) on the mic track with
+      `others` as reference **on the server, before transcription** — the
+      Mac client stays unchanged. Needs: delay estimation between the two
+      tracks (Multi-Output drift compensation adds a variable offset),
+      a measurement on a speaker-vs-headset recording pair, and a guard so
+      headset sessions (no bleed) are not degraded. Workaround until then:
+      use a headset.
 
 ### 9.4 Explicitly not changing
 

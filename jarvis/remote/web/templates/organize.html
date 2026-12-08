@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Organizar{% endblock %}
+{% block main %}
+<h1>Organizar reuniones</h1>
+<p class="muted">Reuniones del vault sin workstream. Las series con el mismo título lo heredan solas; aquí quedan las que nadie ha decidido.
+Si varias no encajan pero comparten gente y propósito, el automático propone un workstream nuevo. Fusionar temas se sigue haciendo con <code>/organize-vault</code> en Claude Code.</p>
+
+{% if error %}<p class="warn">No se pudo leer el vault: {{ error }}</p>{% endif %}
+
+<div class="stepactions">
+{% if organizing %}
+  <p><span class="chip {{ organizing[0].state }}">{{ JOB_STATE_LABEL.get(organizing[0].state, organizing[0].state) }}</span>
+    Asignación automática en marcha.</p>
+  {% if organizing[0].state == 'running' %}<pre class="log" data-log-job="{{ organizing[0].id }}"></pre>{% endif %}
+{% elif unassigned and hubs %}
+  <form method="post" action="/organize/auto">
+    <button class="primary">Asignar automáticamente ({{ unassigned|length }})</button>
+  </form>
+  <span class="muted">Usa el mismo modelo que al resumir y reexporta las notas que cambian. Las que no encajen quedan abajo para que elijas.</span>
+{% endif %}
+{% if last and not organizing %}
+  <p class="muted">Último intento automático: {{ last.finished_at|dt }} · {{ JOB_STATE_LABEL.get(last.state, last.state) }}
+  {% if last.result %}· asignó {{ last.result.assigned }}{% if last.result.left %}; {{ last.result.left }} no encajaban con seguridad en ningún workstream existente (mira la columna «Automático»){% endif %}{% if suggestions %}, y propone {{ suggestions|length }} workstream{{ 's' if suggestions|length > 1 }} nuevo{{ 's' if suggestions|length > 1 }} (abajo){% endif %}.{% endif %}</p>
+  <details><summary>Ver log</summary><pre class="log" data-log-job="{{ last.id }}" data-once="1"></pre></details>
+{% endif %}
+</div>
+
+{% if suggestions %}
+<h2>Workstreams nuevos sugeridos</h2>
+<p class="muted">Revisa y corrige cualquier campo antes de crear.</p>
+<datalist id="people-all">{% for p in people_catalog %}<option value="{{ p.name }}">{% endfor %}</datalist>
+<script type="application/json" id="people-catalog">{{ people_catalog|tojson }}</script>
+<datalist id="cadences"><option value="weekly"><option value="biweekly"><option value="monthly"><option value="ad hoc"></datalist>
+{% for n, w in suggestions %}
+<section class="speaker">
+  <form method="post" action="/organize/create" class="wsform" data-confirm="¿Crear el workstream y asignarle las reuniones marcadas?">
+  <input type="hidden" name="n" value="{{ n }}">
+  <label>Nombre<input name="name" value="{{ w.name }}" required maxlength="80" autocomplete="off"></label>
+  <label>Proyecto<select name="project">
+    <option value="">— ninguno —</option>
+    {% for p in projects %}<option value="{{ p }}" {{ 'selected' if p == w.project }}>{{ p }}</option>{% endfor %}
+  </select></label>
+  <label>Propósito<textarea name="purpose" rows="4" maxlength="300">{{ w.purpose }}</textarea></label>
+  <div class="field">Personas
+    <div class="people" data-people-input>
+      <input type="hidden" name="core_people" value="{{ w.core_people|join(', ') }}">
+      <ul class="chips" aria-live="polite"></ul>
+      <input class="adder" list="people-all" placeholder="Añadir persona…" autocomplete="off" aria-label="Añadir persona">
+    </div>
+    <span class="muted hint">Elige de la lista para no duplicar personas. Un nombre que no esté en la lista se marca como <em>nueva</em>.</span>
+  </div>
+  <label>Cadencia<input name="cadence" value="{{ w.cadence }}" maxlength="40" list="cadences" autocomplete="off"></label>
+  <fieldset><legend>Reuniones</legend>
+    {% for sid in w.meetings %}<label class="check"><input type="checkbox" name="meeting" value="{{ sid }}" checked>
+      <a href="/session/{{ sid }}">{{ titles.get(sid, sid) }}</a> <span class="muted">{{ sid|sid_date }}</span></label>{% endfor %}
+  </fieldset>
+  <div class="formactions"><button class="primary">Crear y asignar</button></div>
+  </form>
+</section>
+{% endfor %}
+<p class="muted">Para fusionar temas o reorganizar a fondo, usa <code>/organize-vault</code>.</p>
+{% endif %}
+
+<h2>Sin workstream ({{ unassigned|length }})</h2>
+{% if unassigned %}
+<form method="post" action="/organize/assign" class="organize">
+<table class="jobs">
+<thead><tr><th>Fecha</th><th>Reunión</th><th>Participantes</th><th>Automático</th><th>Workstream</th></tr></thead>
+<tbody>
+{% for r in unassigned %}
+<tr>
+  <td>{{ r.session_id|sid_date }}</td>
+  <td><a href="/session/{{ r.session_id }}">{{ r.title }}</a></td>
+  <td class="muted">{{ r.participants|join(', ') }}</td>
+  {% set o = outcomes.get(r.session_id, '') %}
+  <td class="muted">{% if o == 'none' %}no encaja en ninguno
+    {% elif o.startswith('unsure:') %}dudoso: ¿{{ o[7:] }}?
+    {% elif o == 'no_summary' %}sin resumen
+    {% elif o.startswith('new:') %}<strong>nuevo workstream sugerido:</strong> {{ o[4:] }}
+    {% elif o %}{{ o }}{% else %}—{% endif %}</td>
+  <td>{% if r.session_id in pending %}<span class="chip queued">en cola</span>
+    {% else %}<select name="ws_{{ r.session_id }}">
+      <option value="">—</option>
+      {% for h in hubs %}<option value="{{ h }}">{{ h }}</option>{% endfor %}
+    </select>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody></table>
+<div class="formactions"><button class="primary">Guardar asignaciones</button></div>
+</form>
+{% else %}
+<p class="muted">Todo asignado.</p>
+{% endif %}
+
+<h2>Workstreams</h2>
+<ul class="inbox">
+{% for name, n in hubs.items() %}
+  <li><a href="/vault/{{ (ws_rel ~ '/' ~ name ~ '.md')|urlencode }}"><strong>{{ name }}</strong></a> <span class="muted">{{ n }} reuniones</span></li>
+{% else %}<li class="muted">No hay workstreams en el vault.</li>{% endfor %}
+</ul>
+{% endblock %}

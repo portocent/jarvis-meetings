@@ -233,3 +233,21 @@ def test_save_audio_device_names_quoting(tmp_path: Path):
     save_audio_device_names('Mic "Pro" 2ch', None, path=target)
     data, _ = load_config_file(target)
     assert data["audio"]["mic_device_name"] == 'Mic "Pro" 2ch'
+
+
+def test_macos_sources_unplugged_mic_falls_back_to_builtin(fake_devices, capsys):
+    sources = detect._macos_sources(
+        mic_override="Micrófono externo", monitor_override="BlackHole 2ch"
+    )
+    assert sources.mic_input == ":0"
+    assert sources.mic_device_name == "MacBook Pro Microphone"
+    assert "is not connected" in capsys.readouterr().out
+
+
+def test_macos_default_mic_prefers_builtin_over_iphone():
+    devices = [
+        detect.AVDevice(0, "BlackHole 2ch", "audio"),
+        detect.AVDevice(1, "Micrófono de iPhone", "audio"),
+        detect.AVDevice(2, "Micrófono del MacBook Air", "audio"),
+    ]
+    assert detect._macos_default_mic(devices) == ":2"

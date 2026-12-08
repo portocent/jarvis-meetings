@@ -775,6 +775,7 @@ def embed_session(
     *,
     segments: Iterable[Any] | None = None,
     embedder: VoiceEmbedder | None = None,
+    wav: Path | None = None,
 ) -> dict[str, np.ndarray]:
     """Compute one centroid per ``SPEAKER_XX`` for a session.
 
@@ -797,7 +798,35 @@ def embed_session(
     if not intervals:
         return {}
     emb = embedder or VoiceEmbedder(cfg)
-    return emb.embed_speakers(_others_wav(session_dir, session_id), intervals)
+    return emb.embed_speakers(wav or _others_wav(session_dir, session_id), intervals)
+
+
+def _archived_others_wav(cfg: Config, session_dir: Path, session_id: str) -> Path | None:
+    """Temporary 16 kHz mono WAV of an archived session's `others` track.
+
+    Sessions older than `audio_archive_after_days` keep their audio only as
+    Opus in the archive; without this, a rebuild would silently drop every
+    voice learned from them. Caller deletes the file. None = no audio.
+    """
+    import subprocess
+    import tempfile
+
+    from .commands.sessions import find_session_audio
+
+    src = find_session_audio(cfg, session_dir, session_id, "others")
+    if src is None or src.suffix == ".wav":
+        return None
+    fd, tmp = tempfile.mkstemp(prefix=f"{session_id}.others.", suffix=".wav")
+    os.close(fd)
+    out = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+         "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", tmp],
+        capture_output=True, stdin=subprocess.DEVNULL,
+    )
+    if out.returncode != 0:
+        Path(tmp).unlink(missing_ok=True)
+        return None
+    return Path(tmp)
 
 
 # ---------------------------------------------------------------------------
@@ -1119,6 +1148,7 @@ class LearnStats:
     skipped_no_mapping: int = 0
     skipped_no_wav: int = 0
     skipped_no_match: int = 0
+    sessions_from_archive: int = 0   # audio decoded from the Opus archive
 
 
 def _store_dir(cfg: Config) -> Path:
@@ -1203,13 +1233,20 @@ def learn_from_sessions(
             stats.skipped_no_mapping += 1
             continue
         wav = _others_wav(session_dir, session_id)
+        tmp_wav = None
         if not wav.exists() or wav.stat().st_size <= 44:
-            stats.skipped_no_wav += 1
-            continue
-
-        embeddings = embed_session(
-            session_dir, session_id, vcfg, embedder=embedder
-        )
+            tmp_wav = _archived_others_wav(cfg, session_dir, session_id)
+            if tmp_wav is None:
+                stats.skipped_no_wav += 1
+                continue
+            stats.sessions_from_archive += 1
+        try:
+            embeddings = embed_session(
+                session_dir, session_id, vcfg, embedder=embedder, wav=tmp_wav
+            )
+        finally:
+            if tmp_wav is not None:
+                tmp_wav.unlink(missing_ok=True)
         if not embeddings:
             stats.skipped_no_wav += 1
             continue

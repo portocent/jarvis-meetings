@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Etiquetar{% endblock %}
+{% block main %}
+<h1>Por etiquetar</h1>
+<p class="muted">Reuniones transcritas que esperan nombres. El resumen se lanza al guardar.</p>
+<ul class="inbox">
+{% for r in rows %}
+  <li><a href="/label/{{ r.id }}"><strong>{{ r.title or "Sin título" }}</strong></a>
+    <span class="muted">{{ r.id|sid_date }} · faltan {{ r.unresolved|length }} de {{ r.n_speakers }}</span></li>
+{% else %}<li class="muted">Nada pendiente.</li>{% endfor %}
+</ul>
+
+<h2>Huellas de voz</h2>
+<p class="muted">{{ n_voices }} personas tienen huella de voz. Al etiquetar, cada nombre confirmado ya mejora su huella; reconstruir solo hace falta después de corregir etiquetas antiguas.</p>
+{% if learning %}
+  <p><span class="chip {{ learning[0].state }}">{{ JOB_STATE_LABEL.get(learning[0].state, learning[0].state) }}</span> Reconstruyendo huellas…</p>
+  {% if learning[0].state == 'running' %}<pre class="log" data-log-job="{{ learning[0].id }}"></pre>{% endif %}
+{% else %}
+<form method="post" action="/voices/learn" data-confirm="¿Reconstruir todas las huellas de voz a partir de todas las sesiones etiquetadas? Usa la GPU y puede tardar un rato. Si alguna persona fuera a perder su huella, no se guarda nada.">
+  <button>Reconstruir huellas de voz</button>
+</form>
+{% endif %}
+{% if last_learn and not learning %}
+<p class="muted">Última vez: {{ last_learn.finished_at|dt }} · {{ JOB_STATE_LABEL.get(last_learn.state, last_learn.state) }}
+{% if last_learn.result.people is defined %}· {{ last_learn.result.people }} personas (antes {{ last_learn.result.before }}), {{ last_learn.result.sessions_used }} sesiones ({{ last_learn.result.from_archive }} del archivo){% elif last_learn.error %}· {{ last_learn.error }}{% endif %}</p>
+<details><summary>Ver log</summary><pre class="log" data-log-job="{{ last_learn.id }}" data-once="1"></pre></details>
+{% endif %}
+{% endblock %}

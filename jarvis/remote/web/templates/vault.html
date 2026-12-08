@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block bodyattrs %}{% endblock %}
+{% block title %}{{ name or "Vault" }}{% endblock %}
+{% block main %}
+<form class="searchform" action="/vault/_search" method="get">
+  <input name="q" value="{{ q }}" placeholder="Buscar en el vault">
+  <button>Buscar</button>
+</form>
+<div class="vault-layout">
+  <aside class="vault-tree">{{ tree|safe }}</aside>
+  <section>
+  {% if mode == 'note' %}
+    <p class="muted">{{ folder }}</p>
+    <article class="note">
+      {% if frontmatter %}<table class="frontmatter">{% for k, v in frontmatter %}<tr><th>{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>{% endif %}
+      {{ body|safe }}
+    </article>
+    {% if backlinks %}<div class="backlinks"><strong>Enlaces entrantes</strong><ul>{% for b in backlinks %}<li><a href="{{ b.url }}">{{ b.name }}</a></li>{% endfor %}</ul></div>{% endif %}
+  {% elif mode == 'search' %}
+    <h1>Resultados para “{{ q }}”</h1>
+    <ul class="inbox">{% for hit in hits %}<li><div><a href="{{ hit.url }}"><strong>{{ hit.name }}</strong></a> <span class="muted">{{ hit.folder }}</span><div class="muted">{{ hit.snippet }}</div></div></li>{% else %}<li class="muted">Sin resultados.</li>{% endfor %}</ul>
+  {% else %}
+    <p class="muted">Elige una nota a la izquierda.</p>
+  {% endif %}
+  </section>
+</div>
+{% endblock %}

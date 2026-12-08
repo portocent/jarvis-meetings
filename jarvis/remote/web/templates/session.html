@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ s.title or s.id }}{% endblock %}
+{% block main %}
+<h1>{{ s.title or "Sin título" }}</h1>
+<p class="muted">{{ s.id }} · {{ s.id|sid_date }}{% if s.duration_s %} · {{ s.duration_s|dur }}{% endif %}{% if s.language %} · {{ s.language }}{% endif %} · origen: {{ s.origin }}</p>
+
+{% if not exists %}<p class="warn">La carpeta de esta sesión no existe en el servidor.</p>{% endif %}
+
+<form method="post" action="/session/{{ s.id }}/action" class="inline">
+  <input type="hidden" name="action" value="set_title">
+  <input name="title" value="{{ s.title }}" placeholder="Título de la reunión" maxlength="300">
+  <button>Cambiar título</button>
+</form>
+
+<h2>Pasos</h2>
+<div class="steps">
+{% for st in STEPS %}{% set v = s.steps[st] %}
+  <div class="step">
+    <div class="stephead"><span class="stepname">{{ STEP_LABEL[st] }}</span> <span class="chip {{ v }}">{{ STATE_LABEL.get(v, v) }}</span></div>
+    <div class="stepactions">
+    {% if st == 'transcribe' %}
+      <form method="post" action="/session/{{ s.id }}/action" data-confirm="{{ 'Retranscribir borra los nombres asignados (quedan en una copia .bak) y deja etiquetado y resumen desactualizados. ¿Continuar?' if s.steps.label in ('done','waiting') else '' }}">
+        <input type="hidden" name="action" value="transcribe"><button>{{ 'Retranscribir' if v == 'done' else 'Transcribir' }}</button></form>
+    {% elif st == 'label' %}
+      {% if s.steps.transcribe == 'done' and s.n_speakers %}<a class="button" href="/label/{{ s.id }}">{{ 'Etiquetar' if v == 'waiting' else 'Cambiar nombres' }}</a>{% endif %}
+      {% if s.unresolved %}<span class="muted">faltan: {{ s.unresolved|join(', ') }}</span>{% endif %}
+    {% elif st == 'summarize' %}
+      {% if s.steps.transcribe == 'done' %}<form method="post" action="/session/{{ s.id }}/action"><input type="hidden" name="action" value="summarize"><button>{{ 'Relanzar resumen' if v in ('done','stale','failed') else 'Resumir' }}</button></form>{% endif %}
+    {% elif st == 'export' %}
+      {% if s.steps.summarize in ('done','stale') %}<form method="post" action="/session/{{ s.id }}/action"><input type="hidden" name="action" value="export"><button>Reexportar</button></form>{% endif %}
+    {% endif %}
+    </div>
+  </div>
+{% endfor %}
+</div>
+
+{% if s.active %}
+<h2>En marcha</h2>
+{% for j in s.active %}
+  <div class="job">
+    <span class="chip {{ j.state }}">{{ JOB_STATE_LABEL.get(j.state, j.state) }}</span> {{ ACTION_LABEL.get(j.action, j.action) }}
+    {% if j.state == 'running' %}· {{ j.started_at|elapsed }}{% endif %}
+    <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline" data-confirm="¿Cancelar {{ ACTION_LABEL.get(j.action, j.action) }}?"><button class="danger">Cancelar</button></form>
+    {% if j.state == 'running' %}<pre class="log" data-log-job="{{ j.id }}"></pre>{% endif %}
+  </div>
+{% endfor %}
+{% endif %}
+
+{% if audio.mic or audio.others %}
+<h2>Audio</h2>
+{% if audio.mic %}<p>Tú (mic)<br><audio controls preload="none" src="/session/{{ s.id }}/audio/mic"></audio></p>{% endif %}
+{% if audio.others %}<p>Otros<br><audio controls preload="none" src="/session/{{ s.id }}/audio/others"></audio></p>{% endif %}
+{% endif %}
+
+{% if summary %}
+<h2>Resumen</h2>
+<pre class="summary">{{ summary }}</pre>
+{% endif %}
+
+<h2>Historial de trabajos</h2>
+<table class="jobs">
+<thead><tr><th>#</th><th>Acción</th><th>Estado</th><th>Inicio</th><th>Fin</th><th>Origen</th><th>Log</th></tr></thead>
+<tbody>
+{% for j in jobs %}
+<tr>
+  <td>{{ j.id }}</td><td>{{ ACTION_LABEL.get(j.action, j.action) }}{% if j.attempt > 1 %} (intento {{ j.attempt }}){% endif %}</td>
+  <td><span class="chip {{ j.state }}">{{ JOB_STATE_LABEL.get(j.state, j.state) }}</span>{% if j.error %}<div class="err">{{ j.error }}</div>{% endif %}</td>
+  <td>{{ j.started_at|dt }}</td><td>{{ j.finished_at|dt }}</td><td>{{ j.requested_by }}</td>
+  <td><details><summary>ver</summary><pre class="log" data-log-job="{{ j.id }}" data-once="1"></pre></details></td>
+</tr>
+{% else %}<tr><td colspan="7" class="muted">Sin trabajos registrados (sesión anterior al servidor).</td></tr>
+{% endfor %}
+</tbody></table>
+
+<h2>Borrar</h2>
+{% if s.active|selectattr('state', 'equalto', 'running')|list %}
+<p class="muted">Hay un trabajo en marcha: cancélalo antes de borrar la sesión.</p>
+{% else %}
+<form method="post" action="/session/{{ s.id }}/delete" data-confirm="¿Borrar la sesión {{ s.title or s.id }}? Desaparece del panel y de la cola, y el Mac borrará su copia. Los archivos van a la papelera del servidor (.trash); la nota de Obsidian, si se exportó, no se toca.">
+  <button class="danger">Borrar sesión</button>
+</form>
+{% endif %}
+{% endblock %}

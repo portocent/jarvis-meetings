@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block bodyattrs %}{% endblock %}
+{% block title %}Etiquetar · {{ s.title or s.id }}{% endblock %}
+{% block main %}
+<h1>Etiquetar: {{ s.title or "Sin título" }}</h1>
+<p class="muted">{{ s.id|sid_date }} · Escucha los fragmentos y escribe quién habla. Si no puedes identificar a alguien, o un grupo mezcla varias voces, pulsa <code>Unknown</code>.</p>
+{% if s.steps.label in ('queued','running') %}<p class="warn">Guardando etiquetas… (trabajo en la cola)</p>{% endif %}
+{% if not has_others_audio %}<p class="warn">No hay audio de "otros" en el servidor; los fragmentos no se pueden reproducir.</p>{% endif %}
+
+<datalist id="people">{% for p in people %}<option value="{{ p }}">{% endfor %}</datalist>
+
+<form method="post" action="/label/{{ s.id }}" class="labelform">
+{% for sp in speakers %}
+  <section class="speaker {{ 'named' if sp.name }}">
+    <div class="sphead">
+      <strong>{{ sp.id }}</strong>
+      <span class="muted">{{ sp.n_segments }} intervenciones · {{ '%.1f'|format(sp.talk_min) }} min</span>
+    </div>
+    {% if sp.sample %}<p class="sample">“{{ sp.sample }}”</p>{% endif %}
+    <div class="nameline">
+      <input name="name_{{ sp.id }}" value="{{ sp.name }}" list="people" placeholder="{{ 'Grupo sin asignar (opcional)' if sp.unknown_cluster else 'Nombre' }}" autocomplete="off">
+      {% if sp.suggestion %}
+        <button type="button" class="suggest {{ 'strong' if sp.suggestion.strong }}" data-fill="name_{{ sp.id }}" data-value="{{ sp.suggestion.name }}">¿{{ sp.suggestion.name }}? ({{ '%.2f'|format(sp.suggestion.score) }})</button>
+      {% endif %}
+      <button type="button" class="suggest unknown" data-fill="name_{{ sp.id }}" data-value="Unknown" title="No se puede identificar a esta persona, o el grupo mezcla varias voces">Unknown</button>
+    </div>
+    <details {{ 'open' if not sp.name }}>
+      <summary>Fragmentos ({{ sp.fragments|length }})</summary>
+      <ol class="frags">
+      {% for f in sp.fragments %}
+        <li><audio controls preload="none" src="/label/{{ s.id }}/clip/{{ sp.id }}/{{ f.n }}"></audio>
+          <span class="muted">{{ '%d:%02d'|format(f.start // 60, f.start % 60) }}</span> {{ f.text }}</li>
+      {% endfor %}
+      </ol>
+    </details>
+  </section>
+{% else %}
+  <p class="muted">No hay hablantes que etiquetar en esta sesión.</p>
+{% endfor %}
+  <div class="formactions">
+    <button name="do" value="save" class="primary">Guardar y resumir</button>
+    <button name="do" value="later">Guardar para luego</button>
+    <button name="do" value="skip" class="quiet">Resumir sin etiquetar</button>
+  </div>
+</form>
+{% endblock %}

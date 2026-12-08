@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Jarvis{% endblock %} · Jarvis</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body data-version="{{ version }}" {% block bodyattrs %}data-autorefresh="1"{% endblock %}>
+<header class="top">
+  <a class="brand" href="/">Jarvis</a>
+  <nav>
+    <a href="/" class="{{ 'on' if nav == 'panel' }}">Panel</a>
+    <a href="/label" class="{{ 'on' if nav == 'label' }}">Etiquetar</a>
+    <a href="/organize" class="{{ 'on' if nav == 'organize' }}">Organizar</a>
+    <a href="/queue" class="{{ 'on' if nav == 'queue' }}">Cola</a>
+    <a href="/vault/" class="{{ 'on' if nav == 'vault' }}">Vault</a>
+  </nav>
+  <div class="qstate">
+    {% if paused %}<span class="chip failed">cola en pausa</span>{% endif %}
+    {% if running %}<span class="chip running">▶ {{ ACTION_LABEL.get(running.action, running.action) }} · {{ running.started_at|elapsed }}</span>{% endif %}
+    {% if n_queued %}<span class="chip queued">{{ n_queued }} en cola</span>{% endif %}
+  </div>
+</header>
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

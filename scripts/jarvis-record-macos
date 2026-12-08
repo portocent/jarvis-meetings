@@ -109,6 +109,11 @@ if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
     # shellcheck disable=SC1090
     [[ -f "$DEVICES_ENV" ]] && set -a && . "$DEVICES_ENV" && set +a
 
+    # The terminal opens in $HOME; the `$PYBIN -c` checks below import the
+    # `jarvis` package from the repo (the venv does not install it), so run
+    # from the repo root. jarvis-cli does the same cd on its own.
+    cd "$REPO_ROOT" || exit 1
+
     # Transcription backend by architecture:
     #   Apple Silicon → MLX on the M-series GPU. Intel → CPU int8.
     if [[ "$(uname -m)" == "arm64" ]]; then
@@ -123,6 +128,20 @@ if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
         --diarize whisperx
         "${BACKEND_FLAGS[@]}"
     )
+
+    # Client-server mode: with `[client] server_url` in config.toml, record
+    # only and let jarvis-server (the GPU PC) transcribe, label and summarize.
+    # JARVIS_LOCAL=1 forces the old all-local flow.
+    REMOTE=0
+    if [[ "${JARVIS_LOCAL:-0}" != "1" && -x "$PYBIN" ]] && "$PYBIN" -c "
+import sys
+from jarvis.remote.settings import load_client_settings, _section
+sys.exit(0 if _section('client', None).get('server_url') else 1)
+" 2>/dev/null; then
+        REMOTE=1
+        JARVIS_CMD=("$JARVIS_CLI" --no-confirm --record-only)
+        echo "📡 Client mode: the recording goes to the Jarvis server for processing."
+    fi
     # Mic-only fallback when no virtual loopback exists on the system
     # (devices themselves come from config.toml by NAME). Uses the shared
     # Python parser instead of the old bash avfoundation parsing.
@@ -154,7 +173,10 @@ print('yes' if any(is_virtual_monitor(d.name) for d in list_avfoundation_devices
     "${JARVIS_CMD[@]}" --session-id-file "$_sid_file"
     ec=$?
 
-    if (( ec == 0 )); then
+    if (( ec == 0 && REMOTE == 1 )); then
+        echo
+        echo "🏷️  Label speakers and follow progress in the web panel (jarvis-client open)."
+    elif (( ec == 0 )); then
         sid="$(cat "$_sid_file" 2>/dev/null || true)"
         if [[ -z "$sid" ]]; then
             echo "⚠️  jarvis-cli did not report its session id (--session-id-file);"

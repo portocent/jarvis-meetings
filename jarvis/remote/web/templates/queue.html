@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Cola{% endblock %}
+{% block main %}
+<h1>Cola</h1>
+<form method="post" action="/queue/{{ 'resume' if paused else 'pause' }}" class="inline">
+  <button>{{ 'Reanudar la cola' if paused else 'Pausar la cola' }}</button>
+  <span class="muted">{{ 'En pausa: el trabajo en curso termina, pero no empieza ninguno nuevo.' if paused else 'Un trabajo a la vez; los de mayor prioridad primero.' }}</span>
+</form>
+
+<h2>En curso</h2>
+{% for j in running_jobs %}
+  <div class="job">
+    {% if j.session_id == "vault" %}<a href="/organize">Vault</a>{% else %}<a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a>{% endif %} · {{ ACTION_LABEL.get(j.action, j.action) }} · {{ j.started_at|elapsed }}
+    <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline" data-confirm="¿Cancelar el trabajo en curso?"><button class="danger">Cancelar</button></form>
+    <pre class="log" data-log-job="{{ j.id }}"></pre>
+  </div>
+{% else %}<p class="muted">Nada en curso.</p>{% endfor %}
+
+<h2>En espera ({{ queued|length }})</h2>
+<table class="jobs">
+<thead><tr><th>#</th><th>Sesión</th><th>Acción</th><th>Prioridad</th><th></th></tr></thead>
+<tbody>
+{% for j in queued %}
+<tr>
+  <td>{{ loop.index }}</td>
+  <td>{% if j.session_id == "vault" %}<a href="/organize">Vault</a>{% else %}<a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a>{% endif %}</td>
+  <td>{{ ACTION_LABEL.get(j.action, j.action) }}</td><td>{{ j.priority }}</td>
+  <td class="nowrap">
+    <form method="post" action="/jobs/{{ j.id }}/up" class="inline"><button title="Subir">▲</button></form>
+    <form method="post" action="/jobs/{{ j.id }}/down" class="inline"><button title="Bajar">▼</button></form>
+    <form method="post" action="/jobs/{{ j.id }}/cancel" class="inline"><button class="danger">Quitar</button></form>
+  </td>
+</tr>
+{% else %}<tr><td colspan="5" class="muted">La cola está vacía.</td></tr>{% endfor %}
+</tbody></table>
+
+<h2>Últimos trabajos</h2>
+<table class="jobs">
+<thead><tr><th>#</th><th>Sesión</th><th>Acción</th><th>Estado</th><th>Fin</th></tr></thead>
+<tbody>
+{% for j in history %}
+<tr><td>{{ j.id }}</td><td>{% if j.session_id == "vault" %}<a href="/organize">Vault</a>{% else %}<a href="/session/{{ j.session_id }}">{{ j.session_id|sid_date }}</a>{% endif %}</td>
+<td>{{ ACTION_LABEL.get(j.action, j.action) }}</td>
+<td><span class="chip {{ j.state }}">{{ JOB_STATE_LABEL.get(j.state, j.state) }}</span>{% if j.error %}<div class="err">{{ j.error }}</div>{% endif %}</td>
+<td>{{ j.finished_at|dt }}</td></tr>
+{% endfor %}
+</tbody></table>
+{% endblock %}

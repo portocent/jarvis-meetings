@@ -618,6 +618,7 @@ class ObsidianExportConfig:
         "PT&I Security": "Customer Portal",
         "Kickoff Deck Refinement": "Customer Portal",
         "Premier Partner Program": "Customer Portal",
+        "UI-UX Alignment": "Customer Portal",
         # ERP / ESB
         "ERP Release Management": "EDI-Bus",
         "NetSuite Integration": "EDI-Bus",
@@ -630,7 +631,6 @@ class ObsidianExportConfig:
         "SureTax Integration": "EDI-Bus",
         "Revenue Recognition": "EDI-Bus",
         "Deferred Revenue Corrections": "EDI-Bus",
-        "Invoice Process Improvements": "EDI-Bus",
         "Salesforce Winter Upgrade": "EDI-Bus",
         "Timestamp Handling": "EDI-Bus",
         "Real-time Processing": "EDI-Bus",

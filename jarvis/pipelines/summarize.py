@@ -31,6 +31,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,7 @@ from ..llm import (
     make_client,
 )
 from ..skills import load_skill
-from ..storage import resolve_session_dir
+from ..storage import _date_from_session_id, resolve_session_dir
 from .architecture import (
     DEFAULT_ARCHITECTURE_SYSTEM_PROMPT,
     ArchitectureResult,
@@ -64,6 +65,7 @@ from .architecture import (
     write_architecture_outputs as _write_architecture_outputs,
 )
 from .retries import complete_with_transient_backoff as _complete_with_transient_backoff
+from .task_fields import _TaskFields
 from .topic_synthesis import (
     generate_topic_syntheses_best_effort as _generate_topic_syntheses_best_effort,
 )
@@ -88,7 +90,7 @@ class _Decision(BaseModel):
     source_ts: str | None = None
 
 
-class _ActionItem(BaseModel):
+class _ActionItem(_TaskFields):
     id: str
     task: str
     assignee: str | None = None
@@ -186,7 +188,11 @@ OUTPUT FORMAT (STRICT — follow exactly):
       "assignee": "Speaker name responsible OR null",
       "due": "Explicit due date if mentioned (free text) OR null",
       "source_ts": "Timestamp HH:MM:SS from the transcript OR null",
-      "source_speaker": "Speaker who proposed the action OR null"
+      "source_speaker": "Speaker who proposed the action OR null",
+      "owed_to": "Speaker the result is delivered to OR null",
+      "due_date": "YYYY-MM-DD resolved against the meeting date OR null",
+      "effort": "quick OR normal",
+      "initiative": "One name copied from ACTIVE INITIATIVES OR null"
     }}
   ],
   "topics": ["Short topic label", "Another topic"]
@@ -200,6 +206,21 @@ RULES:
 - Do NOT add any text after the JSON object.
 - Do NOT wrap the JSON in ```code fences```.
 - Generate sequential ids: d1, d2, ... for decisions; a1, a2, ... for action items.
+
+ACTION ITEM FIELDS:
+- The meeting date is {meeting_date}. "due_date" is an absolute ISO date
+  (YYYY-MM-DD) resolved against it ("Friday" → the next Friday on or after
+  the meeting date). If no date was said, use null. Never write relative
+  text in "due_date"; free text still goes in "due".
+- "owed_to": who receives the result (who asked for it or is waiting on
+  it), exactly as labelled in the transcript, OR null.
+- "effort": "quick" when it takes 10 minutes or less (send an email,
+  request access, share a link, open a PR); otherwise "normal".
+- "initiative": copy a name verbatim from ACTIVE INITIATIVES when the
+  task clearly belongs to it; otherwise null.
+
+ACTIVE INITIATIVES (one per line):
+{active_initiatives}
 
 TOPICS:
 - Extract 3 to 5 topics that capture the *themes* of the meeting
@@ -328,18 +349,26 @@ def summarize_session(
         else "(none yet — invent fresh topics that follow the rules above)"
     )
 
+    meeting_date = _date_from_session_id(session_id) or date.today().isoformat()
+    # Filled from Jarvis/Initiatives in F3 (Working Helper); empty until then.
+    active_initiatives_block = "(none)"
+
     skill = load_skill("summarize", fallback_prompt=DEFAULT_SYSTEM_PROMPT)
     if cfg.summarize.system_prompt:
         system_prompt = cfg.summarize.system_prompt.format(
             language=language,
             separator=JSON_SEPARATOR,
             existing_topics=existing_topics_block,
+            meeting_date=meeting_date,
+            active_initiatives=active_initiatives_block,
         )
     else:
         system_prompt = skill.render_system(
             language=language,
             separator=JSON_SEPARATOR,
             existing_topics=existing_topics_block,
+            meeting_date=meeting_date,
+            active_initiatives=active_initiatives_block,
         )
     user_prompt = skill.render_user(transcript_md=transcript_md) or _USER_PROMPT_TEMPLATE.format(
         transcript_md=transcript_md
@@ -392,6 +421,8 @@ def summarize_session(
                     arch_schema_errors,
                 ) = _generate_architecture_brief(
                     client,
+                    meeting_date=meeting_date,
+                    active_initiatives=active_initiatives_block,
                     cfg=cfg,
                     language=language,
                     transcript_md=transcript_md,

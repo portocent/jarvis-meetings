@@ -175,6 +175,8 @@ _EXPORT_OBSIDIAN_KEYS: dict[str, Any] = {
     "architecture_subdir": str,
     "transcript_mode": str,
     "auto_on_summarize": bool,
+    "task_format": str,
+    "initiatives_subdir": str,
 }
 
 # Required fields for `[llm.presets.<name>]`; `description` and
@@ -869,6 +871,10 @@ proper_nouns = [
 # with the exact recovery command.
 # Default: false
 # auto_on_summarize = true
+
+# Task lines: "structured" (owner/kind/due/ID fields; only your own
+# tasks are checkboxes) or "legacy" (the previous format).
+# task_format = "structured"
 """
 
 

@@ -10,6 +10,8 @@ model_settings:
 parameters:
   - language
   - separator
+  - meeting_date
+  - active_initiatives
 user_template: |
   Analyze this meeting for architecture-relevant content.
 
@@ -95,7 +97,12 @@ OUTPUT FORMAT (STRICT — follow exactly):
       "evidence": "explicit OR inferred",
       "owner": "Speaker name OR null",
       "due": "Explicit due date if mentioned OR null",
-      "source_ts": "Timestamp HH:MM:SS OR null"
+      "source_ts": "Timestamp HH:MM:SS OR null",
+      "source_speaker": "Speaker who asked for the task OR null",
+      "owed_to": "Speaker the result is delivered to OR null",
+      "due_date": "YYYY-MM-DD resolved against the meeting date OR null",
+      "effort": "quick OR normal",
+      "initiative": "One name copied from ACTIVE INITIATIVES OR null"
     }
   ],
   "risks": [
@@ -128,3 +135,10 @@ RULES:
 - Use sequential ids with prefixes: at, ad, aa, ar, aq.
 - Do NOT wrap the JSON in ```code fences```.
 - Do NOT add text after the JSON object.
+- Architecture tasks: the meeting date is {meeting_date}. "due_date" is an
+  absolute YYYY-MM-DD resolved against it, or null (never relative text).
+  "effort" is "quick" for 10 minutes or less, else "normal". "initiative"
+  is copied verbatim from ACTIVE INITIATIVES, or null.
+
+ACTIVE INITIATIVES (one per line):
+{active_initiatives}

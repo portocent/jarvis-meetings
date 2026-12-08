@@ -11,6 +11,8 @@ parameters:
   - language
   - separator
   - existing_topics
+  - meeting_date
+  - active_initiatives
 user_template: |
   Meeting transcript follows. Produce the summary and the JSON as instructed.
 
@@ -50,7 +52,11 @@ OUTPUT FORMAT (STRICT — follow exactly):
       "assignee": "Speaker name responsible OR null",
       "due": "Explicit due date if mentioned (free text) OR null",
       "source_ts": "Timestamp HH:MM:SS from the transcript OR null",
-      "source_speaker": "Speaker who proposed the action OR null"
+      "source_speaker": "Speaker who proposed the action OR null",
+      "owed_to": "Speaker the result is delivered to OR null",
+      "due_date": "YYYY-MM-DD resolved against the meeting date OR null",
+      "effort": "quick OR normal",
+      "initiative": "One name copied from ACTIVE INITIATIVES OR null"
     }
   ],
   "topics": ["Short topic label", "Another topic"]
@@ -64,6 +70,21 @@ RULES:
 - Do NOT add any text after the JSON object.
 - Do NOT wrap the JSON in ```code fences```.
 - Generate sequential ids: d1, d2, ... for decisions; a1, a2, ... for action items.
+
+ACTION ITEM FIELDS:
+- The meeting date is {meeting_date}. "due_date" is an absolute ISO date
+  (YYYY-MM-DD) resolved against it ("Friday" → the next Friday on or after
+  the meeting date). If no date was said, use null. Never write relative
+  text in "due_date"; free text still goes in "due".
+- "owed_to": who receives the result (who asked for it or is waiting on
+  it), exactly as labelled in the transcript, OR null.
+- "effort": "quick" when it takes 10 minutes or less (send an email,
+  request access, share a link, open a PR); otherwise "normal".
+- "initiative": copy a name verbatim from ACTIVE INITIATIVES when the
+  task clearly belongs to it; otherwise null.
+
+ACTIVE INITIATIVES (one per line):
+{active_initiatives}
 
 TOPICS:
 - Extract 3 to 5 topics that capture the *themes* of the meeting

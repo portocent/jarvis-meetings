@@ -35,6 +35,15 @@ RUN uv pip install --python /opt/venv/bin/python -r /tmp/base.lock \
 RUN /opt/venv/bin/python -c "import nltk; nltk.download('punkt_tab', download_dir='/usr/share/nltk_data', quiet=True)" \
     && chmod -R a+rX /usr/share/nltk_data
 
+# Parakeet, the default ASR ([diarize.whisperx] asr), in its own venv:
+# onnxruntime-gpu clashes with the CPU onnxruntime faster-whisper needs.
+# It has no CUDA wheels of its own; the runner lends it torch's (CUDA 12),
+# so onnxruntime-gpu stays on 1.23.2, built for CUDA 12 (1.32 wants CUDA 13).
+RUN uv venv --python 3.13 /opt/parakeet-venv \
+    && uv pip install --python /opt/parakeet-venv/bin/python \
+        "onnx-asr[gpu,hub]==0.13.0" "onnxruntime-gpu==1.23.2" \
+    && chmod -R a+rX /opt/parakeet-venv
+
 # Code layer: a few MB, rebuilt on every code change.
 WORKDIR /app
 COPY pyproject.toml README.md jarvis-cli ./

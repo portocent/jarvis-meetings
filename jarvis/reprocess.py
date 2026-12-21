@@ -326,6 +326,7 @@ def reprocess_session_with_whisperx(
         "reprocessed_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "reprocessed_with": "whisperx",
         "model": effective_model,
+        "asr": diarizer.last_asr or f"whisper-{effective_model}",
         "device": effective_device,
         "compute_type": effective_compute,
     }

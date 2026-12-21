@@ -56,3 +56,15 @@ class TestAssignWords:
 
     def test_no_turns_leaves_no_speaker(self):
         assert assign_words([("x", "S0", 0.0, 1.0)], []) == [("x", None, 0.0, 1.0)]
+
+
+def test_silver_pieces_cut_in_the_longest_nearby_silence():
+    import sys
+    sys.path.insert(0, "tools")
+    from silver_reference import bucket, cut_points
+
+    spans = [(0, 290), (295, 300), (310, 620), (621, 700)]  # silences 290-295, 300-310, 620-621
+    cuts = cut_points(spans, 700, every=300, window=90)
+    assert cuts == [0.0, 305.0, 620.5, 700]  # 300-310 beats 290-295; then the only gap near 605
+    assert bucket([("a", 10), ("b", 306), ("c", 699.9)], cuts) == [["a"], ["b"], ["c"]]
+    assert align([], ["x", "y"])[0] == 2 and align(["x"], [])[0] == 1

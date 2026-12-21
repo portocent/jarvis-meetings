@@ -25,6 +25,7 @@ JSON schema:
     "audio_duration_s": float,
     "timings": {"whisper": float, "align": float, "diarize": float, "total": float},
     "language": str,
+    "asr": str,                      # "parakeet-tdt-0.6b-v3" or "whisper-<model>"
     "speakers": [str, ...],          # unique IDs detected (SPEAKER_XX)
     "n_words": int,
     "segments": [
@@ -307,6 +308,10 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--asr-segments", type=Path, default=None,
                    help="JSON [{start,end,text}] from another ASR: skip Whisper, still align + diarize.")
+    p.add_argument("--asr", choices=["whisper", "parakeet"], default="whisper",
+                   help="Text model. parakeet falls back to whisper on any problem.")
+    p.add_argument("--asr-python", default="",
+                   help="Python of the Parakeet venv (onnx-asr), see tools/asr_parakeet.py.")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -333,6 +338,40 @@ def _setup_cpu_threading(n_threads: int) -> int:
                 "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, n_str)
     return n_threads
+
+
+# Parakeet TDT 0.6B v3 languages; anything else goes to Whisper.
+PARAKEET_LANGS = {"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+                  "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"}
+
+
+def run_parakeet(args, out_json: Path) -> Path | None:
+    """Text segments from Parakeet, or None so the caller uses Whisper."""
+    import glob
+    import site
+    import subprocess
+
+    if args.lang not in PARAKEET_LANGS:
+        log(f"Parakeet does not support '{args.lang}': using Whisper")
+        return None
+    if not args.asr_python or not Path(args.asr_python).exists():
+        log(f"⚠️  Parakeet venv not found ({args.asr_python or 'not set'}): using Whisper. "
+            "Install it as tools/asr_parakeet.py explains, or set asr = \"whisper\".")
+        return None
+    # The Parakeet venv has no CUDA wheels of its own: lend it torch's (CUDA 12).
+    env = os.environ.copy()
+    libs = [d for sp in site.getsitepackages() for d in glob.glob(f"{sp}/nvidia/*/lib")]
+    env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).strip(":")
+    cmd = [args.asr_python, str(Path(__file__).with_name("asr_parakeet.py")), str(args.audio),
+           str(out_json), "--device", args.device]
+    r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    for line in r.stderr.splitlines():
+        if line.startswith("parakeet:") or r.returncode:
+            log(line)
+    if r.returncode or not out_json.exists():
+        log(f"⚠️  Parakeet failed (exit {r.returncode}): using Whisper")
+        return None
+    return out_json
 
 
 def main() -> None:
@@ -421,12 +460,19 @@ def main() -> None:
 
     # --- Whisper transcribe (batched VAD) ---
     t_w = time.monotonic()
+    asr_used = f"whisper-{args.model}"
+    tmp_asr = None
+    if args.asr == "parakeet" and not args.asr_segments:
+        tmp_asr = args.asr_segments = run_parakeet(args, args.output_json.with_suffix(".parakeet.json"))
     if args.asr_segments:
+        asr_used = "parakeet-tdt-0.6b-v3" if args.asr == "parakeet" else args.asr_segments.name
         # Phase 2: another ASR (tools/asr_parakeet.py) wrote the text; keep
         # alignment and diarization, so each word still gets its speaker.
         transcribe_result = {"segments": json.loads(args.asr_segments.read_text()),
                              "language": args.lang}
-        t_whisper = 0.0
+        t_whisper = time.monotonic() - t_w  # Parakeet's time, when it ran here
+        if tmp_asr:
+            tmp_asr.unlink(missing_ok=True)
         log(f"ASR segments from {args.asr_segments.name}: {len(transcribe_result['segments'])}")
     else:
         load_kwargs: dict = {
@@ -616,6 +662,7 @@ def main() -> None:
             "total": round(time.monotonic() - t0, 2),
         },
         "language": args.lang,
+        "asr": asr_used,  # what wrote the text: parakeet-tdt-0.6b-v3 or whisper-<model>
         "speakers": sorted(speakers_seen),
         # Raw pyannote turns, overlap included: what the diarizer said before
         # words were attached. Lets the bench score the diarizer on its own.

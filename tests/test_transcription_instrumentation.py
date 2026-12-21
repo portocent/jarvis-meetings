@@ -542,3 +542,35 @@ class TestHotwordsReachSubprocess:
         """No flag means whisperx's own default (no biasing), not a crash."""
         for names in ([], None, ["", "   "]):
             assert "--hotwords" not in self._cmd(names, tmp_path)
+
+
+class TestAsrChoiceReachesSubprocess:
+    """`asr = "parakeet"` (default) asks the runner for Parakeet; "whisper" does not."""
+
+    def _cmd(self, asr, tmp_path, parakeet_python="") -> list[str]:
+        captured: dict = {}
+
+        def fake_run(cmd, **kw):
+            captured["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 1, b"", b"stop")
+
+        wav = tmp_path / "s.others.wav"
+        wav.write_bytes(b"\0" * 128)
+        d = WhisperXDiarizer(cfg=WhisperXConfig(asr=asr, parakeet_python=parakeet_python),
+                             whisper_cfg=WhisperConfig())
+        with patch.object(d, "_resolve_python_bin", return_value=Path("/py")), patch.object(
+            d, "_resolve_runner_script", return_value=Path("/run.py")
+        ), patch("jarvis.diarize_whisperx.subprocess.run", fake_run):
+            d.run_on_wav(wav, speaker_role="others", lang="en")
+        return captured["cmd"]
+
+    def test_parakeet_is_the_default_and_passes_its_python(self, tmp_path):
+        py = tmp_path / "python"
+        py.write_text("")
+        assert WhisperXConfig().asr == "parakeet"
+        cmd = self._cmd("parakeet", tmp_path, parakeet_python=str(py))
+        assert cmd[cmd.index("--asr") + 1] == "parakeet"
+        assert cmd[cmd.index("--asr-python") + 1] == str(py)
+
+    def test_whisper_leaves_the_runner_on_whisper(self, tmp_path):
+        assert "--asr" not in self._cmd("whisper", tmp_path)

@@ -93,6 +93,7 @@ class WhisperXDiarizer(Diarizer):
         from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
 
         self.cfg = cfg or WhisperXConfig()
+        self.last_asr: str | None = None  # what wrote the text of the last run
         # We need to know which model / device to use; if cfg.whisperx.model
         # is "auto", fall back to the model configured for the live pipeline.
         self.whisper_cfg = whisper_cfg or WhisperConfig()
@@ -305,9 +306,12 @@ class WhisperXDiarizer(Diarizer):
         # window, pyannote loads from `~/.cache/huggingface/` and makes zero
         # outbound HTTP. Default 30 days (set in WhisperXConfig).
         cmd += ["--update-check-days", str(self.cfg.update_check_days)]
+        if self.cfg.asr == "parakeet":
+            cmd += ["--asr", "parakeet", "--asr-python", self._parakeet_python()]
 
         print(
-            f"🔁 WhisperX: running re-pass ({model}, {device}, {compute_type}) "
+            f"🔁 WhisperX: running re-pass ({'parakeet' if self.cfg.asr == 'parakeet' else model}, "
+            f"{device}, {compute_type}) "
             f"on {audio_path.name} ...",
             file=sys.stderr,
         )
@@ -366,6 +370,7 @@ class WhisperXDiarizer(Diarizer):
                 out_json.unlink()
             except OSError:
                 pass
+        self.last_asr = payload.get("asr") or self.last_asr
 
         return payload
 
@@ -377,11 +382,20 @@ class WhisperXDiarizer(Diarizer):
             f"✓ WhisperX ({audio_path.name}): "
             f"{payload.get('audio_duration_s', 0):.1f}s audio in "
             f"{timings.get('total', 0):.1f}s "
-            f"(whisper={timings.get('whisper', 0):.1f}s "
+            f"({payload.get('asr', 'whisper')}={timings.get('whisper', 0):.1f}s "
             f"align={timings.get('align', 0):.1f}s "
             f"diarize={timings.get('diarize', 0):.1f}s).",
             file=sys.stderr,
         )
+
+    def _parakeet_python(self) -> str:
+        """The Parakeet venv's python, or "" (the runner then uses Whisper)."""
+        for c in (self.cfg.parakeet_python, os.environ.get("JARVIS_PARAKEET_PYTHON", ""),
+                  "/opt/parakeet-venv/bin/python",
+                  str(Path.home() / ".local/share/jarvis/parakeet-venv/bin/python")):
+            if c and Path(c).expanduser().exists():
+                return str(Path(c).expanduser())
+        return ""
 
     def _resolve_python_bin(self) -> Path | None:
         """Resolve which Python interpreter to use for the subprocess.

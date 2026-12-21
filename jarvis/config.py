@@ -221,6 +221,15 @@ class WhisperXConfig:
     # currently `pyannote/speaker-diarization-community-1`, the same model
     # the pyannote backend uses by default).
     diar_model: str | None = None
+    # What writes the text. "parakeet" (default): Parakeet TDT 0.6B v3, WER
+    # 20.3% vs 23.2% for Whisper large-v3-turbo on the AMI bench; alignment
+    # and diarization stay, so every word keeps its speaker. "whisper": the
+    # `model` above. Parakeet falls back to Whisper by itself when its venv is
+    # missing, it fails, or the language is not one of its 25.
+    asr: str = "parakeet"
+    # Python of the Parakeet venv. Empty = $JARVIS_PARAKEET_PYTHON, then
+    # /opt/parakeet-venv (Docker image), then ~/.local/share/jarvis/parakeet-venv.
+    parakeet_python: str = ""
     # Env variable holding the HF token (same as pyannote).
     hf_token_env: str = "HF_TOKEN"
     # Subprocess timeout (seconds). Audios >2h may need more.

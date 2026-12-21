@@ -107,6 +107,8 @@ _WHISPERX_KEYS: dict[str, Any] = {
     "compute_type": str,
     "batch_size": int,
     "diar_model": "optional_str",
+    "asr": str,
+    "parakeet_python": str,
     "hf_token_env": str,
     "timeout_s": int,
     "update_check_days": int,
@@ -659,8 +661,10 @@ proper_nouns = [
 # Installed with `./scripts/setup.sh` (same venv as Jarvis since 2026-05-17).
 # Enable with --diarize whisperx or backend = "whisperx" above.
 
+# asr = "parakeet"             # text model: "parakeet" (default, fewer errors) or "whisper"
+# parakeet_python = ""         # empty = $JARVIS_PARAKEET_PYTHON, /opt/parakeet-venv, ~/.local/share/jarvis/parakeet-venv
 # python_bin = ""               # empty = sys.executable (same venv)
-# model = "auto"               # "auto" inherits whisper.model_size
+# model = "auto"               # "auto" inherits whisper.model_size (used when asr = "whisper")
 # device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)
 # diar_model = "pyannote/speaker-diarization-community-1"   # optional, overrides the model
 # timeout_s = 1800

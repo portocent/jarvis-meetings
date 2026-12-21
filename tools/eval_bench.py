@@ -339,16 +339,14 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
                "--device", args.device, "--compute-type", compute, "--lang", "en",
                *runner_args]
         t0 = time.monotonic()
-        if args.parakeet:  # Phase 2.1: Parakeet text, same alignment and diarization
-            seg_json = mdir / "parakeet.json"
-            subprocess.run(["uv", "run", "--no-project", "--python", "3.13",
-                            "--with", "onnx-asr[gpu,hub]", "python", "-I",
-                            str(ROOT / "tools" / "asr_parakeet.py"), str(mdir / "others.wav"),
-                            str(seg_json)], check=True)
-            cmd += ["--asr-segments", str(seg_json)]
+        if args.parakeet:  # the production path: the runner calls the Parakeet venv
+            cmd += ["--asr", "parakeet", "--asr-python",
+                    str(Path.home() / ".local/share/jarvis/parakeet-venv/bin/python")]
         subprocess.run(cmd, check=True)
         runner_s += time.monotonic() - t0
         payload, segments = _jarvis_segments(mdir)
+        if args.parakeet and not str(payload.get("asr", "")).startswith("parakeet"):
+            raise SystemExit(f"{mdir.name}: the runner fell back to Whisper; see its log")
         audio_s += float(payload.get("audio_duration_s") or 0.0)
         # DER on the diarizer's own turns (overlap included), like anarlog's;
         # the transcript's segments only cover words and never overlap.

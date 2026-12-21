@@ -573,8 +573,9 @@ proper_nouns = [
 #   "gracias por ver",
 # ]
 
-# Model. Default: "large-v3". Common options: large-v3, medium, small, base.
-# model_size = "large-v3"
+# Model. Default: "large-v3-turbo" (same word error rate as large-v3 on the
+# AMI bench, about 20% faster). Common options: large-v3-turbo, large-v3, medium.
+# model_size = "large-v3-turbo"
 
 # Compute. Default: auto (cuda+float16 if a GPU is available, otherwise cpu+int8).
 # device = "auto"

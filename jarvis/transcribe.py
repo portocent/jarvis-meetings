@@ -198,7 +198,7 @@ class Transcriber:
         self.backend.load()
         self.device = self.backend.device
         self.compute_type = self.backend.compute_type
-        if self.device == "cpu" and self.cfg.model_size in ("large-v3", "large-v2", "large"):
+        if self.device == "cpu" and self.cfg.model_size in ("large-v3", "large-v3-turbo", "large-v2", "large"):
             # On modern CPUs with many cores (Ryzen/i7/i9 12+ threads,
             # Apple M3/M4) large-v3 INT8 hits realtime fine. On older CPUs
             # or those with few cores the queue can grow. Treat this as a

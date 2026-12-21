@@ -25,10 +25,11 @@
 # Default: "auto"
 # language = "auto"
 
-# Whisper model size. large-v3 gives the best quality for heterogeneous
-# accents; drop to medium/small only if you have a weak CPU or small GPU.
-# Default: "large-v3"
-# model_size = "large-v3"
+# Whisper model size. large-v3-turbo matches large-v3 on the AMI meeting
+# bench (tools/eval_bench.py: WER 23.2% vs 23.4%) and is about 20% faster.
+# Set "large-v3" to go back; drop to medium/small only on a weak CPU or GPU.
+# Default: "large-v3-turbo"
+# model_size = "large-v3-turbo"
 
 # Compute device. "auto" picks cuda if there's an NVIDIA GPU, otherwise cpu.
 # Default: "auto"

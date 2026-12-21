@@ -739,7 +739,7 @@ def _ask_proper_nouns(cfg: Config) -> None:
 # the future, update this list as well so the preset keeps making
 # sense.
 _WHISPERX_AUTOTUNE_TRIGGERS = {
-    "whisper.model_size": "large-v3",
+    "whisper.model_size": "large-v3-turbo",
     "audio.min_silence_ms": 700,
     "audio.max_chunk_ms": 30000,
 }
@@ -764,14 +764,14 @@ def _apply_whisperx_autotune(
     """Apply the `live snappy` preset when backend=whisperx AND the user did not override.
 
     Rationale: with WhisperX the final `.md` is regenerated at close
-    using `large-v3` over the full WAV, so the LIVE pipeline only needs
+    using the full model over the whole WAV, so the LIVE pipeline only needs
     to be "good enough" for on-screen feedback. We drop to `medium` +
     aggressive VAD for 3× responsiveness without affecting the quality
     of the final output.
 
     When ``skip_live`` is set (``--mode single`` + WhisperX), the live
     model never loads, so we skip the medium/VAD drops and only ensure
-    the close re-pass stays on large-v3.
+    the close re-pass stays on the full model.
 
     Respects any user override (config.toml or CLI flags):
     if you passed `--model large-v3` with `--diarize whisperx`, it is
@@ -787,7 +787,7 @@ def _apply_whisperx_autotune(
         if ("whisper.model_size" not in ov
                 and cfg.whisper.model_size == _WHISPERX_AUTOTUNE_TRIGGERS["whisper.model_size"]):
             cfg.whisper.model_size = "medium"
-            applied.append("whisper.model_size: large-v3 → medium")
+            applied.append("whisper.model_size: large-v3-turbo → medium")
 
         if ("audio.min_silence_ms" not in ov
                 and cfg.audio.min_silence_ms == _WHISPERX_AUTOTUNE_TRIGGERS["audio.min_silence_ms"]):
@@ -799,19 +799,19 @@ def _apply_whisperx_autotune(
             cfg.audio.max_chunk_ms = 10000
             applied.append("audio.max_chunk_ms: 30000 → 10000")
 
-    # Make sure the re-pass uses large-v3 even if live dropped to medium.
+    # Make sure the re-pass uses the full model even if live dropped to medium.
     # If `whisperx.model = "auto"` (default), it inherits
-    # `whisper.model_size`, which we just dropped to medium → force
-    # explicit large-v3 to preserve re-pass quality, which is precisely
+    # `whisper.model_size`, which we just dropped to medium → force the
+    # default full model to preserve re-pass quality, which is precisely
     # the preset's rationale.
     if ("diarize.whisperx.model" not in ov
             and cfg.diarize.whisperx.model in ("auto", "")):
-        cfg.diarize.whisperx.model = "large-v3"
-        applied.append("diarize.whisperx.model: auto → large-v3 (full-quality re-pass)")
+        cfg.diarize.whisperx.model = _WHISPERX_AUTOTUNE_TRIGGERS["whisper.model_size"]
+        applied.append(f"diarize.whisperx.model: auto → {cfg.diarize.whisperx.model} (full-quality re-pass)")
 
     if applied:
         if skip_live:
-            printer("⚡ WhisperX: no live model; close re-pass uses large-v3.")
+            printer(f"⚡ WhisperX: no live model; close re-pass uses {cfg.diarize.whisperx.model}.")
         else:
             printer("⚡ WhisperX auto-tune: 'live snappy' preset (re-pass at close restores quality).")
         for a in applied:

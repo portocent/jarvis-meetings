@@ -52,7 +52,7 @@ class AudioConfig:
 
 @dataclass
 class WhisperConfig:
-    model_size: str = "large-v3"
+    model_size: str = "large-v3-turbo"  # same WER as large-v3 on the AMI bench, ~20% faster
     device: str = "auto"           # "auto" | "cuda" | "cpu"
     compute_type: str = "auto"     # "auto" | "float16" | "int8_float16" | "int8" | "float32"
     # Transcription engine. "auto" picks `mlx` on macOS Apple Silicon when

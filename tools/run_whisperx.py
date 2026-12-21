@@ -305,6 +305,8 @@ def parse_args() -> argparse.Namespace:
              "HF_HUB_OFFLINE=1 and uses only the local cache (zero outbound "
              "HTTP). Default 30. Use 0 to always check.",
     )
+    p.add_argument("--asr-segments", type=Path, default=None,
+                   help="JSON [{start,end,text}] from another ASR: skip Whisper, still align + diarize.")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -419,71 +421,79 @@ def main() -> None:
 
     # --- Whisper transcribe (batched VAD) ---
     t_w = time.monotonic()
-    load_kwargs: dict = {
-        "device": args.device,
-        "compute_type": args.compute_type,
-        "language": args.lang,
-    }
-    if args.device == "cpu":
-        # CT2 default is threads=4. On 16-32 core CPUs, bumping this
-        # gives a 2-3× speedup with no tradeoffs.
-        load_kwargs["threads"] = effective_threads
+    if args.asr_segments:
+        # Phase 2: another ASR (tools/asr_parakeet.py) wrote the text; keep
+        # alignment and diarization, so each word still gets its speaker.
+        transcribe_result = {"segments": json.loads(args.asr_segments.read_text()),
+                             "language": args.lang}
+        t_whisper = 0.0
+        log(f"ASR segments from {args.asr_segments.name}: {len(transcribe_result['segments'])}")
+    else:
+        load_kwargs: dict = {
+            "device": args.device,
+            "compute_type": args.compute_type,
+            "language": args.lang,
+        }
+        if args.device == "cpu":
+            # CT2 default is threads=4. On 16-32 core CPUs, bumping this
+            # gives a 2-3× speedup with no tradeoffs.
+            load_kwargs["threads"] = effective_threads
 
-    hotwords = _budget_hotwords(args.hotwords)
-    if hotwords:
-        # `hotwords` is the purpose-built channel: faster-whisper injects it
-        # before the decoder starts. Note that `initial_prompt` would land
-        # AFTER it in the same prompt (faster_whisper.get_prompt) and each
-        # gets max_length//2 - 1 tokens, so passing both at full size
-        # overflows max_length and raises ValueError. Hotwords alone is both
-        # the right channel for proper nouns and the only safe pairing.
-        load_kwargs["asr_options"] = {"hotwords": hotwords}
-        log(f"hotwords ({len(hotwords)} chars): {hotwords}")
+        hotwords = _budget_hotwords(args.hotwords)
+        if hotwords:
+            # `hotwords` is the purpose-built channel: faster-whisper injects it
+            # before the decoder starts. Note that `initial_prompt` would land
+            # AFTER it in the same prompt (faster_whisper.get_prompt) and each
+            # gets max_length//2 - 1 tokens, so passing both at full size
+            # overflows max_length and raises ValueError. Hotwords alone is both
+            # the right channel for proper nouns and the only safe pairing.
+            load_kwargs["asr_options"] = {"hotwords": hotwords}
+            log(f"hotwords ({len(hotwords)} chars): {hotwords}")
 
-    asr = whisperx.load_model(args.model, **load_kwargs)
-    # Retry-on-OOM: on CUDA OOM, halve batch_size down to 2. This avoids
-    # aborting the session due to VRAM held by other processes (browser, IDE, etc.).
-    batch = args.batch_size
-    transcribe_result = None
-    while batch >= 2:
-        try:
-            transcribe_result = asr.transcribe(audio, batch_size=batch, language=args.lang)
-            if batch != args.batch_size:
-                log(f"⚠️  batch_size dropped from {args.batch_size} to {batch} due to CUDA OOM "
-                    f"(consider lowering the default in [diarize.whisperx].batch_size).")
-            break
-        except RuntimeError as e:
-            msg = str(e).lower()
-            if "out of memory" not in msg and "cuda failed" not in msg:
-                raise
-            log(f"⚠️  CUDA OOM with batch_size={batch}, retrying with {batch // 2}...")
-            # A CTranslate2 model that hit OOM fails every later call
-            # ("invalid device ordinal"), so the retry needs a fresh one.
-            del asr
-            gc.collect()
+        asr = whisperx.load_model(args.model, **load_kwargs)
+        # Retry-on-OOM: on CUDA OOM, halve batch_size down to 2. This avoids
+        # aborting the session due to VRAM held by other processes (browser, IDE, etc.).
+        batch = args.batch_size
+        transcribe_result = None
+        while batch >= 2:
             try:
-                import torch
-                torch.cuda.empty_cache()
-            except Exception:
-                pass
-            batch //= 2
-            asr = whisperx.load_model(args.model, **load_kwargs)
-    if transcribe_result is None:
-        die(
-            "Persistent CUDA OOM even with batch_size=2. Fixes:\n"
-            "  1) Force CPU: `./jarvis-cli --diarize whisperx --cpu`\n"
-            "  2) Use a lighter model in [diarize.whisperx].model = \"medium\"\n"
-            "  3) Free VRAM (close browser/IDE/other models)\n"
-            "  4) Change compute_type: in config [diarize.whisperx].compute_type = \"int8_float16\""
-        )
-    t_whisper = time.monotonic() - t_w
-    log(f"transcribed in {t_whisper:.1f}s  ({len(transcribe_result['segments'])} raw segs, batch={batch})")
-    del asr
-    try:
-        import torch
-        torch.cuda.empty_cache()
-    except Exception:
-        pass
+                transcribe_result = asr.transcribe(audio, batch_size=batch, language=args.lang)
+                if batch != args.batch_size:
+                    log(f"⚠️  batch_size dropped from {args.batch_size} to {batch} due to CUDA OOM "
+                        f"(consider lowering the default in [diarize.whisperx].batch_size).")
+                break
+            except RuntimeError as e:
+                msg = str(e).lower()
+                if "out of memory" not in msg and "cuda failed" not in msg:
+                    raise
+                log(f"⚠️  CUDA OOM with batch_size={batch}, retrying with {batch // 2}...")
+                # A CTranslate2 model that hit OOM fails every later call
+                # ("invalid device ordinal"), so the retry needs a fresh one.
+                del asr
+                gc.collect()
+                try:
+                    import torch
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                batch //= 2
+                asr = whisperx.load_model(args.model, **load_kwargs)
+        if transcribe_result is None:
+            die(
+                "Persistent CUDA OOM even with batch_size=2. Fixes:\n"
+                "  1) Force CPU: `./jarvis-cli --diarize whisperx --cpu`\n"
+                "  2) Use a lighter model in [diarize.whisperx].model = \"medium\"\n"
+                "  3) Free VRAM (close browser/IDE/other models)\n"
+                "  4) Change compute_type: in config [diarize.whisperx].compute_type = \"int8_float16\""
+            )
+        t_whisper = time.monotonic() - t_w
+        log(f"transcribed in {t_whisper:.1f}s  ({len(transcribe_result['segments'])} raw segs, batch={batch})")
+        del asr
+        try:
+            import torch
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     # --- Word-level alignment with wav2vec2 ---
     t_a = time.monotonic()

@@ -339,6 +339,13 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
                "--device", args.device, "--compute-type", compute, "--lang", "en",
                *runner_args]
         t0 = time.monotonic()
+        if args.parakeet:  # Phase 2.1: Parakeet text, same alignment and diarization
+            seg_json = mdir / "parakeet.json"
+            subprocess.run(["uv", "run", "--no-project", "--python", "3.13",
+                            "--with", "onnx-asr[gpu,hub]", "python", "-I",
+                            str(ROOT / "tools" / "asr_parakeet.py"), str(mdir / "others.wav"),
+                            str(seg_json)], check=True)
+            cmd += ["--asr-segments", str(seg_json)]
         subprocess.run(cmd, check=True)
         runner_s += time.monotonic() - t0
         payload, segments = _jarvis_segments(mdir)
@@ -348,7 +355,8 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
         turns = [tuple(t) for t in payload["diarization"]]
         score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,
                   hyp_words(segments))
-    score.write(args.label, data.name, audio_s, runner_s, " ".join(runner_args))
+    score.write(args.label, data.name, audio_s, runner_s,
+                " ".join(["--parakeet"] * args.parakeet + runner_args))
 
 
 def cmd_export(args: argparse.Namespace) -> None:
@@ -386,6 +394,42 @@ def cmd_rttm(args: argparse.Namespace) -> None:
     score.write(args.label, data.name, 0.0, 0.0, f"rttm: {args.rttm_dir}", wer_is_own=False)
 
 
+def cmd_correct(args: argparse.Namespace) -> None:
+    """WER after the LLM word corrector (jarvis/pipelines/correct.py) on the
+    last run's words. Speakers and timings cannot change, so DER is the run's."""
+    from jarvis.commands.ai import apply_llm_preset
+    from jarvis.config import Config
+    from jarvis.configfile import apply_config_data, load_config_file
+    from jarvis.llm import make_client
+    from jarvis.pipelines.correct import correct_words
+
+    cfg = Config()
+    apply_config_data(cfg, load_config_file(None)[0])
+    if args.llm_preset:
+        apply_llm_preset(cfg, args.llm_preset)
+    if args.model:
+        cfg.llm.openai_compat.model = args.model
+    client = make_client(cfg)
+    data, meetings = _meetings(args)
+    score = _Score()
+    t0 = time.monotonic()
+    changed = total = 0
+    for mdir in meetings:
+        payload, segments = _jarvis_segments(mdir)
+        slots = [w for s in segments for w in (s.words or [])]
+        fixed, n = correct_words(client, [w["word"] for w in slots], language="English", workers=16,
+                                 printer=lambda m: print(m, flush=True))
+        changed, total = changed + n, total + len(slots)
+        for w, text in zip(slots, fixed):
+            w["word"] = text
+        turns = [tuple(t) for t in payload["diarization"]]
+        score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,
+                  hyp_words(segments))
+    print(f"{changed}/{total} words changed")
+    score.write(args.label, data.name, 0.0, time.monotonic() - t0,
+                f"correct: {cfg.llm.openai_compat.model} ({changed} words changed)")
+
+
 def main() -> None:
     argv = sys.argv[1:]
     runner_args: list[str] = []
@@ -394,14 +438,19 @@ def main() -> None:
         argv, runner_args = argv[:cut], argv[cut + 1:]
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("prepare", "run", "export", "rttm"):
+    for name in ("prepare", "run", "export", "rttm", "correct"):
         sp = sub.add_parser(name)
         sp.add_argument("--split", choices=["validation", "test"], default="validation")
         sp.add_argument("--shard", type=int, default=0)
-        if name in ("run", "rttm"):
+        if name == "correct":
+            sp.add_argument("--llm-preset", default="")
+            sp.add_argument("--model", default="", help="model id, overrides the preset's")
+        if name in ("run", "rttm", "correct"):
             sp.add_argument("--label", required=True, help="What this run changes.")
         if name == "run":
             sp.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+            sp.add_argument("--parakeet", action="store_true",
+                            help="ASR with Parakeet TDT 0.6B v3 instead of Whisper")
         if name == "export":
             sp.add_argument("--out", type=Path, required=True)
         if name == "rttm":
@@ -413,6 +462,8 @@ def main() -> None:
         cmd_run(args, runner_args)
     elif args.cmd == "export":
         cmd_export(args)
+    elif args.cmd == "correct":
+        cmd_correct(args)
     else:
         cmd_rttm(args)
 

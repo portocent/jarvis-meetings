@@ -1,0 +1,205 @@
+# Plan de mejora: Jarvis mejor que anarlog
+
+**Versión 2 — borrador para validar.** Fecha: 2026-12-21.
+**Cuándo:** después del viaje. Nada de este plan entra en `feat/client-server` antes de la congelación del 2026-12-23.
+**Referencia:** [fastrepl/anarlog](https://github.com/fastrepl/anarlog) en el commit [`23bc869`](https://github.com/fastrepl/anarlog/tree/23bc8691af9f145c2e854f931a58cf03a139f086). Todos los enlaces `anarlog:` de abajo apuntan a ese commit.
+
+## 1. Objetivo
+
+anarlog (antes Hyprnote) es una app de escritorio en Rust que toma notas de reuniones sin bot: graba el audio del equipo, transcribe, separa hablantes y resume con un LLM. Hace lo mismo que Jarvis, con otro reparto: anarlog lo hace todo en el portátil; Jarvis graba en el portátil y procesa en la GPU de casa.
+
+**Objetivo:** que Jarvis tenga lo mejor de los dos y acabe **midiendo mejor que anarlog**. No tomamos su código (Rust): tomamos sus ideas de diseño y su método de medida, y lo medimos a él con nuestro banco.
+
+### 1.1 Qué significa "mejor que anarlog"
+
+Nos comparamos con lo que anarlog hace **en local**. No con su nube (Soniox, Deepgram, pyannoteAI), porque Jarvis no va a usar la nube.
+
+**Calidad, medida con los mismos datos (fase 0):**
+
+| Métrica | Jarvis gana si… | Rival de anarlog | Cómo se mide a anarlog |
+|---|---|---|---|
+| WER (palabras mal transcritas) | Igual o menor que el mejor modelo local de anarlog | `large-v3-turbo` cuantizado a 8 bits (whisper.cpp) y Parakeet TDT 0.6B v3 | Mismo fichero `ggml-large-v3-turbo-q8_0.bin` con whisper.cpp. Parakeet con los mismos pesos en NeMo (anarlog lo usa en CoreML INT8, así que no es idéntico). |
+| DER (tiempo con el hablante equivocado) | Menor, en AMI test y VoxConverse test, con su misma tolerancia de 0,25 s | Su diarizador `pyannote-local` | Su propio binario: `cargo run --release -p pyannote-local --features eval --bin diarization-eval` |
+| WDER (palabras con el hablante equivocado) | Menor que el Jarvis actual | anarlog no publica WDER | No se compara |
+| Reconocer voces | Más etiquetas automáticas correctas, sin más errores | Su regla: margen + uno por persona + eliminación | Simulando su regla sobre las huellas de Jarvis (`tools/eval_voiceid_loo.py`) |
+
+No he encontrado cifras de DER ni de WER de anarlog en su repo (su `results.tsv` no está publicado), así que hay que medirlo.
+
+**Funciones:** Jarvis tiene cada función de anarlog que importa para tu uso, o una decisión escrita de por qué no.
+
+| Función de anarlog | Jarvis hoy | Plan |
+|---|---|---|
+| Graba sin bot el audio del equipo | Sí | — |
+| Transcripción y diarización locales | Sí, en la GPU de casa | Fase 2 |
+| Hablante por palabra | Sí | Medirlo (fase 0) |
+| Huellas de voz | Sí, sin margen | 1.3 |
+| Tus notas guían el resumen | Bookmarks, nadie los usa | 1.1 |
+| Plantillas de resumen por tipo de reunión o carpeta | Un solo prompt | 1.5 |
+| Importar una grabación cualquiera | Solo lo que sube el cliente Jarvis | 1.4 |
+| Corregir la transcripción con un LLM | No | 3.1 |
+| Detectar que empieza una reunión | No (§3.11) | 3.2 |
+| Asistentes del calendario | No | 3.3 |
+| Transcripción en vivo | No: el cliente solo graba | 3.4, si la quieres |
+| Preguntar sobre reuniones (chat, CLI, MCP) | Skill `vault` sobre Obsidian | Cubierto |
+| Resumen del día | Agente `morning-brief` sobre el vault | Cubierto |
+| App móvil y de reloj | Panel web desde el iPhone | 1.4 cubre lo esencial |
+| Nube, sincronización, compartir | No | Fuera: todo en casa, Syncthing se queda |
+| Cancelación de eco | No | Fuera: decisión del 2026-12-07 |
+
+### 1.2 Lo que Jarvis ya tiene y hay que conservar
+
+- **Una GPU de sobremesa.** Modelos grandes sin cargar el portátil ni su batería.
+- **Una cola que nunca pierde grabaciones**, y un panel para relanzar cualquier paso.
+- **El vault de Obsidian:** hubs de proyecto, workstreams, registro de decisiones.
+- **Evaluaciones propias de voiceid** sobre tus sesiones etiquetadas.
+
+## 2. Restricciones que este plan respeta
+
+- **Hablante por palabra.** No se aceptará ningún cambio que lo pierda. WhisperX no diariza: cruza tres modelos (Whisper da el texto, wav2vec2 da el tiempo de cada palabra, pyannote dice quién habla). Lo que hay que conservar es el cruce (`tools/run_whisperx.py:564`), no Whisper.
+- **Todo se procesa en casa.** Nada de transcripción ni diarización en la nube.
+- **Python.** No se reescribe nada en Rust.
+- **Decisiones del 2026-12-07 siguen en pie:** Syncthing en ambos sentidos, sin cancelación de eco, sin purga automática de la papelera.
+- **El contrato JSON de `tools/run_whisperx.py` no cambia.** El resto de Jarvis no debe enterarse de qué modelo transcribió.
+- **Ningún modelo se adopta sin medirlo** con el banco de la fase 0.
+
+## 3. Fases
+
+### Fase 0 — Banco de medida (bloquea las fases 2 y 3)
+
+Hoy no se puede medir el hablante por palabra: `tools/eval_ami.py` da WER sobre frases sueltas de AMI, sin reuniones completas ni hablantes, y `tools/eval_transcription.py` solo da WER con una transcripción hecha a mano, y no existe ninguna.
+
+Tres métricas:
+- **WER:** palabras mal transcritas.
+- **DER:** tiempo con el hablante equivocado.
+- **WDER:** palabras con el hablante equivocado. Es la que mide lo que te importa: el hablante por palabra.
+
+**Datos públicos, sin transcribir nada a mano:**
+
+| Conjunto | Qué trae | Qué mide | Licencia |
+|---|---|---|---|
+| `diarizers-community/ami` y `diarizers-community/voxconverse` (los que usa anarlog en `anarlog:crates/pyannote-local/eval/fetch_datasets.py`) | Reunión completa + quién habla y cuándo. **Sin texto.** | Solo DER | CC BY 4.0 |
+| `edinburghcstr/ami` (el que ya usa `tools/eval_ami.py`) | Cada frase con su texto, hablante, inicio y fin, grabada con el casco de quien habla. 16 reuniones de prueba y 18 de validación. | WER, DER y WDER, si se reconstruye la reunión (abajo) | CC BY 4.0 |
+
+**Reconstruir la reunión desde `edinburghcstr/ami`.** Cada frase se coloca en su instante dentro de una pista por persona. Eso da:
+- la reunión completa, con texto y hablante de referencia en cada frase;
+- las dos pistas de Jarvis simuladas: `mic` = una persona, `others` = la suma de las demás. Se prueba la cadena real, que diariza `others`.
+
+Límite: entre frases de una misma pista queda silencio puro, sin ruido ni voces de fondo, así que las cifras saldrán algo optimistas. Sirven para comparar modelos entre sí, no como cifra absoluta. Sin verificar: que las frases cubran toda la reunión sin huecos.
+
+**Lo que los datos públicos no cubren:**
+
+| Hueco | Cómo se cubre |
+|---|---|
+| Nombres de tus compañeros | `tools/eval_transcription.py` ya mide variantes de nombres sobre tus sesiones, sin referencia |
+| Español e inglés mezclados | AMI y VoxConverse son en inglés. Opcional: 1 trozo de 10 min de una reunión tuya, corrigiendo un borrador de Jarvis en vez de transcribir desde cero |
+| Tu canal (Acme Meet, casco Jabra) | No se cubre. Se acepta |
+| Reconocimiento de voces | `tools/eval_voiceid_loo.py` ya usa tus sesiones etiquetadas |
+
+CallHome tiene español, pero queda fuera: acceso restringido y licencia solo para investigación.
+
+| # | Tarea | Detalle |
+|---|---|---|
+| 0.1 | Reconstruir AMI | Script nuevo sobre los datos que ya descarga `tools/eval_ami.py`. Escribe la reunión, las pistas `mic` y `others` y la referencia (texto + hablante por frase). |
+| 0.2 | Tres métricas en una orden | WER ya existe (`word_error_rate` en `tools/eval_transcription.py`). Faltan DER y WDER. |
+| 0.3 | Guardar las palabras | §9.1 del roadmap, pendiente: Jarvis descarta la lista de palabras con sus tiempos tras re-segmentar (`jarvis/diarize_whisperx.py:506`). Añadir `words[]` a `TranscribedSegment` y al JSON de la sesión. Sin esto no hay fase 3.1. |
+| 0.4 | Regla de trinquete | Copiada de `anarlog:crates/pyannote-local/eval/PROGRAM.md`. Para ajustar: AMI validación + VoxConverse dev. Para la prueba final: AMI test + VoxConverse test (+ tu trozo, si lo haces). Un cambio cada vez; se queda solo si mejora una métrica sin empeorar las otras; la prueba final no se mira hasta el final; cada medida va a `results.tsv` (commit, cambio, WER, DER, WDER, velocidad). |
+
+| 0.5 | Medir a anarlog | Con el mismo banco, las cifras de la tabla de §1.1: WER de whisper.cpp `large-v3-turbo` q8 y de Parakeet TDT v3; DER de su `diarization-eval`. Necesita Rust y compilar un crate de su repo, en un directorio aparte. Sin probar. |
+
+**Hecho cuando:** una orden imprime WER, DER y WDER del Jarvis actual sobre AMI validación, y `results.tsv` tiene una fila con las cifras de anarlog. Esa es la marca a batir.
+
+### Fase 1 — Cambios pequeños, sin modelos nuevos
+
+| # | Cambio | Qué hace anarlog | Qué hay en Jarvis | Tamaño |
+|---|---|---|---|---|
+| 1.1 | **Tus notas guían el resumen** | `anarlog:crates/template-app/assets/enhance.system.md.jinja`: notas de antes de la reunión (agenda) y de durante; lo que añadiste durante la reunión manda; un `### título` es "consérvalo pase lo que pase" | Los bookmarks llegan al `.md` (`jarvis/storage.py:598`), pero el prompt del resumen (`jarvis/pipelines/summarize.py:156`) no dice qué hacer con ellos. **Y 0 de 229 sesiones tienen bookmarks.** | M |
+| 1.2 | `community-1` también en la ruta pyannote | — | `jarvis/config.py:171` sigue en `speaker-diarization-3.1`; la ruta WhisperX ya usa `community-1` | S |
+| 1.3 | **Margen y unicidad al reconocer voces** | `anarlog:crates/voiceprint/src/matching.rs`: el mejor candidato solo vale si supera al segundo por un margen (0,08); una persona por hablante | `jarvis/voiceid.py:352` toma el mejor sin mirar al segundo. En 11 de 211 sesiones dio el mismo nombre a dos hablantes | S |
+| 1.4 | **Importar un audio desde el panel** | Importa una grabación local como reunión (`anarlog:crates/session-ingest`) | El servidor solo recibe lo que sube el cliente Jarvis (`jarvis/remote/server.py:337`) | M |
+| 1.5 | **Instrucciones de resumen por workstream** | Plantillas de resumen, e instrucciones por carpeta | Un solo prompt para todo (`jarvis/skills/summarize.md`) | M |
+
+**1.1 en detalle.** Con 0 bookmarks en 229 sesiones, cambiar solo el prompt no tendría efecto. Propuesta: un campo "Mis notas" en el panel web de cada sesión (se puede rellenar durante o después de la reunión), guardado como `<sesión>.notes.md`. El resumen lo recibe junto con los bookmarks, con las reglas del prompt de anarlog. Cambiar el prompt no re-resume las sesiones viejas: la huella de idempotencia es la de la transcripción, así que hace falta `--re-summarize`.
+
+**1.3 en detalle.** Las 11 sesiones pueden ser de dos tipos. Para saber cuál domina, hay que escuchar en el panel un clip de cada uno de los dos hablantes de esas sesiones (unos minutos):
+- pyannote partió a una persona en dos hablantes: dar el mismo nombre a los dos **es correcto**;
+- dos personas distintas recibieron el mismo nombre: **es un error**.
+
+El margen de anarlog no se copia tal cual: su modelo de huella de voz es otro y sus puntuaciones no se comparan con las de Jarvis. Se calibra con `tools/eval_voiceid_loo.py`. Si el mejor no supera al segundo por el margen, la coincidencia baja de "aplicada" a "sugerida".
+
+**1.4 en detalle.** Cubre lo que anarlog resuelve con su app móvil: una reunión presencial grabada con el móvil (Notas de voz) se sube desde el panel, abierto en el iPhone, y entra en la misma cola. La pista única va como `others` y el `mic` queda vacío, para que se diarice entera. Hay que validar el formato y el tamaño en la entrada.
+
+**1.5 en detalle.** Una reunión de seguimiento no se resume igual que una revisión de arquitectura. Cada workstream podría tener un fichero de instrucciones que se añade al prompt. Problema: hoy el workstream se elige después del resumen y a partir de él (`jarvis/pipelines/workstream.py:103`), salvo cuando la reunión lo hereda. Habría que elegirlo antes, solo con el título y los participantes.
+
+### Fase 2 — Modelos (siempre con el banco de la fase 0)
+
+| # | Cambio | Detalle |
+|---|---|---|
+| 2.1 | **Cambiar solo el paso de transcripción** | En `tools/run_whisperx.py:442-449` (`load_model` + `transcribe`). Alineación, diarización y `assign_word_speakers` siguen igual. Candidatos: `large-v3` (base), Parakeet TDT 0.6B v3, Qwen3-ASR 1.7B, Granite Speech 4.1 2B (lista de §9.2). |
+| 2.2 | Alineador | Qwen3-ForcedAligner-0.6B frente a wav2vec2 (§9.3). Se juzga por WDER: un tiempo de palabra mal calculado asigna la palabra al hablante equivocado en una interrupción. |
+| 2.3 | Quitar el idioma único | WhisperX obliga a un idioma (`--lang en`) porque wav2vec2 necesita un modelo por idioma. Si el modelo elegido da los tiempos de palabra él mismo, ese límite desaparece. |
+
+Para cada candidato hay que anotar:
+
+| Pregunta | Por qué |
+|---|---|
+| WER, DER, WDER | La regla de la fase 0 |
+| ¿Acierta los nombres propios? | `hotwords` funciona hoy ("osmar" → "Ottmar"). Parakeet no tiene `initial_prompt`; NeMo y Qwen3-ASR tienen otros mecanismos, sin verificar. |
+| ¿Mezcla español e inglés en una frase? | Sin verificar en ninguno |
+| ¿Cabe en 12 GB de VRAM junto a pyannote? | RTX 4070 |
+| Velocidad (RTFx) | Hoy ≈ 32× con WhisperX en CUDA |
+| Licencia | Uso propio, pero que quede anotada |
+
+**Se adopta solo si** WER y WDER no empeoran y los nombres propios no retroceden.
+
+El Whisper de anarlog (`large-v3-turbo` cuantizado a 8 bits) no es candidato: es más rápido y algo peor que el `large-v3` actual. Sí es rival: se mide en 0.5.
+
+### Fase 3 — Funciones nuevas
+
+| # | Función | Qué hace anarlog | Plan para Jarvis | Depende de | Tamaño |
+|---|---|---|---|---|---|
+| 3.1 | **Corregir la transcripción con un LLM, limitado** | `anarlog:crates/template-app/assets/transcript-patch.system.md.jinja`: el LLM devuelve un JSON Patch que solo puede reemplazar el texto de una palabra; nunca añade, borra ni reordena | Mismo contrato con el `LLMClient` actual. Se rechaza el parche entero si una operación no es `replace` sobre `/words/<i>/text`. Por diseño no puede romper tiempos ni hablantes. Objetivo de §9.3: WER igual o mejor, no peor. | 0.3 | M |
+| 3.2 | **Aviso de reunión por micrófono en uso (Linux)** | `anarlog:crates/detect/src/mic/linux.rs`: se suscribe a los eventos `source-output` de PulseAudio y sabe qué programa abre el micrófono | `pactl subscribe` + `pactl -f json list source-outputs` (ya usado en `jarvis/capture.py:273`). Si el navegador abre el micrófono y Jarvis no graba: `notify-send` "¿Grabar?". **Nunca graba solo**: tú decides. Reabre §3.11 sin detectar ventanas. El Mac, después. | — | S |
+| 3.3 | **Asistentes del calendario para reconocer voces** | `anarlog:crates/voiceprint/src/matching.rs` (`complete_by_elimination`): si hay N hablantes y N asistentes y solo falta uno, el último se asigna por eliminación. `event-contact.system.md.jinja` saca los asistentes de la cita. | Más reuniones con todos reconocidos = más reuniones que se saltan el etiquetado. Necesita acceso al calendario (§5.20, OAuth). | 1.3 | L |
+| 3.4 | **Transcripción en vivo en el Mac (borrador)** | Lo principal de su app: ves la transcripción mientras hablas, con Parakeet en el Mac (`anarlog:crates/transcribe-soniqo/src/model.rs`) | Lo mejor de los dos: un borrador en vivo en el Mac y la versión buena en la GPU de casa, que es la que se guarda. Hoy no usas el modo en vivo ni en Linux (`--mode single`), así que solo si lo quieres. | Fase 2 (saber qué modelo) | L |
+
+## 4. Fuera de alcance
+
+| Idea de anarlog | Por qué no |
+|---|---|
+| Reescribir en Rust / GPUI | Les sirve para una app de escritorio ligera. El trabajo pesado de Jarvis vive en PyTorch, en Docker. |
+| Transcripción o diarización en la nube (Soniox, Deepgram, pyannoteAI) | Todo se procesa en casa |
+| CLI / servidor MCP para consultar reuniones | La skill `vault` sobre Obsidian ya lo cubre |
+| CloudSync cifrado | Syncthing se queda (2026-12-07) |
+| Cancelación de eco (`crates/aec`) | Decisión del 2026-12-07. Usar cascos. |
+| Hooks antes y después de grabar | El servidor ya tiene `on_job_finished` |
+| Unir dentro del agrupamiento los hablantes que coinciden con la misma persona (`apply_known_speakers`) | Exige tocar las tripas de pyannote. Jarvis ya les da el mismo nombre. Se reabre solo si la fase 0 muestra que pyannote parte mucho a las personas. |
+| Búsqueda con Tantivy, apps móvil y reloj | Fuera del uso actual |
+
+## 5. Orden
+
+| Orden | Tarea | Tamaño | Depende de |
+|---|---|---|---|
+| 1 | 1.2 `community-1` en la ruta pyannote | S | — |
+| 2 | 0.3 Guardar las palabras | S | — |
+| 3 | 0.1 + 0.2 + 0.4 Banco de medida | M | 0.3 |
+| 4 | 0.5 Medir a anarlog (la marca a batir) | M | Banco |
+| 5 | 1.3 Margen y unicidad en voiceid | S | Escuchar las 11 sesiones |
+| 6 | 1.1 Notas en el panel + prompt | M | — |
+| 7 | 1.4 Importar un audio desde el panel | M | — |
+| 8 | 3.2 Aviso por micrófono | S | — |
+| 9 | 2.1 – 2.3 Modelos | L | Banco, 0.5 |
+| 10 | 1.5 Instrucciones por workstream | M | — |
+| 11 | 3.1 Corrección con JSON Patch | M | 0.3, banco |
+| 12 | 3.3 Calendario | L | 1.3 |
+| 13 | 3.4 Borrador en vivo en el Mac | L | 2.1 |
+
+**Fin del plan:** se repite 0.5 y se compara con la fila de anarlog en `results.tsv`. Jarvis es mejor si gana o empata en cada métrica de §1.1 y cada función de la tabla está hecha o descartada por escrito.
+
+## 6. Preguntas para validar
+
+1. ¿Escribirías notas en el panel durante o después de las reuniones? Si no, 1.1 no aporta y se quita.
+2. ¿Quieres medir la mezcla de español e inglés? Es lo único que pide trabajo a mano: corregir un borrador de 10 min de una reunión tuya.
+3. ¿Qué calendario usas para las reuniones (Google, otro)? Decide si 3.3 es viable.
+4. Para 3.2: ¿un aviso cada vez que el navegador abre el micrófono, o solo en ciertas webs (Acme Meet)?
+5. ¿Quieres ver la transcripción en vivo durante la reunión (3.4)? Es lo principal de anarlog, pero hoy no usas el modo en vivo.
+6. ¿Grabas reuniones presenciales con el móvil? Si no, 1.4 baja de prioridad.

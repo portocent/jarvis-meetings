@@ -130,8 +130,10 @@ class Renderer:
         summary = ""
         if sdir and (sdir / f"{sid}.summary.md").exists():
             summary = (sdir / f"{sid}.summary.md").read_text(encoding="utf-8")[:20000]
+        notes_path = sdir / f"{sid}.notes.md" if sdir else None
+        notes = notes_path.read_text(encoding="utf-8") if notes_path and notes_path.exists() else ""
         return self._page("session.html", s=st, jobs=jobs, audio=audio, summary=summary,
-                          exists=bool(sdir), nav="panel")
+                          notes=notes, exists=bool(sdir), nav="panel")
 
     def queue(self) -> str:
         store = self.app.store

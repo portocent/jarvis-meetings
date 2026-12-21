@@ -458,3 +458,23 @@ def test_learn_voices_refuses_to_drop_prints_and_backs_up(srv, monkeypatch):
     assert set(VoiceStore(sd).load().entries) == {"gonzalo", "calen-tilling", "jake-a"}
     [bak] = sd.parent.glob("voices.bak-*")
     assert set(VoiceStore(bak).load().entries) == {"gonzalo", "calen-tilling"}
+
+
+def test_session_notes_are_saved_shown_and_can_resummarize(srv):
+    app, base, cfg, tmp = srv
+    sdir = cfg.paths.sessions_dir / SID
+    sdir.mkdir()
+    (sdir / f"{SID}.json").write_text(json.dumps({"metadata": {"meeting_title": "T"}}))
+    hdr = {"Origin": base}
+    r = httpx.post(f"{base}/session/{SID}/notes", headers=hdr,
+                   data={"notes": "### Budget\r\n<b>ask</b> Bob", "resummarize": "1"})
+    assert r.status_code == 303
+    assert (sdir / f"{SID}.notes.md").read_text() == "### Budget\n<b>ask</b> Bob\n"
+    assert [j.action for j in app.store.jobs(session_id=SID)] == ["summarize"]
+    html = httpx.get(f"{base}/session/{SID}").text
+    assert "&lt;b&gt;ask&lt;/b&gt; Bob" in html  # escaped, never rendered as HTML
+    assert httpx.post(f"{base}/session/{SID}/notes", headers=hdr,
+                      data={"notes": "x" * 20_001}).status_code == 413
+    httpx.post(f"{base}/session/{SID}/notes", headers=hdr, data={"notes": "  "})
+    assert not (sdir / f"{SID}.notes.md").exists()
+    assert len(app.store.jobs(session_id=SID)) == 1  # no checkbox, no new job

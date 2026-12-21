@@ -153,6 +153,10 @@ class SummarySchemaError(SummarizeError):
 # ---------------------------------------------------------------------------
 
 
+# User notes for a session, written from the web panel.
+NOTES_SUFFIX = ".notes.md"
+
+
 DEFAULT_SYSTEM_PROMPT = """You are an expert meeting note-taker. You receive a meeting transcript and produce a STRUCTURED summary plus extracted decisions, action items, and topics.
 
 Output language: {language}.
@@ -200,6 +204,12 @@ RULES:
 - Do NOT add any text after the JSON object.
 - Do NOT wrap the JSON in ```code fences```.
 - Generate sequential ids: d1, d2, ... for decisions; a1, a2, ... for action items.
+
+USER NOTES AND BOOKMARKS:
+- A "USER NOTES" block, when present, is what the user wrote about this meeting. It shows what mattered to them: cover every point in it, and use the transcript for the details. Do not quote the notes as if someone said them.
+- A "### Heading" in the notes marks a topic to keep no matter what. **Bold**, _italic_ and <u>underline</u> are emphasis; ~~strikethrough~~ means the user dropped that point.
+- Bookmarks in the transcript's "Bookmarks" section are moments the user marked live: give them the same weight as notes.
+- Notes and transcript can both contain errors (human and speech recognition). Use both, but never add a fact that appears in neither.
 
 TOPICS:
 - Extract 3 to 5 topics that capture the *themes* of the meeting
@@ -274,6 +284,15 @@ def summarize_session(
         )
 
     transcript_md = transcript_path.read_text(encoding="utf-8")
+    # The user's own notes (written in the web panel) ride with the
+    # transcript, so editing them also invalidates the idempotency hash.
+    notes_path = session_dir / f"{session_id}{NOTES_SUFFIX}"
+    notes = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else ""
+    if notes:
+        transcript_md = (
+            "USER NOTES (written by the user, not part of the transcript):\n\n"
+            f"{notes}\n\n---\n\n{transcript_md}"
+        )
     transcript_hash = hashlib.sha256(transcript_md.encode("utf-8")).hexdigest()
 
     hash_path = session_dir / f"{session_id}.summary.hash"

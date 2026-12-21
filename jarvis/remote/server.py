@@ -497,6 +497,30 @@ class Handler(BaseHTTPRequestHandler):
                                priority=HIGH if action in ("set_title", "export") else 0)
         self.redirect(f"/session/{sid}")
 
+    def post_session_notes(self, sid: str) -> None:
+        """Save the user's notes for a session; the summary reads them."""
+        check_session_id(sid)
+        from ..pipelines.summarize import NOTES_SUFFIX
+        from .pipeline import _sdir
+
+        sdir = _sdir(self.app.cfg_loader(), sid)
+        if sdir is None:
+            raise HttpError(404, "session not found")
+        f = self.form()
+        notes = f.get("notes", "").replace("\r\n", "\n").strip()
+        if len(notes) > MAX_NOTES_CHARS:
+            raise HttpError(413, f"notes too long (max {MAX_NOTES_CHARS:,} characters)")
+        path = sdir / f"{sid}{NOTES_SUFFIX}"
+        if notes:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(notes + "\n", encoding="utf-8")
+            tmp.replace(path)
+        else:
+            path.unlink(missing_ok=True)
+        if f.get("resummarize"):
+            self.app.store.enqueue(sid, "summarize", requested_by="user", priority=HIGH)
+        self.redirect(f"/session/{sid}")
+
     def post_voices_learn(self) -> None:
         from .tasks import GLOBAL_SID
 
@@ -621,6 +645,8 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect("/queue")
 
 
+MAX_NOTES_CHARS = 20_000
+
 ROUTES = [
     ("PUT", rf"/api/sessions/{SID}/files/([A-Za-z0-9_.]+)", Handler.api_put_file, "api"),
     ("POST", rf"/api/sessions/{SID}/commit", Handler.api_commit, "api"),
@@ -632,6 +658,7 @@ ROUTES = [
     ("GET", rf"/session/{SID}/audio/(mic|others)", Handler.web_audio, "web"),
     ("POST", rf"/session/{SID}/action", Handler.post_session_action, "post"),
     ("POST", rf"/session/{SID}/delete", Handler.post_session_delete, "post"),
+    ("POST", rf"/session/{SID}/notes", Handler.post_session_notes, "post"),
     ("GET", r"/queue", Handler.web_queue, "web"),
     ("POST", r"/queue/(pause|resume)", Handler.post_queue, "post"),
     ("POST", r"/jobs/(\d+)/(cancel|up|down)", Handler.post_job, "post"),

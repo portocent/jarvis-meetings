@@ -422,3 +422,33 @@ def test_export_architecture_skips_when_no_architecture_content(
 
     assert result.skipped is True
     assert result.path is None
+
+
+def test_user_notes_reach_the_prompt_and_reopen_an_up_to_date_summary(
+    base_config: Config,
+    session_factory: Callable[..., Path],
+) -> None:
+    """Notes written in the panel steer the summary (anarlog's `enhance` idea)."""
+    session_id = "session_20260521_150000"
+    base_config.summarize.architecture.enabled = False
+    base_config.summarize.topic_synthesis.enabled = False
+    session_factory(
+        session_id=session_id,
+        transcript_md="# Test meeting\n\n[00:02:10] Alice: We should use an event bus.\n",
+    )
+    first = MockLLMClient([SUMMARY_RESPONSE])
+    summarize_session(base_config, session_id, client=first, printer=lambda _: None)
+    assert "USER NOTES" not in first.calls[0]["prompt"]
+    assert "USER NOTES AND BOOKMARKS" in first.calls[0]["system"]
+
+    # Same transcript, no notes: idempotency skips the call.
+    assert summarize_session(base_config, session_id, client=MockLLMClient([]),
+                             printer=lambda _: None) is None
+
+    session_dir = base_config.paths.sessions_dir / session_id
+    (session_dir / f"{session_id}.notes.md").write_text("### Budget\nAsk Bob for **Q3** numbers\n")
+    second = MockLLMClient([SUMMARY_RESPONSE])
+    assert summarize_session(base_config, session_id, client=second,
+                             printer=lambda _: None) is not None
+    prompt = second.calls[0]["prompt"]
+    assert prompt.index("USER NOTES") < prompt.index("Ask Bob for **Q3** numbers") < prompt.index("Alice:")

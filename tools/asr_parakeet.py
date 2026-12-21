@@ -1,9 +1,10 @@
 """Transcribe a WAV with Parakeet TDT 0.6B v3 into WhisperX-style segments.
 
-Jarvis's default ASR (`[diarize.whisperx] asr = "parakeet"`). Only the text
-comes from here: `run_whisperx.py` then aligns it with wav2vec2 and diarizes
-with pyannote, so every word keeps its own speaker. On AMI it cut WER from
-23.2% (Whisper large-v3-turbo) to 20.3% (docs/bench/results.tsv).
+Optional ASR (`[diarize.whisperx] asr = "parakeet"`; the default is Whisper).
+Only the text comes from here: `run_whisperx.py` then aligns it with wav2vec2
+and diarizes with pyannote, so every word keeps its own speaker. On AMI:
+WER 20.3% vs 23.2% for Whisper large-v3-turbo, all of it small words Whisper
+leaves out; on content words they tie (docs/adr/PLAN-mejoras-anarlog.md).
 
 Runs in its own venv, because onnxruntime-gpu clashes with the CPU
 onnxruntime that faster-whisper needs:

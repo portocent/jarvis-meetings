@@ -661,7 +661,7 @@ proper_nouns = [
 # Installed with `./scripts/setup.sh` (same venv as Jarvis since 2026-05-17).
 # Enable with --diarize whisperx or backend = "whisperx" above.
 
-# asr = "parakeet"             # text model: "parakeet" (default, fewer errors) or "whisper"
+# asr = "whisper"              # text model: "whisper" (default) or "parakeet" (more literal, slower)
 # parakeet_python = ""         # empty = $JARVIS_PARAKEET_PYTHON, /opt/parakeet-venv, ~/.local/share/jarvis/parakeet-venv
 # python_bin = ""               # empty = sys.executable (same venv)
 # model = "auto"               # "auto" inherits whisper.model_size (used when asr = "whisper")

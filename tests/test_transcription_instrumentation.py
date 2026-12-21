@@ -545,7 +545,7 @@ class TestHotwordsReachSubprocess:
 
 
 class TestAsrChoiceReachesSubprocess:
-    """`asr = "parakeet"` (default) asks the runner for Parakeet; "whisper" does not."""
+    """`asr = "parakeet"` asks the runner for Parakeet; "whisper" (default) does not."""
 
     def _cmd(self, asr, tmp_path, parakeet_python="") -> list[str]:
         captured: dict = {}
@@ -564,13 +564,13 @@ class TestAsrChoiceReachesSubprocess:
             d.run_on_wav(wav, speaker_role="others", lang="en")
         return captured["cmd"]
 
-    def test_parakeet_is_the_default_and_passes_its_python(self, tmp_path):
+    def test_parakeet_passes_its_python(self, tmp_path):
         py = tmp_path / "python"
         py.write_text("")
-        assert WhisperXConfig().asr == "parakeet"
         cmd = self._cmd("parakeet", tmp_path, parakeet_python=str(py))
         assert cmd[cmd.index("--asr") + 1] == "parakeet"
         assert cmd[cmd.index("--asr-python") + 1] == str(py)
 
-    def test_whisper_leaves_the_runner_on_whisper(self, tmp_path):
+    def test_whisper_is_the_default_and_leaves_the_runner_on_whisper(self, tmp_path):
+        assert WhisperXConfig().asr == "whisper"
         assert "--asr" not in self._cmd("whisper", tmp_path)

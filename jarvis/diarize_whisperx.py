@@ -94,6 +94,9 @@ class WhisperXDiarizer(Diarizer):
 
         self.cfg = cfg or WhisperXConfig()
         self.last_asr: str | None = None  # what wrote the text of the last run
+        # Names for Qwen3-ASR's context (the people catalog). Whisper does not
+        # get them: its hotwords prompt holds ~300 chars and extra names distract it.
+        self.context_names: list[str] = []
         # We need to know which model / device to use; if cfg.whisperx.model
         # is "auto", fall back to the model configured for the live pipeline.
         self.whisper_cfg = whisper_cfg or WhisperConfig()
@@ -287,6 +290,8 @@ class WhisperXDiarizer(Diarizer):
         # biasing cuts the word error rate on the listed terms by up to ~88%
         # relative. Kept short on purpose: irrelevant entries are distractors.
         hotwords = [n.strip() for n in (self.whisper_cfg.proper_nouns or []) if n.strip()]
+        if self.cfg.asr == "qwen3":
+            hotwords += [n for n in self.context_names if n not in hotwords]
         if hotwords:
             cmd += ["--hotwords", ",".join(hotwords)]
         # Propagate cpu_threads when WhisperX runs on CPU. We use the value
@@ -306,11 +311,11 @@ class WhisperXDiarizer(Diarizer):
         # window, pyannote loads from `~/.cache/huggingface/` and makes zero
         # outbound HTTP. Default 30 days (set in WhisperXConfig).
         cmd += ["--update-check-days", str(self.cfg.update_check_days)]
-        if self.cfg.asr == "parakeet":
-            cmd += ["--asr", "parakeet", "--asr-python", self._parakeet_python()]
+        if self.cfg.asr in ("parakeet", "qwen3"):
+            cmd += ["--asr", self.cfg.asr, "--asr-python", self._asr_python()]
 
         print(
-            f"🔁 WhisperX: running re-pass ({'parakeet' if self.cfg.asr == 'parakeet' else model}, "
+            f"🔁 WhisperX: running re-pass ({model if self.cfg.asr == 'whisper' else self.cfg.asr}, "
             f"{device}, {compute_type}) "
             f"on {audio_path.name} ...",
             file=sys.stderr,
@@ -388,11 +393,12 @@ class WhisperXDiarizer(Diarizer):
             file=sys.stderr,
         )
 
-    def _parakeet_python(self) -> str:
-        """The Parakeet venv's python, or "" (the runner then uses Whisper)."""
-        for c in (self.cfg.parakeet_python, os.environ.get("JARVIS_PARAKEET_PYTHON", ""),
-                  "/opt/parakeet-venv/bin/python",
-                  str(Path.home() / ".local/share/jarvis/parakeet-venv/bin/python")):
+    def _asr_python(self) -> str:
+        """The qwen3/parakeet venv's python, or "" (the runner then uses Whisper)."""
+        name = self.cfg.asr
+        for c in (self.cfg.asr_python, os.environ.get("JARVIS_ASR_PYTHON", ""),
+                  f"/opt/{name}-venv/bin/python",
+                  str(Path.home() / f".local/share/jarvis/{name}-venv/bin/python")):
             if c and Path(c).expanduser().exists():
                 return str(Path(c).expanduser())
         return ""

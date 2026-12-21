@@ -108,7 +108,7 @@ _WHISPERX_KEYS: dict[str, Any] = {
     "batch_size": int,
     "diar_model": "optional_str",
     "asr": str,
-    "parakeet_python": str,
+    "asr_python": str,
     "hf_token_env": str,
     "timeout_s": int,
     "update_check_days": int,
@@ -661,8 +661,8 @@ proper_nouns = [
 # Installed with `./scripts/setup.sh` (same venv as Jarvis since 2026-05-17).
 # Enable with --diarize whisperx or backend = "whisperx" above.
 
-# asr = "whisper"              # text model: "whisper" (default) or "parakeet" (more literal, slower)
-# parakeet_python = ""         # empty = $JARVIS_PARAKEET_PYTHON, /opt/parakeet-venv, ~/.local/share/jarvis/parakeet-venv
+# asr = "qwen3"                # text model: "qwen3" (default, fewer errors), "whisper" (faster) or "parakeet"
+# asr_python = ""              # empty = $JARVIS_ASR_PYTHON, /opt/<asr>-venv, ~/.local/share/jarvis/<asr>-venv
 # python_bin = ""               # empty = sys.executable (same venv)
 # model = "auto"               # "auto" inherits whisper.model_size (used when asr = "whisper")
 # device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)

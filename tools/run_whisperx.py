@@ -308,10 +308,10 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--asr-segments", type=Path, default=None,
                    help="JSON [{start,end,text}] from another ASR: skip Whisper, still align + diarize.")
-    p.add_argument("--asr", choices=["whisper", "parakeet"], default="whisper",
-                   help="Text model. parakeet falls back to whisper on any problem.")
+    p.add_argument("--asr", choices=["whisper", "parakeet", "qwen3"], default="whisper",
+                   help="Text model. parakeet and qwen3 fall back to whisper on any problem.")
     p.add_argument("--asr-python", default="",
-                   help="Python of the Parakeet venv (onnx-asr), see tools/asr_parakeet.py.")
+                   help="Python of the parakeet/qwen3 venv, see tools/asr_<name>.py.")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -340,36 +340,52 @@ def _setup_cpu_threading(n_threads: int) -> int:
     return n_threads
 
 
-# Parakeet TDT 0.6B v3 languages; anything else goes to Whisper.
-PARAKEET_LANGS = {"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
-                  "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"}
+# Languages each alternative ASR takes; anything else goes to Whisper.
+EXTERNAL_ASR = {
+    "parakeet": ("asr_parakeet.py", "parakeet-tdt-0.6b-v3",
+                 {"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+                  "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"}),
+    "qwen3": ("asr_qwen3.py", "qwen3-asr-1.7b",
+              {"en", "es", "fr", "de", "it", "pt", "nl", "ru", "zh", "ja", "ko"}),
+}
 
 
-def run_parakeet(args, out_json: Path) -> Path | None:
-    """Text segments from Parakeet, or None so the caller uses Whisper."""
+def run_external_asr(args, out_json: Path) -> Path | None:
+    """Text segments from Parakeet or Qwen3-ASR, or None so the caller uses Whisper."""
     import glob
     import site
     import subprocess
 
-    if args.lang not in PARAKEET_LANGS:
-        log(f"Parakeet does not support '{args.lang}': using Whisper")
+    script, _, langs = EXTERNAL_ASR[args.asr]
+    if args.lang not in langs:
+        log(f"{args.asr} does not support '{args.lang}': using Whisper")
         return None
     if not args.asr_python or not Path(args.asr_python).exists():
-        log(f"⚠️  Parakeet venv not found ({args.asr_python or 'not set'}): using Whisper. "
-            "Install it as tools/asr_parakeet.py explains, or set asr = \"whisper\".")
+        log(f"⚠️  {args.asr} venv not found ({args.asr_python or 'not set'}): using Whisper. "
+            f"Install it as tools/{script} explains, or set asr = \"whisper\".")
         return None
-    # The Parakeet venv has no CUDA wheels of its own: lend it torch's (CUDA 12).
     env = os.environ.copy()
-    libs = [d for sp in site.getsitepackages() for d in glob.glob(f"{sp}/nvidia/*/lib")]
-    env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).strip(":")
-    cmd = [args.asr_python, str(Path(__file__).with_name("asr_parakeet.py")), str(args.audio),
+    cmd = [args.asr_python, str(Path(__file__).with_name(script)), str(args.audio),
            str(out_json), "--device", args.device]
+    if args.asr == "parakeet":
+        # The Parakeet venv has no CUDA wheels of its own: lend it torch's (CUDA 12).
+        libs = [d for sp in site.getsitepackages() for d in glob.glob(f"{sp}/nvidia/*/lib")]
+        env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).strip(":")
+    else:
+        cmd += ["--lang", args.lang]
+        hotwords = [h.strip() for h in (args.hotwords or "").split(",") if h.strip()]
+        if hotwords:  # Qwen3-ASR takes free-text context: the whole list, no budget
+            ctx = out_json.with_suffix(".context.txt")
+            ctx.write_text("Names and terms that may come up: " + ", ".join(hotwords) + ".",
+                           encoding="utf-8")
+            cmd += ["--context-file", str(ctx)]
     r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    out_json.with_suffix(".context.txt").unlink(missing_ok=True)
     for line in r.stderr.splitlines():
-        if line.startswith("parakeet:") or r.returncode:
+        if line.startswith(f"{args.asr}:") or r.returncode:
             log(line)
     if r.returncode or not out_json.exists():
-        log(f"⚠️  Parakeet failed (exit {r.returncode}): using Whisper")
+        log(f"⚠️  {args.asr} failed (exit {r.returncode}): using Whisper")
         return None
     return out_json
 
@@ -462,10 +478,11 @@ def main() -> None:
     t_w = time.monotonic()
     asr_used = f"whisper-{args.model}"
     tmp_asr = None
-    if args.asr == "parakeet" and not args.asr_segments:
-        tmp_asr = args.asr_segments = run_parakeet(args, args.output_json.with_suffix(".parakeet.json"))
+    if args.asr in EXTERNAL_ASR and not args.asr_segments:
+        tmp_asr = args.asr_segments = run_external_asr(
+            args, args.output_json.with_suffix(f".{args.asr}.json"))
     if args.asr_segments:
-        asr_used = "parakeet-tdt-0.6b-v3" if args.asr == "parakeet" else args.asr_segments.name
+        asr_used = EXTERNAL_ASR[args.asr][1] if tmp_asr else args.asr_segments.name
         # Phase 2: another ASR (tools/asr_parakeet.py) wrote the text; keep
         # alignment and diarization, so each word still gets its speaker.
         transcribe_result = {"segments": json.loads(args.asr_segments.read_text()),
@@ -662,7 +679,7 @@ def main() -> None:
             "total": round(time.monotonic() - t0, 2),
         },
         "language": args.lang,
-        "asr": asr_used,  # what wrote the text: parakeet-tdt-0.6b-v3 or whisper-<model>
+        "asr": asr_used,  # what wrote the text: whisper-<model>, parakeet-..., qwen3-...
         "speakers": sorted(speakers_seen),
         # Raw pyannote turns, overlap included: what the diarizer said before
         # words were attached. Lets the bench score the diarizer on its own.

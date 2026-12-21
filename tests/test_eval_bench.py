@@ -40,7 +40,14 @@ class TestScoreWords:
         ref = [_w("hello", "A", 0.0), _w("there", "A", 0.4), _w("yes", "B", 2.0)]
         hyp = [_w("hello", "S0", 0.0), _w("there", "S1", 0.4), _w("yes", "S1", 2.0)]
         s = score_words(ref, hyp, {"S0": "A", "S1": "B"})
-        assert s == {"ref_words": 3, "errors": 0, "aligned": 3, "wrong_speaker": 1}
+        assert s == {"ref_words": 3, "errors": 0, "aligned": 3, "wrong_speaker": 1,
+                     "content_errors": 0, "content_ref": 1}  # only "hello" is a content word
+
+    def test_content_wer_ignores_dropped_function_words_and_digits(self):
+        ref = [_w(x, "A", i * 0.3) for i, x in enumerate(["the", "budget", "is", "fifty", "fine"])]
+        hyp = [_w("budget", "S0", 0.3), _w("fine", "S0", 1.2)]
+        s = score_words(ref, hyp, {"S0": "A"})
+        assert (s["errors"], s["content_errors"], s["content_ref"]) == (3, 0, 2)
 
     def test_unmapped_hypothesis_speaker_is_wrong(self):
         s = score_words([_w("hi", "A", 0.0)], [_w("hi", "S9", 0.0)], {})

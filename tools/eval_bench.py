@@ -59,8 +59,27 @@ BENCH_DIR = Path.home() / ".cache" / "jarvis-bench"
 RESULTS = ROOT / "docs" / "bench" / "results.tsv"
 RESULTS_HEADER = (
     "date\tcommit\tlabel\tdata\tmeetings\tref_words\tWER\tDER\tWDER\t"
-    "audio_min\trunner_s\trtfx\trunner_args\n"
+    "audio_min\trunner_s\trtfx\trunner_args\tcWER\n"
 )
+# cWER = WER on content words only: no numbers (Whisper writes digits, which
+# normalization drops), no function words, backchannels or "you know"-type
+# words. What a summary depends on; Parakeet's whole WER gain vanished here.
+NUMBER_WORDS = set("""zero one two three four five six seven eight nine ten eleven twelve thirteen
+fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty
+ninety hundred thousand million billion first second third fourth fifth half quarter""".split())
+FUNCTION_WORDS = set("""a an the and or but if so then than that this these those there here it it's
+its i i'm i've i'd i'll me my we we're we've we'll our us you you're you've your they they're them
+their he she him her his hers is are was were be been being am do does did done doing have has had
+having will would shall should can could may might must not no yes yeah yep okay ok oh ah well just
+like really very quite actually basically kind sort of to in on at by for from with about as into
+onto over under up down out off again also too all any some each every both either neither one ones
+what which who whom whose when where why how know mean think guess right sure mm hmm uh um mhm
+uh-huh t s don't doesn't didn't isn't aren't wasn't can't won't wouldn't shouldn't couldn't that's
+there's what's let's gonna wanna got get gets go goes going thing things lot bit""".split())
+
+
+def is_content(tok: str) -> bool:
+    return tok not in NUMBER_WORDS and tok not in FUNCTION_WORDS
 SR = 16_000
 
 # Runs in an ephemeral `uv run --with pyarrow --with soundfile` env, like
@@ -193,14 +212,18 @@ def hyp_words(segments) -> list[tuple]:
 
 def score_words(ref_w: list[tuple], hyp_w: list[tuple], mapping: dict) -> dict:
     """Edit errors and wrong-speaker words over the whole meeting."""
-    errors = aligned = wrong_speaker = 0
+    errors = aligned = wrong_speaker = content_errors = content_ref = 0
     for rc, hc in _chunks(ref_w, hyp_w):
         dist, pairs = align([w[0] for w in rc], [w[0] for w in hc])
         errors += dist
         aligned += len(pairs)
         wrong_speaker += sum(1 for i, j in pairs if mapping.get(hc[j][1]) != rc[i][1])
-    return {"ref_words": len(ref_w), "errors": errors,
-            "aligned": aligned, "wrong_speaker": wrong_speaker}
+        rcc = [w[0] for w in rc if is_content(w[0])]
+        content_errors += align(rcc, [w[0] for w in hc if is_content(w[0])])[0]
+        content_ref += len(rcc)
+    return {"ref_words": len(ref_w), "errors": errors, "aligned": aligned,
+            "wrong_speaker": wrong_speaker, "content_errors": content_errors,
+            "content_ref": content_ref}
 
 
 def _annotations(ref: list[dict], turns: list[tuple[float, float, str]]):
@@ -292,7 +315,8 @@ class _Score:
         from pyannote.metrics.diarization import DiarizationErrorRate
 
         self.der = DiarizationErrorRate(collar=0.25, skip_overlap=False)
-        self.totals = {"ref_words": 0, "errors": 0, "aligned": 0, "wrong_speaker": 0}
+        self.totals = {"ref_words": 0, "errors": 0, "aligned": 0, "wrong_speaker": 0,
+                       "content_errors": 0, "content_ref": 0}
         self.meetings = 0
 
     def add(self, name: str, ref: list[dict], turns: list[tuple], hyp_w: list[tuple]) -> None:
@@ -304,7 +328,8 @@ class _Score:
             self.totals[k] += s[k]
         self.meetings += 1
         print(f"{name}: WER {s['errors'] / max(1, s['ref_words']):.3f}  "
-              f"DER {meeting_der:.3f}  WDER {s['wrong_speaker'] / max(1, s['aligned']):.3f}",
+              f"DER {meeting_der:.3f}  WDER {s['wrong_speaker'] / max(1, s['aligned']):.3f}  "
+              f"cWER {s['content_errors'] / max(1, s['content_ref']):.3f}",
               flush=True)
 
     def write(self, label: str, data: str, audio_s: float, runner_s: float,
@@ -315,17 +340,21 @@ class _Score:
         commit = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=ROOT,
                                 capture_output=True, text=True).stdout.strip()
         rtfx = f"{audio_s / runner_s:.1f}" if runner_s else "-"
+        cwer = f"{t['content_errors'] / max(1, t['content_ref']):.4f}" if wer_is_own else "-"
         row = [
             datetime.date.today().isoformat(), commit, label, data, str(self.meetings),
             str(t["ref_words"]), wer, f"{abs(self.der):.4f}", f"{wder:.4f}",
-            f"{audio_s / 60:.1f}", f"{runner_s:.0f}", rtfx, runner_args,
+            f"{audio_s / 60:.1f}", f"{runner_s:.0f}", rtfx, runner_args, cwer,
         ]
         RESULTS.parent.mkdir(parents=True, exist_ok=True)
         if not RESULTS.exists():
             RESULTS.write_text(RESULTS_HEADER)
+        elif not RESULTS.read_text().startswith(RESULTS_HEADER):  # a column was added since
+            lines = RESULTS.read_text().splitlines(keepends=True)
+            RESULTS.write_text(RESULTS_HEADER + "".join(lines[1:]))
         with RESULTS.open("a") as f:
             f.write("\t".join(row) + "\n")
-        print(f"\nWER {wer}  DER {abs(self.der):.4f}  WDER {wder:.4f}  → {RESULTS}")
+        print(f"\nWER {wer}  DER {abs(self.der):.4f}  WDER {wder:.4f}  cWER {cwer}  → {RESULTS}")
 
 
 def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
@@ -339,13 +368,13 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
                "--device", args.device, "--compute-type", compute, "--lang", "en",
                *runner_args]
         t0 = time.monotonic()
-        if args.parakeet:  # the production path: the runner calls the Parakeet venv
-            cmd += ["--asr", "parakeet", "--asr-python",
-                    str(Path.home() / ".local/share/jarvis/parakeet-venv/bin/python")]
+        if args.asr != "whisper":  # the production path: the runner calls the ASR's venv
+            cmd += ["--asr", args.asr, "--asr-python",
+                    str(Path.home() / f".local/share/jarvis/{args.asr}-venv/bin/python")]
         subprocess.run(cmd, check=True)
         runner_s += time.monotonic() - t0
         payload, segments = _jarvis_segments(mdir)
-        if args.parakeet and not str(payload.get("asr", "")).startswith("parakeet"):
+        if args.asr != "whisper" and not str(payload.get("asr", "")).startswith(args.asr):
             raise SystemExit(f"{mdir.name}: the runner fell back to Whisper; see its log")
         audio_s += float(payload.get("audio_duration_s") or 0.0)
         # DER on the diarizer's own turns (overlap included), like anarlog's;
@@ -354,7 +383,23 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
         score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,
                   hyp_words(segments))
     score.write(args.label, data.name, audio_s, runner_s,
-                " ".join(["--parakeet"] * args.parakeet + runner_args))
+                " ".join(([f"--asr {args.asr}"] if args.asr != "whisper" else []) + runner_args))
+
+
+def cmd_score(args: argparse.Namespace) -> None:
+    """Score each meeting's saved hyp.<name>.json without transcribing again."""
+    from jarvis.diarize_whisperx import WhisperXDiarizer
+
+    data, meetings = _meetings(args)
+    score = _Score()
+    audio_s = 0.0
+    for mdir in meetings:
+        payload = json.loads((mdir / f"hyp.{args.hyp_name}.json").read_text())
+        audio_s += float(payload.get("audio_duration_s") or 0.0)
+        segments = WhisperXDiarizer._segments_from_payload(payload, "others")
+        score.add(mdir.name, json.loads((mdir / "ref.json").read_text()),
+                  [tuple(t) for t in payload["diarization"]], hyp_words(segments))
+    score.write(args.label, data.name, audio_s, 0.0, f"score: hyp.{args.hyp_name}.json")
 
 
 def cmd_export(args: argparse.Namespace) -> None:
@@ -436,19 +481,21 @@ def main() -> None:
         argv, runner_args = argv[:cut], argv[cut + 1:]
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("prepare", "run", "export", "rttm", "correct"):
+    for name in ("prepare", "run", "export", "rttm", "correct", "score"):
         sp = sub.add_parser(name)
         sp.add_argument("--split", choices=["validation", "test"], default="validation")
         sp.add_argument("--shard", type=int, default=0)
         if name == "correct":
             sp.add_argument("--llm-preset", default="")
             sp.add_argument("--model", default="", help="model id, overrides the preset's")
-        if name in ("run", "rttm", "correct"):
+        if name == "score":
+            sp.add_argument("--hyp-name", required=True, help="scores hyp.<name>.json")
+        if name in ("run", "rttm", "correct", "score"):
             sp.add_argument("--label", required=True, help="What this run changes.")
         if name == "run":
             sp.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
-            sp.add_argument("--parakeet", action="store_true",
-                            help="ASR with Parakeet TDT 0.6B v3 instead of Whisper")
+            sp.add_argument("--asr", choices=["whisper", "parakeet", "qwen3"], default="whisper",
+                            help="text model; parakeet/qwen3 need ~/.local/share/jarvis/<asr>-venv")
         if name == "export":
             sp.add_argument("--out", type=Path, required=True)
         if name == "rttm":
@@ -462,6 +509,8 @@ def main() -> None:
         cmd_export(args)
     elif args.cmd == "correct":
         cmd_correct(args)
+    elif args.cmd == "score":
+        cmd_score(args)
     else:
         cmd_rttm(args)
 

@@ -545,9 +545,13 @@ class TestHotwordsReachSubprocess:
 
 
 class TestAsrChoiceReachesSubprocess:
-    """`asr = "parakeet"` asks the runner for Parakeet; "whisper" (default) does not."""
+    """`asr = "qwen3"`/"parakeet" ask the runner for that model; "whisper" does not."""
 
-    def _cmd(self, asr, tmp_path, parakeet_python="") -> list[str]:
+    def _cmd(self, asr, tmp_path, asr_python="") -> list[str]:
+        return self._run(WhisperXDiarizer(cfg=WhisperXConfig(asr=asr, asr_python=asr_python),
+                                          whisper_cfg=WhisperConfig()), tmp_path)
+
+    def _run(self, d, tmp_path) -> list[str]:
         captured: dict = {}
 
         def fake_run(cmd, **kw):
@@ -556,8 +560,6 @@ class TestAsrChoiceReachesSubprocess:
 
         wav = tmp_path / "s.others.wav"
         wav.write_bytes(b"\0" * 128)
-        d = WhisperXDiarizer(cfg=WhisperXConfig(asr=asr, parakeet_python=parakeet_python),
-                             whisper_cfg=WhisperConfig())
         with patch.object(d, "_resolve_python_bin", return_value=Path("/py")), patch.object(
             d, "_resolve_runner_script", return_value=Path("/run.py")
         ), patch("jarvis.diarize_whisperx.subprocess.run", fake_run):
@@ -567,10 +569,61 @@ class TestAsrChoiceReachesSubprocess:
     def test_parakeet_passes_its_python(self, tmp_path):
         py = tmp_path / "python"
         py.write_text("")
-        cmd = self._cmd("parakeet", tmp_path, parakeet_python=str(py))
+        cmd = self._cmd("parakeet", tmp_path, asr_python=str(py))
         assert cmd[cmd.index("--asr") + 1] == "parakeet"
         assert cmd[cmd.index("--asr-python") + 1] == str(py)
 
-    def test_whisper_is_the_default_and_leaves_the_runner_on_whisper(self, tmp_path):
-        assert WhisperXConfig().asr == "whisper"
+    def test_qwen3_passes_its_name_and_python(self, tmp_path):
+        py = tmp_path / "python"
+        py.write_text("")
+        cmd = self._cmd("qwen3", tmp_path, asr_python=str(py))
+        assert cmd[cmd.index("--asr") + 1] == "qwen3"
+        assert cmd[cmd.index("--asr-python") + 1] == str(py)
+
+    def test_only_qwen3_gets_the_people_names_as_context(self, tmp_path):
+        for asr, expected in (("qwen3", "Acme,Bob Smith"), ("whisper", "Acme")):
+            d = WhisperXDiarizer(cfg=WhisperXConfig(asr=asr),
+                                 whisper_cfg=WhisperConfig(proper_nouns=["Acme"]))
+            d.context_names = ["Bob Smith", "Acme"]
+            cmd = self._run(d, tmp_path)
+            assert cmd[cmd.index("--hotwords") + 1] == expected
+
+    def test_qwen3_is_the_default_and_whisper_leaves_the_runner_on_whisper(self, tmp_path):
+        assert WhisperXConfig().asr == "qwen3"
         assert "--asr" not in self._cmd("whisper", tmp_path)
+
+
+class TestQwen3GetsTheNamesAsContext:
+    """The runner hands Qwen3-ASR the whole hotwords list as a context file."""
+
+    def test_context_file_holds_every_name_and_is_removed(self, tmp_path):
+        import argparse
+
+        import run_whisperx
+
+        py = tmp_path / "python"
+        py.write_text("")
+        out = tmp_path / "s.qwen3.json"
+        args = argparse.Namespace(asr="qwen3", lang="en", asr_python=str(py), audio="a.wav",
+                                  device="cuda", hotwords="Sarita Bhatt, Gonzalo")
+        seen: dict = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            seen["ctx"] = Path(cmd[cmd.index("--context-file") + 1]).read_text()
+            out.write_text("[]")
+            return subprocess.CompletedProcess(cmd, 0, "", "qwen3: 0 segments")
+
+        with patch("subprocess.run", fake_run):
+            assert run_whisperx.run_external_asr(args, out) == out
+        assert seen["cmd"][seen["cmd"].index("--lang") + 1] == "en"
+        assert "Sarita Bhatt, Gonzalo" in seen["ctx"]
+        assert not out.with_suffix(".context.txt").exists()
+
+    def test_unsupported_language_falls_back_to_whisper(self, tmp_path):
+        import argparse
+
+        import run_whisperx
+
+        args = argparse.Namespace(asr="qwen3", lang="eu", asr_python="", hotwords="")
+        assert run_whisperx.run_external_asr(args, tmp_path / "x.json") is None

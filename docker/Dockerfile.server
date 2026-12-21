@@ -44,6 +44,14 @@ RUN uv venv --python 3.13 /opt/parakeet-venv \
         "onnx-asr[gpu,hub]==0.13.0" "onnxruntime-gpu==1.23.2" \
     && chmod -R a+rX /opt/parakeet-venv
 
+# Qwen3-ASR ([diarize.whisperx] asr = "qwen3") in its own venv: qwen-asr pins
+# transformers 4.57.6. It brings its own torch (CUDA 13, bundled wheels).
+# onnxruntime is for Silero VAD's ONNX model (torch >= 2.16 has no jit.load).
+RUN uv venv --python 3.13 /opt/qwen3-venv \
+    && uv pip install --python /opt/qwen3-venv/bin/python \
+        "qwen-asr==0.0.6" silero-vad onnxruntime \
+    && chmod -R a+rX /opt/qwen3-venv
+
 # Code layer: a few MB, rebuilt on every code change.
 WORKDIR /app
 COPY pyproject.toml README.md jarvis-cli ./

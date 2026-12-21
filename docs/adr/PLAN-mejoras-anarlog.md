@@ -110,12 +110,13 @@ CallHome tiene español, pero queda fuera: acceso restringido y licencia solo pa
 
 **Marcador (2026-12-21, AMI validación, 4 reuniones, 108 min, 17.789 palabras):**
 
-| Sistema | WER | DER | WDER | Velocidad |
-|---|---|---|---|---|
-| Jarvis: `large-v3` + wav2vec2 + `community-1` | 23,4 % | **13,5 %** | **10,2 %** | 24,6× (GPU, todo el proceso) |
-| anarlog: diarizador `pyannote-local` (sobre las palabras de Jarvis) | — | 15,4 % | 10,5 % | 7,9× (CPU, solo diarizar) |
-| anarlog: Whisper `large-v3-turbo` (con la diarización de Jarvis) | 23,2 % | 13,5 % | 10,4 % | 29,4× |
-| anarlog: Parakeet TDT 0.6B v3 (su ASR del Mac) + alineado y diarización de Jarvis | **20,3 %** | 13,5 % | **9,9 %** | 26,8× (cargando el modelo en cada reunión) |
+| Sistema | WER | WER en palabras con contenido | DER | WDER | Velocidad |
+|---|---|---|---|---|---|
+| **Jarvis: Qwen3-ASR 1.7B + wav2vec2 + `community-1` (por defecto desde el 2026-12-21)** | **18,3 %** | **19,3 %** | **13,5 %** | 10,0 % | 22,9× |
+| Jarvis antes: `large-v3` + wav2vec2 + `community-1` | 23,4 % | — | **13,5 %** | 10,2 % | 24,6× (GPU, todo el proceso) |
+| anarlog: diarizador `pyannote-local` (sobre las palabras de Jarvis) | — | — | 15,4 % | 10,5 % | 7,9× (CPU, solo diarizar) |
+| anarlog: Whisper `large-v3-turbo` (con la diarización de Jarvis) | 23,2 % | 20,6 % | 13,5 % | 10,4 % | 29,4× |
+| anarlog: Parakeet TDT 0.6B v3 (su ASR del Mac) + alineado y diarización de Jarvis | 20,3 % | 20,8 % | 13,5 % | **9,9 %** | 26,8× (cargando el modelo en cada reunión) |
 
 - Mi evaluador reproduce el DER de anarlog al cuarto decimal sobre los mismos ficheros: los dos miden igual.
 - Diarización: gana Jarvis (DER 1,9 puntos menos; WDER 0,3 menos).
@@ -123,6 +124,8 @@ CallHome tiene español, pero queda fuera: acceso restringido y licencia solo pa
 - **Matiz (2026-12-21): de dónde sale la ventaja de Parakeet.** Toda viene de palabras que Whisper omite: 630 menos, entre ellas 197 repeticiones («the the»), «yeah», «like», «you know» y palabras gramaticales. Parakeet cambia algo más palabras por otras (+78) y se inventa algunas más (+45). Unos 0,5 puntos eran un sesgo del bench: Whisper escribe cifras y la normalización las borra. **Contando solo las palabras con contenido, empatan: turbo 20,6 %, Parakeet 20,9 %.** Parakeet transcribe más literal y atribuye algo mejor quién dijo cada palabra (WDER 9,9 % frente a 10,4 %), pero no entiende mejor lo que se dijo. En tus sesiones el proceso completo tarda alrededor de un 40 % más (88 s frente a 62 s en una de 38 min).
 - **Referencia de plata con Gemini: no sirve** (`tools/silver_reference.py`, validada en AMI). Contra la transcripción humana, gemini-pro-latest saca 16,8 %, gemini-transcribe-1 16,9 % y gemini-3.5-transcribe 18,8 %: apenas mejor que Parakeet (19,9 % con los mismos trozos). Además invierte el orden: contra cualquiera de los tres, turbo parece mejor que Parakeet, porque Gemini también limpia el habla como Whisper. No se usó con tus reuniones.
 - Fase 2.1 (2026-12-21): Parakeet en lugar de Whisper baja el WER de 23,2 % a **20,3 %** (12 % relativo) y el WDER de 10,4 % a 9,9 %, con el hablante por palabra intacto. El ASR solo tarda ~70 s para 108 min en la GPU. Falta medirlo en español antes de adoptarlo: AMI es inglés.
+- **Qwen3-ASR 1.7B (2026-12-21), el primero que entiende mejor y no solo transcribe más literal.** WER 18,3 % (21 % menos errores que turbo). En palabras con contenido, 19,3 % frente a 20,6 % (turbo) y 20,8 % (Parakeet), y gana en las 4 reuniones. En tus sesiones recupera frases enteras que Whisper se salta. Qwen3 acepta contexto en texto libre y Jarvis le pasa el catálogo de personas. En tus 3 sesiones escribe 40 nombres de personas presentes, frente a 33 de turbo y 30 de Qwen3 sin contexto (`tools/names_check.py`): «Sarita» con la grafía del catálogo, Gonzalo, Benny, Cody. «Kelli» sigue saliendo «Carrie»/«Kelly» en los tres. Coste: tarda un 60 % más en tus sesiones (97 s frente a 62 s en una de 39 min) y usa unos 7 GB de VRAM con contexto; si se queda sin memoria, parte el lote a la mitad. La imagen del servidor pasa de 14 a 24 GB (su venv trae su propio torch). Vuelve a Whisper solo si falta el venv, falla o el idioma no es de sus 11 (es y en lo son). Falta medirlo en español.
+- El bench mide ahora también el WER en palabras con contenido (columna `cWER` de `results.tsv`): sin cifras, palabras gramaticales ni muletillas. `eval_bench.py score --hyp-name X` vuelve a puntuar una salida guardada sin transcribir.
 - Hallazgo de paso: con `batch_size=16`, una reunión de 33 min agotó la memoria de la GPU y el reintento fallaba siempre. Corregido en `tools/run_whisperx.py` (commit `08b3cd6`). Ese fallo también está en `feat/client-server`.
 
 ### Fase 1 — Cambios pequeños, sin modelos nuevos
@@ -151,7 +154,7 @@ El margen de anarlog no se copia tal cual: su modelo de huella de voz es otro y 
 
 | # | Cambio | Detalle |
 |---|---|---|
-| 2.1 | **Cambiar solo el paso de transcripción** | En `tools/run_whisperx.py:442-449` (`load_model` + `transcribe`). Alineación, diarización y `assign_word_speakers` siguen igual. Candidatos: `large-v3` (base), Parakeet TDT 0.6B v3, Qwen3-ASR 1.7B, Granite Speech 4.1 2B (lista de §9.2). 🧪 Parakeet medido (2026-12-21): WER 20,3 % frente a 23,2 % de turbo. `tools/asr_parakeet.py` + `run_whisperx.py --asr-segments` + `eval_bench.py run --parakeet`. ✅ Integrado como opción (2026-12-21). Primero lo puse por defecto; tras ver que en palabras con contenido empata con Whisper y es más lento, decidiste volver a Whisper: `asr = "whisper"` es el valor por defecto y `asr = "parakeet"` lo activa. Vuelve a Whisper solo si falta el venv de Parakeet, falla o el idioma no es de los suyos. En el servidor vive en `/opt/parakeet-venv` (onnxruntime-gpu 1.23.2, que usa CUDA 12, la de torch; la 1.32 pide CUDA 13 y caía a CPU sin avisar). Por el camino de producción da otra vez 20,33 %. |
+| 2.1 | **Cambiar solo el paso de transcripción** | En `tools/run_whisperx.py:442-449` (`load_model` + `transcribe`). Alineación, diarización y `assign_word_speakers` siguen igual. Candidatos: `large-v3` (base), Parakeet TDT 0.6B v3, Qwen3-ASR 1.7B, Granite Speech 4.1 2B (lista de §9.2). 🧪 Parakeet medido (2026-12-21): WER 20,3 % frente a 23,2 % de turbo. `tools/asr_parakeet.py` + `run_whisperx.py --asr-segments` + `eval_bench.py run --parakeet`. ✅ Integrado como opción (2026-12-21). Primero lo puse por defecto; tras ver que en palabras con contenido empata con Whisper y es más lento, decidiste volver a Whisper: `asr = "whisper"` es el valor por defecto y `asr = "parakeet"` lo activa. Vuelve a Whisper solo si falta el venv de Parakeet, falla o el idioma no es de los suyos. En el servidor vive en `/opt/parakeet-venv` (onnxruntime-gpu 1.23.2, que usa CUDA 12, la de torch; la 1.32 pide CUDA 13 y caía a CPU sin avisar). Por el camino de producción da otra vez 20,33 %. ✅ **Qwen3-ASR 1.7B por defecto (2026-12-21)**: `asr = "qwen3"`; `asr = "whisper"` vuelve a Whisper. `tools/asr_qwen3.py` (Silero VAD, trozos de ≤ 20 s, lotes de 16), venv `/opt/qwen3-venv` en el servidor. Cifras en el marcador. |
 | 2.2 | Alineador | Qwen3-ForcedAligner-0.6B frente a wav2vec2 (§9.3). Se juzga por WDER: un tiempo de palabra mal calculado asigna la palabra al hablante equivocado en una interrupción. |
 | 2.3 | Quitar el idioma único | WhisperX obliga a un idioma (`--lang en`) porque wav2vec2 necesita un modelo por idioma. Si el modelo elegido da los tiempos de palabra él mismo, ese límite desaparece. |
 
@@ -160,7 +163,7 @@ Para cada candidato hay que anotar:
 | Pregunta | Por qué |
 |---|---|
 | WER, DER, WDER | La regla de la fase 0 |
-| ¿Acierta los nombres propios? | `hotwords` funciona hoy ("osmar" → "Ottmar"). Parakeet no tiene `initial_prompt`; NeMo y Qwen3-ASR tienen otros mecanismos, sin verificar. |
+| ¿Acierta los nombres propios? | `hotwords` funciona hoy ("osmar" → "Ottmar"). Parakeet no tiene `initial_prompt`. Qwen3-ASR recibe el catálogo de personas como contexto y acierta más nombres (medido, ver marcador). |
 | ¿Mezcla español e inglés en una frase? | Sin verificar en ninguno |
 | ¿Cabe en 12 GB de VRAM junto a pyannote? | RTX 4070 |
 | Velocidad (RTFx) | Hoy ≈ 32× con WhisperX en CUDA |

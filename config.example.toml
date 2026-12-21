@@ -361,22 +361,24 @@ proper_nouns = [
 # instant). Jarvis' live transcription is preserved during recording;
 # WhisperX replaces it only at close.
 
-# What writes the text. "whisper" = the `model` below. "parakeet" =
-# Parakeet TDT 0.6B v3: on the AMI bench (tools/eval_bench.py) it misses
-# fewer small words (WER 20.3% vs 23.2% for large-v3-turbo) and gets the
-# speaker per word slightly better (WDER 9.9% vs 10.4%), but ties on
-# content words and is ~40% slower. Alignment and diarization are the
-# same, so each word keeps its speaker. Parakeet switches to Whisper by
-# itself if its venv is missing, it fails, or the language is not one of
-# its 25 (es and en are).
-# Default: "whisper"
-# asr = "whisper"
+# What writes the text. Alignment and diarization are the same for all,
+# so each word keeps its speaker. On the AMI bench (tools/eval_bench.py),
+# WER / WER on content words (what a summary depends on) / speed:
+#   "qwen3"    = Qwen3-ASR 1.7B: 18.3% / 19.3%, about 60% slower. It gets
+#                the people catalog as context, so it spells more names right.
+#   "whisper"  = the `model` below; large-v3-turbo: 23.2% / 20.6%.
+#   "parakeet" = Parakeet TDT 0.6B v3: 20.3% / 20.8% (misses fewer small
+#                words only), about 25% slower.
+# qwen3 and parakeet switch to Whisper by themselves if their venv is
+# missing, they fail, or the language is not one of theirs (es and en are).
+# Default: "qwen3"
+# asr = "qwen3"
 
-# Python of the Parakeet venv (onnx-asr; see tools/asr_parakeet.py).
-# Empty = $JARVIS_PARAKEET_PYTHON, then /opt/parakeet-venv (server image),
-# then ~/.local/share/jarvis/parakeet-venv.
+# Python of the qwen3/parakeet venv (see tools/asr_qwen3.py and
+# tools/asr_parakeet.py). Empty = $JARVIS_ASR_PYTHON, then /opt/<asr>-venv
+# (server image), then ~/.local/share/jarvis/<asr>-venv.
 # Default: ""
-# parakeet_python = ""
+# asr_python = ""
 
 # Path to the python to use for the WhisperX subprocess. Default empty =
 # same interpreter that runs Jarvis (sys.executable). Only set it if you

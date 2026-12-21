@@ -221,17 +221,19 @@ class WhisperXConfig:
     # currently `pyannote/speaker-diarization-community-1`, the same model
     # the pyannote backend uses by default).
     diar_model: str | None = None
-    # What writes the text. "whisper" (default): the `model` above.
-    # "parakeet": Parakeet TDT 0.6B v3. On the AMI bench it misses fewer
-    # small words (WER 20.3% vs 23.2%) and gets slightly better speaker per
-    # word (WDER 9.9% vs 10.4%), but ties on content words (20.9% vs 20.6%)
-    # and is ~40% slower end to end. Alignment and diarization stay, so every
-    # word keeps its speaker. It falls back to Whisper by itself when its venv
-    # is missing, it fails, or the language is not one of its 25.
-    asr: str = "whisper"
-    # Python of the Parakeet venv. Empty = $JARVIS_PARAKEET_PYTHON, then
-    # /opt/parakeet-venv (Docker image), then ~/.local/share/jarvis/parakeet-venv.
-    parakeet_python: str = ""
+    # What writes the text. Alignment and diarization are the same for all,
+    # so every word keeps its speaker. AMI bench (docs/bench/results.tsv),
+    # WER / WER on content words / speed vs turbo:
+    #   "qwen3" (default): Qwen3-ASR 1.7B. 18.3% / 19.3%, ~60% slower; with
+    #       the people catalog as context it also spells more names right.
+    #   "whisper": the `model` above. turbo: 23.2% / 20.6%.
+    #   "parakeet": Parakeet TDT 0.6B v3. 20.3% / 20.8%, ~25% slower.
+    # qwen3 and parakeet fall back to Whisper by themselves when their venv
+    # is missing, they fail, or the language is not one of theirs.
+    asr: str = "qwen3"
+    # Python of the qwen3/parakeet venv. Empty = $JARVIS_ASR_PYTHON, then
+    # /opt/<asr>-venv (Docker image), then ~/.local/share/jarvis/<asr>-venv.
+    asr_python: str = ""
     # Env variable holding the HF token (same as pyannote).
     hf_token_env: str = "HF_TOKEN"
     # Subprocess timeout (seconds). Audios >2h may need more.

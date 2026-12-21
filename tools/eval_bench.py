@@ -10,9 +10,11 @@ then processes that track as the `others` stream, and the result goes
 through the same conversion Jarvis uses (`_segments_from_payload`).
 
   WER  - words transcribed wrong, speaker ignored.
-  DER  - share of time given to the wrong speaker. pyannote.metrics with a
-         0.25 s total collar and overlap scored: the same definition as
-         anarlog's `diarization-eval`, so the numbers compare.
+  DER  - share of time given to the wrong speaker, on the diarizer's own
+         turns (the runner's `diarization`, overlap included).
+         pyannote.metrics with a 0.25 s total collar and overlap scored:
+         the same definition as anarlog's `diarization-eval`, which this
+         reproduces to the fourth decimal on the same RTTM.
   WDER - among words aligned to a reference word, the share given to the
          wrong speaker (hypothesis speakers mapped to reference speakers by
          the DER optimal mapping). The metric for per-word speaker.
@@ -310,7 +312,7 @@ class _Score:
         t = self.totals
         wer = f"{t['errors'] / max(1, t['ref_words']):.4f}" if wer_is_own else "-"
         wder = t["wrong_speaker"] / max(1, t["aligned"])
-        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT,
+        commit = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=ROOT,
                                 capture_output=True, text=True).stdout.strip()
         rtfx = f"{audio_s / runner_s:.1f}" if runner_s else "-"
         row = [
@@ -341,7 +343,9 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
         runner_s += time.monotonic() - t0
         payload, segments = _jarvis_segments(mdir)
         audio_s += float(payload.get("audio_duration_s") or 0.0)
-        turns = [(s.start, s.end, s.speaker_id) for s in segments]
+        # DER on the diarizer's own turns (overlap included), like anarlog's;
+        # the transcript's segments only cover words and never overlap.
+        turns = [tuple(t) for t in payload["diarization"]]
         score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,
                   hyp_words(segments))
     score.write(args.label, data.name, audio_s, runner_s, " ".join(runner_args))

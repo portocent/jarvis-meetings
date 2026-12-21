@@ -104,9 +104,23 @@ CallHome tiene español, pero queda fuera: acceso restringido y licencia solo pa
 | 0.3 | Guardar las palabras | ✅ Hecho (§9.1 del roadmap). Cada segmento guarda `words[]` (`{word, start, end}`) en el JSON de la sesión, y los dos cargadores lo leen, así que rediarizar no lo pierde. Una reunión de 49 min pasa de 0,20 a unos 0,53 MB. |
 | 0.4 | Regla de trinquete | Copiada de `anarlog:crates/pyannote-local/eval/PROGRAM.md`. Para ajustar: AMI validación + VoxConverse dev. Para la prueba final: AMI test + VoxConverse test (+ tu trozo, si lo haces). Un cambio cada vez; se queda solo si mejora una métrica sin empeorar las otras; la prueba final no se mira hasta el final; cada medida va a `results.tsv` (commit, cambio, WER, DER, WDER, velocidad). |
 
-| 0.5 | Medir a anarlog | Con el mismo banco, las cifras de la tabla de §1.1: WER de whisper.cpp `large-v3-turbo` q8 y de Parakeet TDT v3; DER de su `diarization-eval`. Necesita Rust y compilar un crate de su repo, en un directorio aparte. Sin probar. |
+| 0.5 | Medir a anarlog | ✅ En parte. Su diarizador (`diarization-eval`, compilado de su repo) y su Whisper local (`large-v3-turbo`, en fp16 con faster-whisper, no su q8 de whisper.cpp). Falta Parakeet TDT v3, que llega con la fase 2. |
 
 **Hecho cuando:** una orden imprime WER, DER y WDER del Jarvis actual sobre AMI validación, y `results.tsv` tiene una fila con las cifras de anarlog. Esa es la marca a batir.
+
+**Marcador (2026-12-21, AMI validación, 4 reuniones, 108 min, 17.789 palabras):**
+
+| Sistema | WER | DER | WDER | Velocidad |
+|---|---|---|---|---|
+| Jarvis: `large-v3` + wav2vec2 + `community-1` | 23,4 % | **13,5 %** | **10,2 %** | 24,6× (GPU, todo el proceso) |
+| anarlog: diarizador `pyannote-local` (sobre las palabras de Jarvis) | — | 15,4 % | 10,5 % | 7,9× (CPU, solo diarizar) |
+| anarlog: Whisper `large-v3-turbo` (con la diarización de Jarvis) | **23,2 %** | 13,5 % | 10,4 % | 29,4× |
+
+- Mi evaluador reproduce el DER de anarlog al cuarto decimal sobre los mismos ficheros: los dos miden igual.
+- Diarización: gana Jarvis (DER 1,9 puntos menos; WDER 0,3 menos).
+- Transcripción: empate. 0,2 puntos de WER son unas 30 palabras; `turbo` es un 20 % más rápido. `large-v3` no es mejor que `turbo` en estos datos.
+- Jarvis aún no es claramente mejor en palabras: el margen tiene que salir de la fase 2.
+- Hallazgo de paso: con `batch_size=16`, una reunión de 33 min agotó la memoria de la GPU y el reintento fallaba siempre. Corregido en `tools/run_whisperx.py` (commit `08b3cd6`). Ese fallo también está en `feat/client-server`.
 
 ### Fase 1 — Cambios pequeños, sin modelos nuevos
 

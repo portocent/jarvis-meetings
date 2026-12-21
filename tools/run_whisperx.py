@@ -607,6 +607,12 @@ def main() -> None:
         },
         "language": args.lang,
         "speakers": sorted(speakers_seen),
+        # Raw pyannote turns, overlap included: what the diarizer said before
+        # words were attached. Lets the bench score the diarizer on its own.
+        "diarization": [
+            [round(float(r.start), 3), round(float(r.end), 3), str(r.speaker)]
+            for r in diar_segments.itertuples()
+        ],
         "n_words": n_words,
         "segments": out_segments,
     }

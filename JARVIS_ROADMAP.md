@@ -1413,7 +1413,7 @@ not language.
       undocumented here and doubles latency). Also surface the backend
       divergence: `beam_size` and `vad_min_silence_ms` are *silently ignored*
       by the MLX backend, `beam_size` by WhisperX.
-- [ ] **`[diarize] pyannote`: `speaker-diarization-3.1` → `community-1`.**
+- [x] **`[diarize] pyannote`: `speaker-diarization-3.1` → `community-1`.**
       Config-only. 3.1 is worse on all 12 published benchmarks
       (AMI-IHM 18.8 → 17.0%, CALLHOME 28.5 → 26.7%). The WhisperX path
       already defaults to community-1; the standalone pyannote path does not.

@@ -627,10 +627,10 @@ proper_nouns = [
 # backend = "noop"
 
 [diarize.pyannote]
-# Hugging Face pipeline. The default is 3.1; accept its terms first:
-#   https://huggingface.co/pyannote/speaker-diarization-3.1
-#   https://huggingface.co/pyannote/segmentation-3.0
-# pipeline = "pyannote/speaker-diarization-3.1"
+# Hugging Face pipeline. The default is community-1 (the same one WhisperX
+# uses); accept its terms first:
+#   https://huggingface.co/pyannote/speaker-diarization-community-1
+# pipeline = "pyannote/speaker-diarization-community-1"
 
 # Environment variable Jarvis reads your Hugging Face token from.
 # Default: HF_TOKEN. Generate one at https://huggingface.co/settings/tokens
@@ -661,7 +661,7 @@ proper_nouns = [
 # python_bin = ""               # empty = sys.executable (same venv)
 # model = "auto"               # "auto" inherits whisper.model_size
 # device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)
-# diar_model = "pyannote/speaker-diarization-3.1"   # optional, overrides the model
+# diar_model = "pyannote/speaker-diarization-community-1"   # optional, overrides the model
 # timeout_s = 1800
 # update_check_days = 30        # how many days between online "is there a new version?" checks
                                 # against Hugging Face for pyannote models. Within the window the

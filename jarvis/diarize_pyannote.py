@@ -5,7 +5,7 @@ Lazy loading: `pyannote.audio` is imported ONLY when constructing the diarizer
 pulling in the dep for sessions with `--diarize noop`, which is the default.
 
 Flow:
-    1. Load the `pyannote/speaker-diarization-3.1` pipeline with the HF token.
+    1. Load the `pyannote/speaker-diarization-community-1` pipeline with the HF token.
     2. Run it on `audio_path` (the master WAV for `others`).
     3. For each `TranscribedSegment` with `speaker == speaker_role`, assign
        the `SPEAKER_XX` whose pyannote interval has the greatest temporal

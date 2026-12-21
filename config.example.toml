@@ -298,10 +298,11 @@ proper_nouns = [
 [diarize.pyannote]
 
 # Pipeline on Hugging Face. Accept its terms before the first run:
-#   https://huggingface.co/pyannote/speaker-diarization-3.1
-#   https://huggingface.co/pyannote/segmentation-3.0
-# Default: "pyannote/speaker-diarization-3.1"
-# pipeline = "pyannote/speaker-diarization-3.1"
+#   https://huggingface.co/pyannote/speaker-diarization-community-1
+# Same model the WhisperX backend uses, so "rediarize only" matches the
+# transcription step. Better than 3.1 on all 12 published benchmarks.
+# Default: "pyannote/speaker-diarization-community-1"
+# pipeline = "pyannote/speaker-diarization-community-1"
 
 # Environment variable from which Jarvis reads your Hugging Face token.
 # Generate one at https://huggingface.co/settings/tokens (the "read" role
@@ -393,11 +394,10 @@ proper_nouns = [
 # batch_size = 16
 
 # Override of the diarization pipeline inside WhisperX. None = WhisperX's
-# default (currently `pyannote/speaker-diarization-community-1`).
-# Set it to "pyannote/speaker-diarization-3.1" if you want to align with the
-# standalone pyannote backend's pipeline (faster, similar quality).
+# default (currently `pyannote/speaker-diarization-community-1`, the same
+# model the standalone pyannote backend uses by default).
 # Default: None
-# diar_model = "pyannote/speaker-diarization-3.1"
+# diar_model = "pyannote/speaker-diarization-community-1"
 
 # Environment variable from which WhisperX reads the HF token.
 # Default: "HF_TOKEN" (same as pyannote)

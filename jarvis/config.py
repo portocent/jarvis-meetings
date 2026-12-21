@@ -168,7 +168,7 @@ class PathsConfig:
 
 @dataclass
 class PyannoteConfig:
-    pipeline: str = "pyannote/speaker-diarization-3.1"
+    pipeline: str = "pyannote/speaker-diarization-community-1"
     hf_token_env: str = "HF_TOKEN"
     device: str = "auto"
     num_speakers: int | None = None
@@ -218,8 +218,8 @@ class WhisperXConfig:
     # to 2 before aborting.
     batch_size: int = 16
     # Override for the diarization pipeline (None = WhisperX's default,
-    # currently `pyannote/speaker-diarization-community-1`). Set to
-    # `pyannote/speaker-diarization-3.1` to align with the pyannote backend.
+    # currently `pyannote/speaker-diarization-community-1`, the same model
+    # the pyannote backend uses by default).
     diar_model: str | None = None
     # Env variable holding the HF token (same as pyannote).
     hf_token_env: str = "HF_TOKEN"

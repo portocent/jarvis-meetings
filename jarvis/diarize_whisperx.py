@@ -555,7 +555,7 @@ class WhisperXDiarizer(Diarizer):
             # do NOT mix with words that do have a speaker (we split them into
             # distinct turns, the same as with any other transition).
             cur_sp: str | None = None
-            cur_words: list[str] = []
+            cur_words: list[dict] = []
             cur_start: float | None = None
             cur_end: float | None = None
             for w in words:
@@ -573,29 +573,31 @@ class WhisperXDiarizer(Diarizer):
                         speaker=speaker_role,
                         start=cur_start or 0.0,
                         end=cur_end or (cur_start or 0.0),
-                        text=" ".join(cur_words),
+                        text=" ".join(cw["word"] for cw in cur_words),
                         lang=lang,
                         timestamp=now_ts,
                         no_speech_prob=None,
                         avg_logprob=seg_logprob,
                         speaker_id=cur_sp,
+                        words=cur_words,
                     ))
                     cur_sp = sp
                     cur_words = []
                     cur_start = ws
-                cur_words.append(txt)
+                cur_words.append({"word": txt, "start": ws, "end": we})
                 cur_end = we
             if cur_words:
                 out.append(TranscribedSegment(
                     speaker=speaker_role,
                     start=cur_start or 0.0,
                     end=cur_end or (cur_start or 0.0),
-                    text=" ".join(cur_words),
+                    text=" ".join(cw["word"] for cw in cur_words),
                     lang=lang,
                     timestamp=now_ts,
                     no_speech_prob=None,
                     avg_logprob=seg_logprob,
                     speaker_id=cur_sp,
+                    words=cur_words,
                 ))
         return out
 

@@ -1403,7 +1403,7 @@ not language.
       (`faster.py:160-162`). The re-application discards segments that
       *recovered* via escalation — the fallback is cancelled by the filter
       meant to observe it.
-- [ ] **Keep the word-level data.** WhisperX computes per-word text and
+- [x] **Keep the word-level data.** WhisperX computes per-word text and
       timings (`tools/run_whisperx.py:487-497`) and the consumer throws them
       away, collapsing to segment boundaries (`diarize_whisperx.py:505-543`).
       Add `words[]` to `TranscribedSegment` and the session JSON. Turns

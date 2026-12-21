@@ -96,6 +96,33 @@ class TestSegmentsFromPayload:
         assert [s.speaker_id for s in segs] == ["SPEAKER_00", "SPEAKER_01"]
         assert all(s.avg_logprob == pytest.approx(-1.75) for s in segs)
 
+    def test_split_turn_keeps_each_runs_words_and_timings(self):
+        """Word data used to be dropped here; each speaker run keeps its own."""
+        payload = {
+            "language": "en",
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 2.0,
+                    "text": " hello there yes",
+                    "speaker": "SPEAKER_00",
+                    "words": [
+                        {"word": "hello", "start": 0.1, "end": 0.4, "speaker": "SPEAKER_00"},
+                        {"word": "there", "start": 0.5, "end": 0.9, "speaker": "SPEAKER_00"},
+                        {"word": "yes", "start": 1.2, "end": 1.5, "speaker": "SPEAKER_01"},
+                    ],
+                }
+            ],
+        }
+        segs = WhisperXDiarizer._segments_from_payload(payload, "others")
+        assert [s.words for s in segs] == [
+            [{"word": "hello", "start": 0.1, "end": 0.4},
+             {"word": "there", "start": 0.5, "end": 0.9}],
+            [{"word": "yes", "start": 1.2, "end": 1.5}],
+        ]
+        assert [s.text for s in segs] == ["hello there", "yes"]
+        assert (segs[0].start, segs[0].end) == (0.1, 0.9)
+
     def test_unaligned_segment_still_carries_logprob(self):
         """No words => single segment; the confidence is still ours to keep."""
         payload = {

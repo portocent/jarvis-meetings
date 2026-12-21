@@ -117,6 +117,9 @@ class TranscribedSegment:
     # Anonymous or named ID produced by diarization (e.g. "SPEAKER_00" or "Carlos").
     # None until diarization has run on the session.
     speaker_id: str | None = None
+    # Per-word `{"word", "start", "end"}` from the WhisperX alignment, all
+    # spoken by `speaker_id`. None on paths without alignment (live backends).
+    words: list[dict] | None = None
 
 
 class Transcriber:

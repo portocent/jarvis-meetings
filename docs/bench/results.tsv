@@ -1,0 +1,2 @@
+date	commit	label	data	meetings	ref_words	WER	DER	WDER	audio_min	runner_s	rtfx	runner_args
+2026-12-21	08b3cd6	baseline: large-v3 + wav2vec2 + community-1	ami-validation-0	4	17789	0.2336	0.2663	0.1011	107.9	311	20.8	

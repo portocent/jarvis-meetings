@@ -1,7 +1,7 @@
 # Plan de mejora: Jarvis mejor que anarlog
 
 **Versión 2 — borrador para validar.** Fecha: 2026-12-21.
-**Cuándo:** después del viaje. Nada de este plan entra en `feat/client-server` antes de la congelación del 2026-12-23.
+**Cuándo:** empieza el 2026-12-21 en la rama `docs/plan-mejoras-anarlog`. Nada de esta rama entra en `feat/client-server` antes de la congelación del 2026-12-23.
 **Referencia:** [fastrepl/anarlog](https://github.com/fastrepl/anarlog) en el commit [`23bc869`](https://github.com/fastrepl/anarlog/tree/23bc8691af9f145c2e854f931a58cf03a139f086). Todos los enlaces `anarlog:` de abajo apuntan a ese commit.
 
 ## 1. Objetivo
@@ -82,9 +82,9 @@ Tres métricas:
 
 **Reconstruir la reunión desde `edinburghcstr/ami`.** Cada frase se coloca en su instante dentro de una pista por persona. Eso da:
 - la reunión completa, con texto y hablante de referencia en cada frase;
-- las dos pistas de Jarvis simuladas: `mic` = una persona, `others` = la suma de las demás. Se prueba la cadena real, que diariza `others`.
+- una sola pista `others` con todas las personas, que pasa por la cadena real de Jarvis (`tools/run_whisperx.py` y `_segments_from_payload`). No se simula el `mic`: no se diariza, y con todas las voces en `others` la diarización lo tiene más difícil.
 
-Límite: entre frases de una misma pista queda silencio puro, sin ruido ni voces de fondo, así que las cifras saldrán algo optimistas. Sirven para comparar modelos entre sí, no como cifra absoluta. Sin verificar: que las frases cubran toda la reunión sin huecos.
+Límite: entre frases de una misma pista queda silencio puro, sin ruido ni voces de fondo, así que las cifras saldrán algo optimistas. Sirven para comparar modelos entre sí, no como cifra absoluta. Algunas reuniones quedan partidas entre dos ficheros del conjunto (IB4010 en validación); la pista y la referencia salen de las mismas frases, así que la medida sigue siendo coherente.
 
 **Lo que los datos públicos no cubren:**
 
@@ -99,9 +99,9 @@ CallHome tiene español, pero queda fuera: acceso restringido y licencia solo pa
 
 | # | Tarea | Detalle |
 |---|---|---|
-| 0.1 | Reconstruir AMI | Script nuevo sobre los datos que ya descarga `tools/eval_ami.py`. Escribe la reunión, las pistas `mic` y `others` y la referencia (texto + hablante por frase). |
-| 0.2 | Tres métricas en una orden | WER ya existe (`word_error_rate` en `tools/eval_transcription.py`). Faltan DER y WDER. |
-| 0.3 | Guardar las palabras | §9.1 del roadmap, pendiente: Jarvis descarta la lista de palabras con sus tiempos tras re-segmentar (`jarvis/diarize_whisperx.py:506`). Añadir `words[]` a `TranscribedSegment` y al JSON de la sesión. Sin esto no hay fase 3.1. |
+| 0.1 | Reconstruir AMI | ✅ `tools/eval_bench.py prepare`. Escribe la pista `others.wav` y la referencia (texto + hablante por frase) en `~/.cache/jarvis-bench/`. |
+| 0.2 | Tres métricas en una orden | ✅ `tools/eval_bench.py run`: WER, DER (`pyannote.metrics`, misma definición que anarlog) y WDER; cada medida es una fila de `docs/bench/results.tsv`. WER ya existe (`word_error_rate` en `tools/eval_transcription.py`). Faltan DER y WDER. |
+| 0.3 | Guardar las palabras | ✅ Hecho (§9.1 del roadmap). Cada segmento guarda `words[]` (`{word, start, end}`) en el JSON de la sesión, y los dos cargadores lo leen, así que rediarizar no lo pierde. Una reunión de 49 min pasa de 0,20 a unos 0,53 MB. |
 | 0.4 | Regla de trinquete | Copiada de `anarlog:crates/pyannote-local/eval/PROGRAM.md`. Para ajustar: AMI validación + VoxConverse dev. Para la prueba final: AMI test + VoxConverse test (+ tu trozo, si lo haces). Un cambio cada vez; se queda solo si mejora una métrica sin empeorar las otras; la prueba final no se mira hasta el final; cada medida va a `results.tsv` (commit, cambio, WER, DER, WDER, velocidad). |
 
 | 0.5 | Medir a anarlog | Con el mismo banco, las cifras de la tabla de §1.1: WER de whisper.cpp `large-v3-turbo` q8 y de Parakeet TDT v3; DER de su `diarization-eval`. Necesita Rust y compilar un crate de su repo, en un directorio aparte. Sin probar. |
@@ -113,7 +113,7 @@ CallHome tiene español, pero queda fuera: acceso restringido y licencia solo pa
 | # | Cambio | Qué hace anarlog | Qué hay en Jarvis | Tamaño |
 |---|---|---|---|---|
 | 1.1 | **Tus notas guían el resumen** | `anarlog:crates/template-app/assets/enhance.system.md.jinja`: notas de antes de la reunión (agenda) y de durante; lo que añadiste durante la reunión manda; un `### título` es "consérvalo pase lo que pase" | Los bookmarks llegan al `.md` (`jarvis/storage.py:598`), pero el prompt del resumen (`jarvis/pipelines/summarize.py:156`) no dice qué hacer con ellos. **Y 0 de 229 sesiones tienen bookmarks.** | M |
-| 1.2 | `community-1` también en la ruta pyannote | — | `jarvis/config.py:171` sigue en `speaker-diarization-3.1`; la ruta WhisperX ya usa `community-1` | S |
+| 1.2 | `community-1` también en la ruta pyannote | — | ✅ Hecho. `jarvis/config.py:171` usaba `speaker-diarization-3.1`, que ni siquiera estaba en la caché; ahora las dos rutas usan `community-1` | S |
 | 1.3 | **Margen y unicidad al reconocer voces** | `anarlog:crates/voiceprint/src/matching.rs`: el mejor candidato solo vale si supera al segundo por un margen (0,08); una persona por hablante | `jarvis/voiceid.py:352` toma el mejor sin mirar al segundo. En 11 de 211 sesiones dio el mismo nombre a dos hablantes | S |
 | 1.4 | **Importar un audio desde el panel** | Importa una grabación local como reunión (`anarlog:crates/session-ingest`) | El servidor solo recibe lo que sube el cliente Jarvis (`jarvis/remote/server.py:337`) | M |
 | 1.5 | **Instrucciones de resumen por workstream** | Plantillas de resumen, e instrucciones por carpeta | Un solo prompt para todo (`jarvis/skills/summarize.md`) | M |

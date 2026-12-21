@@ -26,4 +26,18 @@
   </tbody>
 </table>
 </div>
+
+<details class="import">
+  <summary>Importar una grabación</summary>
+  <form id="import-form" class="wsform">
+    <p class="muted">Un audio o vídeo grabado fuera de Jarvis (otro programa, el móvil). Entra como una sesión más: todos en una pista, y se diariza como «otros».</p>
+    <label>Archivo <input type="file" name="file" accept="audio/*,video/*" required></label>
+    <label>Título <input name="title" maxlength="300" placeholder="Título de la reunión"></label>
+    <label>Idioma <select name="lang">
+      <option value="es"{% if lang == 'es' %} selected{% endif %}>Español</option>
+      <option value="en"{% if lang != 'es' %} selected{% endif %}>Inglés</option>
+    </select></label>
+    <div><button>Importar</button> <span class="muted" id="import-status"></span></div>
+  </form>
+</details>
 {% endblock %}

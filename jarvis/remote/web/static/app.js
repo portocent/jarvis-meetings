@@ -147,6 +147,31 @@
     location.reload();
   }
 
+  // Import a recording: the file goes as the raw body (the server has no
+  // multipart parser), the rest in the query string.
+  var importForm = document.getElementById("import-form");
+  if (importForm) {
+    importForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var file = importForm.elements.file.files[0];
+      var status = document.getElementById("import-status");
+      var button = importForm.querySelector("button");
+      if (!file) return;
+      dirty = true; // an auto-refresh would cancel the upload
+      button.disabled = true;
+      status.textContent = "Subiendo " + file.name + "…";
+      var q = new URLSearchParams({ title: importForm.elements.title.value,
+                                    lang: importForm.elements.lang.value, name: file.name });
+      fetch("/import?" + q.toString(), { method: "POST", body: file, credentials: "same-origin" })
+        .then(function (r) {
+          if (!r.ok) return r.text().then(function (t) { throw new Error(t || r.status); });
+          return r.json();
+        })
+        .then(function (d) { location.href = d.url; })
+        .catch(function (err) { status.textContent = "Error: " + err.message; button.disabled = false; });
+    });
+  }
+
   // Reload the page when the server state version changes (not while typing).
   if (body.getAttribute("data-autorefresh") === "1") {
     var version = body.getAttribute("data-version");

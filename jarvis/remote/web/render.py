@@ -115,7 +115,8 @@ class Renderer:
             rows = [r for r in rows if r["active"]]
         elif flt == "failed":
             rows = [r for r in rows if "failed" in r["steps"].values()]
-        return self._page("panel.html", rows=rows[:60], flt=flt, counts=counts, nav="panel")
+        return self._page("panel.html", rows=rows[:60], flt=flt, counts=counts, nav="panel",
+                          lang=(self.app.cfg_loader().whisper.language or "").lower())
 
     def session(self, sid: str) -> str:
         cfg = self.app.cfg_loader()

@@ -44,6 +44,7 @@ JSON schema:
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -456,12 +457,17 @@ def main() -> None:
             if "out of memory" not in msg and "cuda failed" not in msg:
                 raise
             log(f"⚠️  CUDA OOM with batch_size={batch}, retrying with {batch // 2}...")
+            # A CTranslate2 model that hit OOM fails every later call
+            # ("invalid device ordinal"), so the retry needs a fresh one.
+            del asr
+            gc.collect()
             try:
                 import torch
                 torch.cuda.empty_cache()
             except Exception:
                 pass
             batch //= 2
+            asr = whisperx.load_model(args.model, **load_kwargs)
     if transcribe_result is None:
         die(
             "Persistent CUDA OOM even with batch_size=2. Fixes:\n"

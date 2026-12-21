@@ -114,12 +114,13 @@ CallHome tiene español, pero queda fuera: acceso restringido y licencia solo pa
 |---|---|---|---|---|
 | Jarvis: `large-v3` + wav2vec2 + `community-1` | 23,4 % | **13,5 %** | **10,2 %** | 24,6× (GPU, todo el proceso) |
 | anarlog: diarizador `pyannote-local` (sobre las palabras de Jarvis) | — | 15,4 % | 10,5 % | 7,9× (CPU, solo diarizar) |
-| anarlog: Whisper `large-v3-turbo` (con la diarización de Jarvis) | **23,2 %** | 13,5 % | 10,4 % | 29,4× |
+| anarlog: Whisper `large-v3-turbo` (con la diarización de Jarvis) | 23,2 % | 13,5 % | 10,4 % | 29,4× |
+| anarlog: Parakeet TDT 0.6B v3 (su ASR del Mac) + alineado y diarización de Jarvis | **20,3 %** | 13,5 % | **9,9 %** | 26,8× (cargando el modelo en cada reunión) |
 
 - Mi evaluador reproduce el DER de anarlog al cuarto decimal sobre los mismos ficheros: los dos miden igual.
 - Diarización: gana Jarvis (DER 1,9 puntos menos; WDER 0,3 menos).
 - Transcripción: empate. 0,2 puntos de WER son unas 30 palabras; `turbo` es un 20 % más rápido. `large-v3` no es mejor que `turbo` en estos datos.
-- Jarvis aún no es claramente mejor en palabras: el margen tiene que salir de la fase 2.
+- Fase 2.1 (2026-12-21): Parakeet en lugar de Whisper baja el WER de 23,2 % a **20,3 %** (12 % relativo) y el WDER de 10,4 % a 9,9 %, con el hablante por palabra intacto. El ASR solo tarda ~70 s para 108 min en la GPU. Falta medirlo en español antes de adoptarlo: AMI es inglés.
 - Hallazgo de paso: con `batch_size=16`, una reunión de 33 min agotó la memoria de la GPU y el reintento fallaba siempre. Corregido en `tools/run_whisperx.py` (commit `08b3cd6`). Ese fallo también está en `feat/client-server`.
 
 ### Fase 1 — Cambios pequeños, sin modelos nuevos
@@ -148,7 +149,7 @@ El margen de anarlog no se copia tal cual: su modelo de huella de voz es otro y 
 
 | # | Cambio | Detalle |
 |---|---|---|
-| 2.1 | **Cambiar solo el paso de transcripción** | En `tools/run_whisperx.py:442-449` (`load_model` + `transcribe`). Alineación, diarización y `assign_word_speakers` siguen igual. Candidatos: `large-v3` (base), Parakeet TDT 0.6B v3, Qwen3-ASR 1.7B, Granite Speech 4.1 2B (lista de §9.2). |
+| 2.1 | **Cambiar solo el paso de transcripción** | En `tools/run_whisperx.py:442-449` (`load_model` + `transcribe`). Alineación, diarización y `assign_word_speakers` siguen igual. Candidatos: `large-v3` (base), Parakeet TDT 0.6B v3, Qwen3-ASR 1.7B, Granite Speech 4.1 2B (lista de §9.2). 🧪 Parakeet medido (2026-12-21): WER 20,3 % frente a 23,2 % de turbo. `tools/asr_parakeet.py` + `run_whisperx.py --asr-segments` + `eval_bench.py run --parakeet`. Pendiente: español y entrar en el servidor. |
 | 2.2 | Alineador | Qwen3-ForcedAligner-0.6B frente a wav2vec2 (§9.3). Se juzga por WDER: un tiempo de palabra mal calculado asigna la palabra al hablante equivocado en una interrupción. |
 | 2.3 | Quitar el idioma único | WhisperX obliga a un idioma (`--lang en`) porque wav2vec2 necesita un modelo por idioma. Si el modelo elegido da los tiempos de palabra él mismo, ese límite desaparece. |
 

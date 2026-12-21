@@ -5,3 +5,5 @@ date	commit	label	data	meetings	ref_words	WER	DER	WDER	audio_min	runner_s	rtfx	r
 2026-12-21	0fb718c-dirty	LLM word correction (anarlog transcript-patch)	ami-validation-0	4	17789	0.2331	0.1350	0.1042	0.0	44	0.0	correct: gemini-3.5-flash-lite (64 words changed)
 2026-12-21	0fb718c-dirty	LLM word correction, gemini-3.8-flash	ami-validation-0	4	17789	0.2312	0.1350	0.1044	0.0	322	0.0	correct: gemini-3.8-flash (35 words changed)
 2026-12-21	0fb718c-dirty	LLM word correction, gemini-pro-latest	ami-validation-0	4	17789	0.2312	0.1350	0.1044	0.0	210	0.0	correct: gemini-pro-latest (46 words changed)
+2026-12-21	7bdda39	Parakeet TDT 0.6B v3 (anarlog's Mac ASR) + wav2vec2 + community-1	ami-validation-0	4	17789	0.2033	0.1350	0.0985	107.9	241	26.8	--parakeet
+2026-12-21	7bdda39-dirty	large-v3 (runner default), rerun to restore hyp.json	ami-validation-0	4	17789	0.2336	0.1350	0.1017	107.9	264	24.6	

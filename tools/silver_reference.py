@@ -88,14 +88,15 @@ def transcribe(audio: Path, a: float, b: float, model: str, lang: str) -> str:
     req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers={
         "Authorization": "Bearer " + os.environ["GEMINI_API_KEY"],
         "Content-Type": "application/json"})
-    for attempt in range(5):
+    for attempt in range(10):
         try:
             r = json.load(urllib.request.urlopen(req, timeout=600))
             return r["choices"][0]["message"]["content"] or ""
         except urllib.error.HTTPError as e:
-            if e.code not in (429, 500, 502, 503, 504) or attempt == 4:
+            if e.code not in (429, 500, 502, 503, 504) or attempt == 9:
                 raise
-            time.sleep(2 ** attempt * 5)
+            wait = e.headers.get("Retry-After")  # the API's own pace beats a guess
+            time.sleep(float(wait) if wait and wait.isdigit() else min(90, 5 * 2 ** attempt))
     return ""
 
 

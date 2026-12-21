@@ -452,3 +452,42 @@ def test_user_notes_reach_the_prompt_and_reopen_an_up_to_date_summary(
                              printer=lambda _: None) is not None
     prompt = second.calls[0]["prompt"]
     assert prompt.index("USER NOTES") < prompt.index("Ask Bob for **Q3** numbers") < prompt.index("Alice:")
+
+
+def test_hub_summary_instructions_reach_a_recurring_meeting(
+    base_config: Config,
+    session_factory: Callable[..., Path],
+) -> None:
+    """A hub's "## Summary instructions" apply to its meetings (anarlog's per-folder idea)."""
+    from jarvis.export_obsidian import resolve_paths
+    from jarvis.pipelines.workstream import hub_summary_instructions, set_workstream
+
+    base_config.summarize.architecture.enabled = False
+    base_config.summarize.topic_synthesis.enabled = False
+    transcript = "# T\n\n[00:00:05] Alice: Status of the gateway.\n"
+    old = session_factory(session_id="session_20260514_100000", meeting_title="Tools Weekly review",
+                          transcript_md=transcript)
+    set_workstream(old / "session_20260514_100000.json", "Tools Weekly")
+    session_factory(session_id="session_20260521_100000", meeting_title="Tools Weekly review",
+                    transcript_md=transcript)
+    hub = resolve_paths(base_config).workstreams_dir / "Tools Weekly.md"
+    hub.parent.mkdir(parents=True, exist_ok=True)
+    hub.write_text(
+        "---\ntype: workstream\n---\n\n# Tools Weekly\n\n- **Purpose:** AI review.\n\n"
+        "## Summary instructions\n\nList every licence cost mentioned.\n\n"
+        "## Notes\n\nnot instructions\n\n"
+        "<!-- jarvis:managed:start:meetings -->\n## Summary instructions\n\nmanaged, ignored\n"
+    )
+    assert hub_summary_instructions(hub.read_text()) == "List every licence cost mentioned."
+
+    client = MockLLMClient([SUMMARY_RESPONSE])
+    summarize_session(base_config, "session_20260521_100000", client=client, printer=lambda _: None)
+    system = client.calls[0]["system"]
+    assert 'workstream "Tools Weekly"' in system and "List every licence cost mentioned." in system
+    assert "not instructions" not in system
+
+    # Editing the instructions re-opens an up-to-date summary.
+    hub.write_text(hub.read_text().replace("licence cost", "licence and gateway cost", 1))
+    again = MockLLMClient([SUMMARY_RESPONSE])
+    assert summarize_session(base_config, "session_20260521_100000", client=again,
+                             printer=lambda _: None) is not None

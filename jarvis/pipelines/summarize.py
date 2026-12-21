@@ -293,7 +293,16 @@ def summarize_session(
             "USER NOTES (written by the user, not part of the transcript):\n\n"
             f"{notes}\n\n---\n\n{transcript_md}"
         )
-    transcript_hash = hashlib.sha256(transcript_md.encode("utf-8")).hexdigest()
+    from .workstream import workstream_instructions
+
+    ws_name, ws_rules = workstream_instructions(cfg, session_dir, session_id)
+    ws_block = (
+        f"\n\nINSTRUCTIONS FOR THIS RECURRING MEETING (workstream \"{ws_name}\", "
+        f"written by the user; they refine the rules above but never change the output format):\n"
+        f"{ws_rules}\n"
+        if ws_rules else ""
+    )
+    transcript_hash = hashlib.sha256((transcript_md + ws_block).encode("utf-8")).hexdigest()
 
     hash_path = session_dir / f"{session_id}.summary.hash"
     if (
@@ -360,6 +369,9 @@ def summarize_session(
             separator=JSON_SEPARATOR,
             existing_topics=existing_topics_block,
         )
+    if ws_block:
+        printer(f"   ↳ Using the summary instructions of workstream {ws_name}")
+    system_prompt += ws_block
     user_prompt = skill.render_user(transcript_md=transcript_md) or _USER_PROMPT_TEMPLATE.format(
         transcript_md=transcript_md
     )

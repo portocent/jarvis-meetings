@@ -75,3 +75,21 @@ def test_silver_pieces_cut_in_the_longest_nearby_silence():
     assert cuts == [0.0, 305.0, 620.5, 700]  # 300-310 beats 290-295; then the only gap near 605
     assert bucket([("a", 10), ("b", 306), ("c", 699.9)], cuts) == [["a"], ["b"], ["c"]]
     assert align([], ["x", "y"])[0] == 2 and align(["x"], [])[0] == 1
+
+
+def test_shard_minus_one_scores_every_prepared_shard(tmp_path, monkeypatch):
+    import argparse
+
+    import eval_bench
+
+    monkeypatch.setattr(eval_bench, "BENCH_DIR", tmp_path)
+    for shard, meeting in [(0, "EN2002a"), (1, "EN2003a"), (1, "EN2004a")]:
+        (tmp_path / f"ami-test-{shard}" / meeting).mkdir(parents=True)
+        (tmp_path / f"ami-test-{shard}" / meeting / "ref.json").write_text("[]")
+    (tmp_path / "ami-validation-0" / "ES2011a").mkdir(parents=True)
+    (tmp_path / "ami-validation-0" / "ES2011a" / "ref.json").write_text("[]")
+    data, meetings = eval_bench._meetings(argparse.Namespace(split="test", shard=-1))
+    assert data.name == "ami-test-all"
+    assert [m.name for m in meetings] == ["EN2002a", "EN2003a", "EN2004a"]
+    _, one = eval_bench._meetings(argparse.Namespace(split="test", shard=1))
+    assert [m.name for m in one] == ["EN2003a", "EN2004a"]

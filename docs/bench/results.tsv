@@ -16,3 +16,23 @@ date	commit	label	data	meetings	ref_words	WER	DER	WDER	audio_min	runner_s	rtfx	r
 2026-12-21	dc788ff-dirty	Qwen3-ASR 1.7B in the main venv (torch 2.8)	ami-validation-0	4	17789	0.1825	0.1350	0.1010	107.9	306	21.2	--asr qwen3	0.1923
 2026-12-22	b26dda3-dirty	Qwen3-ASR + Qwen3-ForcedAligner-0.6B (instead of wav2vec2)	ami-validation-0	4	17789	0.1826	0.1350	0.1407	107.9	272	23.8	--asr qwen3 --aligner qwen3	0.1921
 2026-12-22	b26dda3-dirty	Qwen3-ForcedAligner, zero-length words get one 80 ms step	ami-validation-0	4	17789	0.1824	0.1350	0.1013	107.9	271	23.9	--asr qwen3 --aligner qwen3	0.1921
+2026-12-22	48f21da	FINAL anarlog: Whisper large-v3-turbo (Jarvis diarization)	ami-test-0	2	13218	0.3509	0.2001	0.1392	65.5	119	32.9	--model large-v3-turbo	0.3262
+2026-12-22	48f21da-dirty	FINAL anarlog: Parakeet TDT 0.6B v3 + Jarvis align/diarization	ami-test-0	2	13218	0.3298	0.2001	0.1335	65.5	159	24.7	--asr parakeet	0.3399
+2026-12-22	48f21da-dirty	FINAL Jarvis default: Qwen3-ASR + wav2vec2 + community-1	ami-test-0	2	13218	0.3000	0.2001	0.1517	65.5	173	22.8	--asr qwen3	0.2991
+2026-12-22	48f21da-dirty	FINAL anarlog: pyannote-local diarizer (on Jarvis words)	ami-test-0	2	13218	-	0.2293	0.1536	0.0	0	-	rttm: /home/<usuario>/.cache/jarvis-bench/anarlog-out/ami-test-0	-
+2026-12-22	48f21da-dirty	FINAL anarlog: Whisper large-v3-turbo (Jarvis diarization)	ami-test-1	3	16599	0.2686	0.1702	0.1076	93.4	169	33.2	--model large-v3-turbo	0.2296
+2026-12-22	48f21da-dirty	FINAL anarlog: Parakeet TDT 0.6B v3 + Jarvis align/diarization	ami-test-1	3	16599	0.2439	0.1702	0.1071	93.4	221	25.4	--asr parakeet	0.2348
+2026-12-22	48f21da-dirty	FINAL Jarvis default: Qwen3-ASR + wav2vec2 + community-1	ami-test-1	3	16599	0.2237	0.1702	0.1106	93.4	236	23.8	--asr qwen3	0.2189
+2026-12-22	48f21da-dirty	FINAL anarlog: pyannote-local diarizer (on Jarvis words)	ami-test-1	3	16599	-	0.1914	0.1147	0.0	0	-	rttm: /home/<usuario>/.cache/jarvis-bench/anarlog-out/ami-test-1	-
+2026-12-22	48f21da-dirty	FINAL anarlog: Whisper large-v3-turbo (Jarvis diarization)	ami-test-2	4	17796	0.2082	0.1202	0.0869	114.1	219	31.3	--model large-v3-turbo	0.1819
+2026-12-22	48f21da-dirty	FINAL anarlog: Parakeet TDT 0.6B v3 + Jarvis align/diarization	ami-test-2	4	17796	0.1757	0.1202	0.0833	114.1	249	27.5	--asr parakeet	0.1743
+2026-12-22	48f21da-dirty	FINAL Jarvis default: Qwen3-ASR + wav2vec2 + community-1	ami-test-2	4	17796	0.1762	0.1202	0.0864	114.1	275	24.9	--asr qwen3	0.1785
+2026-12-22	48f21da-dirty	FINAL anarlog: pyannote-local diarizer (on Jarvis words)	ami-test-2	4	17796	-	0.1317	0.0888	0.0	0	-	rttm: /home/<usuario>/.cache/jarvis-bench/anarlog-out/ami-test-2	-
+2026-12-22	48f21da-dirty	FINAL anarlog: Whisper large-v3-turbo (Jarvis diarization)	ami-test-3	4	16033	0.1933	0.1525	0.1003	141.7	233	36.5	--model large-v3-turbo	0.1692
+2026-12-22	48f21da-dirty	FINAL anarlog: Parakeet TDT 0.6B v3 + Jarvis align/diarization	ami-test-3	4	16033	0.1858	0.1525	0.1036	141.7	324	26.2	--asr parakeet	0.1733
+2026-12-22	48f21da-dirty	FINAL Jarvis default: Qwen3-ASR + wav2vec2 + community-1	ami-test-3	4	16033	0.1620	0.1525	0.1025	141.7	346	24.6	--asr qwen3	0.1692
+2026-12-22	48f21da-dirty	FINAL anarlog: pyannote-local diarizer (on Jarvis words)	ami-test-3	4	16033	-	0.1591	0.1016	0.0	0	-	rttm: /home/<usuario>/.cache/jarvis-bench/anarlog-out/ami-test-3	-
+2026-12-22	48f21da-dirty	FINAL turbo, AMI test (13 meetings)	ami-test-all	13	63646	0.2498	0.1565	0.1056	414.7	0	-	score: hyp.turbo.json	0.2173
+2026-12-22	48f21da-dirty	FINAL parakeet, AMI test (13 meetings)	ami-test-all	13	63646	0.2280	0.1565	0.1042	414.7	0	-	score: hyp.parakeet.json	0.2201
+2026-12-22	48f21da-dirty	FINAL qwen3, AMI test (13 meetings)	ami-test-all	13	63646	0.2107	0.1565	0.1094	414.7	0	-	score: hyp.qwen3.json	0.2086
+2026-12-22	48f21da-dirty	FINAL anarlog pyannote-local, AMI test (13 meetings)	ami-test-all	13	63646	-	0.1721	0.1113	0.0	0	-	rttm: /home/<usuario>/.cache/jarvis-bench/anarlog-out/ami-test-all	-

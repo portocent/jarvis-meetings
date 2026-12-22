@@ -133,6 +133,23 @@ CallHome tiene español, pero queda fuera: acceso restringido y licencia solo pa
 - El bench mide ahora también el WER en palabras con contenido (columna `cWER` de `results.tsv`): sin cifras, palabras gramaticales ni muletillas. `eval_bench.py score --hyp-name X` vuelve a puntuar una salida guardada sin transcribir.
 - Hallazgo de paso: con `batch_size=16`, una reunión de 33 min agotó la memoria de la GPU y el reintento fallaba siempre. Corregido en `tools/run_whisperx.py` (commit `08b3cd6`). Ese fallo también está en `feat/client-server`.
 
+**Prueba final (2026-12-22, AMI test, 13 de sus 16 reuniones, 415 min, 4 shards).** Es la primera vez que se mira el conjunto de prueba. Las otras 3 reuniones (EN2002c, ES2004c, IS1009d) cruzan de un shard al siguiente, y el bench las salta. Se puntúa todo junto con `eval_bench.py score --split test --shard -1`.
+
+| Sistema | WER | cWER | DER | WDER | WDER en las palabras que aciertan todos | Velocidad |
+|---|---|---|---|---|---|---|
+| **Jarvis por defecto: Qwen3-ASR 1.7B + wav2vec2 + `community-1`** | **21,1 %** | **20,9 %** | **15,7 %** | 10,9 % | **7,41 %** | 24,2× (GPU, todo el proceso) |
+| anarlog: Whisper `large-v3-turbo` (con la diarización de Jarvis) | 25,0 % | 21,7 % | 15,7 % | 10,6 % | 7,50 % | 33,6× |
+| anarlog: Parakeet TDT 0.6B v3 (con la alineación y diarización de Jarvis) | 22,8 % | 22,0 % | 15,7 % | 10,4 % | 7,54 % | 26,1× |
+| anarlog: diarizador `pyannote-local` (sobre las palabras de Jarvis) | — | — | 17,2 % | 11,1 % | — | 8,0× (CPU, solo diarizar) |
+
+- **WER: gana Jarvis.** 21,1 % frente a 22,8 % del mejor modelo local de anarlog (Parakeet): un 8 % menos de errores. En palabras con contenido, 20,9 % frente a 21,7 % (turbo).
+- **DER: gana Jarvis.** 15,7 % frente a 17,2 %, 1,6 puntos menos, como en validación (1,9).
+- **WDER: empate.** El WDER crudo de Jarvis es el más alto de los tres ASR, pero es un efecto de selección. El WDER solo cuenta las palabras que cada sistema acierta, y Qwen3 acierta unas 2.600 más que turbo, justo en las interrupciones y los solapes, donde el hablante es más difícil. En las 43.856 palabras que aciertan los tres, Jarvis es el que menos se equivoca (7,41 % frente a 7,50 % y 7,54 %), pero son unas 40 palabras de diferencia. Con el diarizador de anarlog sobre las mismas palabras, el WDER sube de 10,9 % a 11,1 %.
+- **Velocidad.** Jarvis procesa una reunión unas 24 veces más rápido de lo que dura, contando todo (ASR, alineación y diarización). El diarizador de anarlog, solo, va a 8× en CPU.
+- **Lo que no se midió:** VoxConverse test (43 h de audio). Tampoco el español.
+
+**Veredicto:** Jarvis gana a anarlog en WER y DER sobre los mismos datos, y empata en el hablante por palabra. Cada función de §1.1 está hecha o tiene una decisión escrita. Quedan abiertas 3.3 (aplazada: hace falta OAuth), 3.4 (solo si la quieres, pregunta 5) y 3.5 (pregunta 7).
+
 ### Fase 1 — Cambios pequeños, sin modelos nuevos
 
 | # | Cambio | Qué hace anarlog | Qué hay en Jarvis | Tamaño |

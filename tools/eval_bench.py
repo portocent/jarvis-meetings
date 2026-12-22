@@ -294,8 +294,13 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 
 
 def _meetings(args: argparse.Namespace) -> tuple[Path, list[Path]]:
-    data = _data_dir(args.split, args.shard)
-    meetings = sorted(p for p in data.glob("*") if (p / "ref.json").exists())
+    if args.shard == -1:  # every prepared shard of the split, scored as one set
+        data = BENCH_DIR / f"ami-{args.split}-all"
+        dirs = sorted(BENCH_DIR.glob(f"ami-{args.split}-[0-9]*"))
+    else:
+        data = _data_dir(args.split, args.shard)
+        dirs = [data]
+    meetings = sorted(p for d in dirs for p in d.glob("*") if (p / "ref.json").exists())
     if not meetings:
         raise SystemExit(f"no meetings in {data}; run `prepare` first")
     return data, meetings
@@ -486,7 +491,8 @@ def main() -> None:
     for name in ("prepare", "run", "export", "rttm", "correct", "score"):
         sp = sub.add_parser(name)
         sp.add_argument("--split", choices=["validation", "test"], default="validation")
-        sp.add_argument("--shard", type=int, default=0)
+        sp.add_argument("--shard", type=int, default=0,
+                        help="-1 = every prepared shard (not for prepare)")
         if name == "correct":
             sp.add_argument("--llm-preset", default="")
             sp.add_argument("--model", default="", help="model id, overrides the preset's")

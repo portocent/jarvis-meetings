@@ -312,6 +312,8 @@ def parse_args() -> argparse.Namespace:
                    help="Text model. parakeet and qwen3 fall back to whisper on any problem.")
     p.add_argument("--asr-python", default="",
                    help="Python of the parakeet/qwen3 venv; empty = this one if it has the model.")
+    p.add_argument("--aligner", choices=["wav2vec2", "qwen3"], default="wav2vec2",
+                   help="Word timings: wav2vec2 (a model per language) or Qwen3-ForcedAligner-0.6B.")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -566,19 +568,23 @@ def main() -> None:
         except Exception:
             pass
 
-    # --- Word-level alignment with wav2vec2 ---
+    # --- Word-level alignment (wav2vec2, or Qwen3-ForcedAligner) ---
     t_a = time.monotonic()
-    align_model, align_meta = whisperx.load_align_model(
-        language_code=args.lang, device=args.device,
-    )
-    aligned = whisperx.align(
-        transcribe_result["segments"], align_model, align_meta, audio, args.device,
-        return_char_alignments=False,
-    )
+    if args.aligner == "qwen3":
+        import align_qwen3
+        aligned = align_qwen3.align(transcribe_result["segments"], audio, args.lang, args.device)
+    else:
+        align_model, align_meta = whisperx.load_align_model(
+            language_code=args.lang, device=args.device,
+        )
+        aligned = whisperx.align(
+            transcribe_result["segments"], align_model, align_meta, audio, args.device,
+            return_char_alignments=False,
+        )
+        del align_model
     t_align = time.monotonic() - t_a
     n_words = sum(len(s.get("words", [])) for s in aligned["segments"])
-    log(f"aligned in {t_align:.1f}s  ({n_words} words)")
-    del align_model
+    log(f"aligned in {t_align:.1f}s  ({n_words} words, {args.aligner})")
 
     # --- Diarization ---
     t_d = time.monotonic()

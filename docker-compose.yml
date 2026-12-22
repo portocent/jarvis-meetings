@@ -28,6 +28,11 @@ services:
       JARVIS_QUEUE_DIR: ${JARVIS_HOME}/Jarvis_Queue
       HF_HOME: ${JARVIS_HOME}/.cache/huggingface
       TORCH_HOME: ${JARVIS_HOME}/.cache/torch
+      # The Obsidian vault lock (shared with Working Helper) lives in
+      # $XDG_RUNTIME_DIR. /run/user is not mounted, so point it at a mounted,
+      # writable folder; on the host, /run/user/<uid>/obsidian-vault.lock is a
+      # link to the same file (~/.config/user-tmpfiles.d/jarvis-vault-lock.conf).
+      XDG_RUNTIME_DIR: ${JARVIS_HOME}/.cache/jarvis
     # HF_TOKEN, GEMINI_API_KEY… (same file the desktop session uses).
     env_file:
       - ${JARVIS_SECRETS_FILE:-${JARVIS_HOME}/.config/environment.d/jarvis.conf}

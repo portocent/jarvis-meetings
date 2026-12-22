@@ -131,7 +131,8 @@ worktree protege `main`, pero trae dos problemas:
 ## Goals
 
 *   **G1 — La calidad no baja.** Se compara con la línea base que la Fase 0
-    mide en `536eb00`. Hasta entonces, la fila más cercana de
+    mide en `<base>`: el `main` del 2026-12-22, después de mezclar
+    `feat/anarlog-fase2`. Hasta entonces, la fila más cercana de
     `docs/bench/results.tsv` es `dc788ff-dirty`, con la misma configuración
     (Qwen3 en el entorno principal):
 
@@ -303,7 +304,7 @@ worktree protege `main`, pero trae dos problemas:
 ### Cómo se trabaja
 
 Todo pasa en el worktree `~/python/assistant-tuning`, rama `feat/tuning`, que
-sale de `main` en `536eb00`. Hay dos reglas:
+sale de `main` en `<base>` (G1). Hay dos reglas:
 
 1.  **Un cambio de comportamiento solo entra si pasa la medición.** Lo que
     cambia la salida (transcripción, hablantes, notas) tiene que cumplir G1 y,
@@ -385,9 +386,10 @@ pyproject.toml           dependencias del cliente y de desarrollo
 *   **La clave de mayo.** El autor la revoca ya en Hugging Face: no se usa, así
     que no hay motivo para esperar. Se comprueba que
     `https://huggingface.co/api/whoami-v2` la rechaza (401).
-*   **El worktree.** Se crea `~/python/assistant-tuning` desde `main`, y este
-    diseño y sus informes de revisión pasan a él.
-*   **Las mediciones base.** Se corre el bench tres veces en `536eb00`, tal
+*   **El worktree.** Se crea `~/python/assistant-tuning` desde `<base>`. Este
+    diseño y sus informes ya están commiteados en `main` (`b26dda3`), así que
+    llegan con él.
+*   **Las mediciones base.** Se corre el bench tres veces en `<base>`, tal
     cual, sin cambiar código, con la cola de producción en pausa (panel,
     **Cola**) y nada más en la GPU. De ahí salen la calidad base de G1 y la
     mediana de tiempo de G2.
@@ -395,7 +397,8 @@ pyproject.toml           dependencias del cliente y de desarrollo
         reunión: el ASR, la alineación y la diarización.
     *   **El pico de VRAM** se mide desde fuera, con `nvidia-smi`, mientras
         corre el bench.
-    *   **El pico de RAM** se mide con `/usr/bin/time -v`.
+    *   **El pico de RAM** se lee con `getrusage`, desde un envoltorio de
+        Python de una línea. GNU `time` no está instalado en el PC.
 
     La reunión propia de 39 minutos se mide aparte, solo para confirmar, y no
     se publica.
@@ -1033,7 +1036,7 @@ código abierto, escrito en Rust. Jarvis se comparó con él en
 *   [`docs/adr/PLAN-mejoras-anarlog.md`](../adr/PLAN-mejoras-anarlog.md): la
     comparación con anarlog y las mediciones de Qwen3.
 *   [`docs/bench/results.tsv`](../bench/results.tsv): todas las filas del
-    bench, con la línea base (las filas `536eb00` que añade la Fase 0).
+    bench, con la línea base (las filas `<base>` que añade la Fase 0).
 *   [`docs/CLIENTE-SERVIDOR.md`](../CLIENTE-SERVIDOR.md) y
     [`docs/adr/ADR-001-cliente-servidor.md`](../adr/ADR-001-cliente-servidor.md):
     el diseño del servidor y de la cola.
@@ -1080,21 +1083,27 @@ digan otra cosa:
     `curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLAVE" https://huggingface.co/api/whoami-v2`,
     que tiene que dar `401`. La clave se copia de los commits `b9d56b2` y
     `f428047` y no se escribe en ningún archivo.
-2.  **Crear el worktree:**
-    `git -C ~/python/assistant worktree add -b feat/tuning ~/python/assistant-tuning 536eb00`.
-3.  **Mover este diseño y sus informes al worktree.** Hoy están sin
-    seguimiento en el checkout de `main`. Se mueven (`mv`, no `cp`)
-    `docs/designs/PLAN-optimizar-y-publicar.md` y `docs/designs/review/` a la
-    misma ruta del worktree. Si se quedaran en `main` sin commitear, la mezcla
-    de la Fase 5 fallaría, porque git no sobrescribe archivos sin seguimiento.
-4.  **Las mediciones base.** Se hacen antes de cualquier commit en el worktree:
+2.  **Crear el worktree.**
+    *   Primero termina el test final de `docs/adr/PLAN-mejoras-anarlog.md`,
+        que usa la GPU, y su rama se mezcla en `main`:
+        `git -C ~/python/assistant merge --ff-only feat/anarlog-fase2`. Esa
+        rama cambia `tools/run_whisperx.py` y `tools/eval_bench.py`. Si se
+        quedara fuera, chocaría con las Fases 3 y 4 en la mezcla de la Fase 5.
+    *   El `main` que resulta es `<base>`. El worktree sale de él:
+        `git -C ~/python/assistant worktree add -b feat/tuning ~/python/assistant-tuning main`.
+    *   Este diseño y sus informes ya están commiteados en `main` (`b26dda3`),
+        así que llegan con el worktree. No hay que moverlos.
+3.  **Las mediciones base.** Se hacen antes de cualquier commit en el worktree:
     *   Se pausa la cola de producción (panel, **Cola**). Con `nvidia-smi` se
         comprueba que ningún proceso usa la GPU.
     *   **El bench se corre tres veces.** En cada corrida `<n>`, mientras corre
         el bench, otra terminal guarda la VRAM:
         `nvidia-smi --query-gpu=timestamp,memory.used --format=csv,noheader -lms 500 > ~/.cache/jarvis-bench/baseline/vram-<n>.csv`.
         El bench es:
-        `/usr/bin/time -v -o ~/.cache/jarvis-bench/baseline/time-<n>.txt $PY tools/eval_bench.py run --split validation --shard 0 --asr qwen3 --label "baseline 536eb00, run <n>/3"`.
+        `$PY -c 'import resource,subprocess,sys; r=subprocess.run(sys.argv[2:]); open(sys.argv[1],"w").write(f"{resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss} KB\n"); sys.exit(r.returncode)' ~/.cache/jarvis-bench/baseline/rss-<n>.txt $PY tools/eval_bench.py run --split validation --shard 0 --asr qwen3 --label "baseline <base>, run <n>/3"`.
+        El envoltorio hace lo que hacía `/usr/bin/time -v`, que no está
+        instalado: lanza el bench, espera a que acabe y guarda el
+        `ru_maxrss` de sus hijos.
     *   Después de cada corrida, el `hyp.json` de cada reunión se copia como
         `hyp.baseline-<n>.json` en su carpeta de
         `~/.cache/jarvis-bench/ami-validation-0/`, porque la corrida
@@ -1110,22 +1119,22 @@ digan otra cosa:
             `align` y `diarize`.
         *   **El pico de VRAM.** Es el máximo de `vram-<n>.csv` menos lo que
             marcaba antes de empezar.
-        *   **El pico de RAM.** Es el "Maximum resident set size" de
-            `time-<n>.txt`. Es el del proceso más grande, el runner o el
+        *   **El pico de RAM.** Es el número de `rss-<n>.txt`, en KB. Es el
+            del proceso más grande, el runner o el
             subproceso de Qwen3, no la suma de los dos.
-    *   **El commit de cada fila.** La primera fila sale con `536eb00`. Las
-        otras dos salen con `536eb00-dirty`, porque la primera ya cambió
+    *   **El commit de cada fila.** La primera fila sale con `<base>`. Las
+        otras dos salen con `<base>-dirty`, porque la primera ya cambió
         `results.tsv`. La etiqueta dice qué corrida es cada fila.
     *   **La reunión propia de 39 minutos**, la de
         `docs/adr/PLAN-mejoras-anarlog.md`, se corre una vez con
         `tools/run_whisperx.py`, y se apunta su tiempo. No se publica.
     *   Al acabar, se reanuda la cola.
 
-#### 1. `docs/bench/results.tsv` y `docs/designs/` (primer commit)
+#### 1. `docs/bench/results.tsv` (primer commit)
 
 *   **Qué cambia y por qué:** el primer commit de `feat/tuning` lleva las tres
-    filas de la línea base, este diseño y sus informes. Va antes que cualquier
-    cambio de código, para que la línea base sea la de `536eb00` tal cual.
+    filas de la línea base. Va antes que cualquier cambio de código, para que
+    la línea base sea la de `<base>` tal cual.
 
 #### 2. `docker-compose.yml` (Modificar)
 

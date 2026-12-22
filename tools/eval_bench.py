@@ -368,9 +368,11 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
                "--device", args.device, "--compute-type", compute, "--lang", "en",
                *runner_args]
         t0 = time.monotonic()
-        if args.asr != "whisper":  # the production path: the runner calls the ASR's venv
-            cmd += ["--asr", args.asr, "--asr-python",
-                    str(Path.home() / f".local/share/jarvis/{args.asr}-venv/bin/python")]
+        if args.asr != "whisper":  # the production path: the runner picks the ASR's python
+            cmd += ["--asr", args.asr]
+            venv_py = Path.home() / f".local/share/jarvis/{args.asr}-venv/bin/python"
+            if venv_py.exists():
+                cmd += ["--asr-python", str(venv_py)]
         subprocess.run(cmd, check=True)
         runner_s += time.monotonic() - t0
         payload, segments = _jarvis_segments(mdir)
@@ -495,7 +497,7 @@ def main() -> None:
         if name == "run":
             sp.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
             sp.add_argument("--asr", choices=["whisper", "parakeet", "qwen3"], default="whisper",
-                            help="text model; parakeet/qwen3 need ~/.local/share/jarvis/<asr>-venv")
+                            help="text model; parakeet needs ~/.local/share/jarvis/parakeet-venv")
         if name == "export":
             sp.add_argument("--out", type=Path, required=True)
         if name == "rttm":

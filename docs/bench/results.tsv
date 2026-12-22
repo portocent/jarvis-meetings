@@ -13,3 +13,4 @@ date	commit	label	data	meetings	ref_words	WER	DER	WDER	audio_min	runner_s	rtfx	r
 2026-12-21	01b913b-dirty	turbo (rescored with cWER)	ami-validation-0	4	17789	0.2318	0.1350	0.1042	107.9	0	-	score: hyp.turbo.json	0.2060
 2026-12-21	01b913b-dirty	parakeet (rescored with cWER)	ami-validation-0	4	17789	0.2033	0.1350	0.0985	107.9	0	-	score: hyp.parakeet.json	0.2080
 2026-12-21	01b913b-dirty	qwen3 (rescored with cWER)	ami-validation-0	4	17789	0.1828	0.1350	0.1005	107.9	0	-	score: hyp.qwen3.json	0.1925
+2026-12-21	dc788ff-dirty	Qwen3-ASR 1.7B in the main venv (torch 2.8)	ami-validation-0	4	17789	0.1825	0.1350	0.1010	107.9	306	21.2	--asr qwen3	0.1923

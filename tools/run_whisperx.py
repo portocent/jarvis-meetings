@@ -279,7 +279,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--audio", type=Path, required=True, help="Input WAV.")
     p.add_argument("--output-json", type=Path, required=True,
                    help="Path to write the JSON with segments + words + speakers.")
-    p.add_argument("--model", default="large-v3", help="Whisper model.")
+    p.add_argument("--model", default="large-v3-turbo", help="Whisper model.")
     p.add_argument("--lang", default="en", help="Forced language (en/es/...).")
     p.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
     p.add_argument("--compute-type", default="int8")
@@ -311,7 +311,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--asr", choices=["whisper", "parakeet", "qwen3"], default="whisper",
                    help="Text model. parakeet and qwen3 fall back to whisper on any problem.")
     p.add_argument("--asr-python", default="",
-                   help="Python of the parakeet/qwen3 venv, see tools/asr_<name>.py.")
+                   help="Python of the parakeet/qwen3 venv; empty = this one if it has the model.")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -341,12 +341,13 @@ def _setup_cpu_threading(n_threads: int) -> int:
 
 
 # Languages each alternative ASR takes; anything else goes to Whisper.
+# name: (script, label in the payload, languages, module that must import)
 EXTERNAL_ASR = {
     "parakeet": ("asr_parakeet.py", "parakeet-tdt-0.6b-v3",
                  {"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
-                  "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"}),
+                  "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"}, "onnx_asr"),
     "qwen3": ("asr_qwen3.py", "qwen3-asr-1.7b",
-              {"en", "es", "fr", "de", "it", "pt", "nl", "ru", "zh", "ja", "ko"}),
+              {"en", "es", "fr", "de", "it", "pt", "nl", "ru", "zh", "ja", "ko"}, "qwen_asr"),
 }
 
 
@@ -356,10 +357,16 @@ def run_external_asr(args, out_json: Path) -> Path | None:
     import site
     import subprocess
 
-    script, _, langs = EXTERNAL_ASR[args.asr]
+    import importlib.util
+
+    script, _, langs, module = EXTERNAL_ASR[args.asr]
     if args.lang not in langs:
         log(f"{args.asr} does not support '{args.lang}': using Whisper")
         return None
+    # No venv of its own: this venv, when the model's package is installed here
+    # (qwen-asr is, through requirements/base.lock).
+    if (not args.asr_python or not Path(args.asr_python).exists()) and importlib.util.find_spec(module):
+        args.asr_python = sys.executable
     if not args.asr_python or not Path(args.asr_python).exists():
         log(f"⚠️  {args.asr} venv not found ({args.asr_python or 'not set'}): using Whisper. "
             f"Install it as tools/{script} explains, or set asr = \"whisper\".")
@@ -367,7 +374,7 @@ def run_external_asr(args, out_json: Path) -> Path | None:
     env = os.environ.copy()
     cmd = [args.asr_python, str(Path(__file__).with_name(script)), str(args.audio),
            str(out_json), "--device", args.device]
-    if args.asr == "parakeet":
+    if args.asr == "parakeet" and args.asr_python != sys.executable:
         # The Parakeet venv has no CUDA wheels of its own: lend it torch's (CUDA 12).
         libs = [d for sp in site.getsitepackages() for d in glob.glob(f"{sp}/nvidia/*/lib")]
         env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).strip(":")
@@ -479,8 +486,9 @@ def main() -> None:
     asr_used = f"whisper-{args.model}"
     tmp_asr = None
     if args.asr in EXTERNAL_ASR and not args.asr_segments:
+        # Not "<out>.<asr>.json": the bench keeps its saved copies under that name.
         tmp_asr = args.asr_segments = run_external_asr(
-            args, args.output_json.with_suffix(f".{args.asr}.json"))
+            args, args.output_json.with_suffix(f".{args.asr}-segments.tmp.json"))
     if args.asr_segments:
         asr_used = EXTERNAL_ASR[args.asr][1] if tmp_asr else args.asr_segments.name
         # Phase 2: another ASR (tools/asr_parakeet.py) wrote the text; keep

@@ -102,7 +102,7 @@ for f in base.lock; do
     if [[ ! -f "${REQ_DIR}/${f}" ]]; then
         err "Missing ${REQ_DIR}/${f}"
         echo "    Generate it first with:"
-        echo "    uv pip compile --python-version ${PYTHON_VERSION} ${REQ_DIR}/base.in -o ${REQ_DIR}/base.lock"
+        echo "    uv pip compile --python-version ${PYTHON_VERSION} ${REQ_DIR}/base.in -o ${REQ_DIR}/base.lock --overrides ${REQ_DIR}/overrides.txt"
         exit 1
     fi
 done
@@ -133,7 +133,8 @@ fi
 # (same version bands; resolution is platform-specific).
 if [[ "$OS" == "macos" ]]; then
     warn "macOS: installing from base.in (base.lock pins Linux CUDA wheels)."
-    uv pip install --python "$VENV_MAIN/bin/python" -r "${REQ_DIR}/base.in"
+    uv pip install --python "$VENV_MAIN/bin/python" -r "${REQ_DIR}/base.in" \
+        --overrides "${REQ_DIR}/overrides.txt"
     ok "Installed from base.in"
 else
     uv pip sync --python "$VENV_MAIN/bin/python" "${REQ_DIR}/base.lock"

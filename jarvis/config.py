@@ -231,8 +231,9 @@ class WhisperXConfig:
     # qwen3 and parakeet fall back to Whisper by themselves when their venv
     # is missing, they fail, or the language is not one of theirs.
     asr: str = "qwen3"
-    # Python of the qwen3/parakeet venv. Empty = $JARVIS_ASR_PYTHON, then
-    # /opt/<asr>-venv (Docker image), then ~/.local/share/jarvis/<asr>-venv.
+    # Python of a separate qwen3/parakeet venv. Empty = $JARVIS_ASR_PYTHON, then
+    # /opt/<asr>-venv, then ~/.local/share/jarvis/<asr>-venv, then the WhisperX
+    # venv itself, where qwen3 is installed (requirements/base.lock).
     asr_python: str = ""
     # Env variable holding the HF token (same as pyannote).
     hf_token_env: str = "HF_TOKEN"

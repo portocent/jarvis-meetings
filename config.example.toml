@@ -369,14 +369,15 @@ proper_nouns = [
 #   "whisper"  = the `model` below; large-v3-turbo: 23.2% / 20.6%.
 #   "parakeet" = Parakeet TDT 0.6B v3: 20.3% / 20.8% (misses fewer small
 #                words only), about 25% slower.
-# qwen3 and parakeet switch to Whisper by themselves if their venv is
-# missing, they fail, or the language is not one of theirs (es and en are).
+# qwen3 and parakeet switch to Whisper by themselves if they are not
+# installed, they fail, or the language is not one of theirs (es and en are).
 # Default: "qwen3"
 # asr = "qwen3"
 
-# Python of the qwen3/parakeet venv (see tools/asr_qwen3.py and
-# tools/asr_parakeet.py). Empty = $JARVIS_ASR_PYTHON, then /opt/<asr>-venv
-# (server image), then ~/.local/share/jarvis/<asr>-venv.
+# Python of a separate qwen3/parakeet venv. Empty = $JARVIS_ASR_PYTHON, then
+# /opt/<asr>-venv, then ~/.local/share/jarvis/<asr>-venv, then the WhisperX
+# venv itself. Qwen3-ASR is installed there (requirements/base.lock), so it
+# needs nothing; Parakeet needs its own venv (tools/asr_parakeet.py).
 # Default: ""
 # asr_python = ""
 

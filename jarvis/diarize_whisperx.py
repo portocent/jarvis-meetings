@@ -394,7 +394,8 @@ class WhisperXDiarizer(Diarizer):
         )
 
     def _asr_python(self) -> str:
-        """The qwen3/parakeet venv's python, or "" (the runner then uses Whisper)."""
+        """A separate qwen3/parakeet venv's python, or "": the runner then uses
+        its own python if the model is installed there (qwen3 is), else Whisper."""
         name = self.cfg.asr
         for c in (self.cfg.asr_python, os.environ.get("JARVIS_ASR_PYTHON", ""),
                   f"/opt/{name}-venv/bin/python",

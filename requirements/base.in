@@ -84,3 +84,10 @@ httpx>=0.27,<0.28
 # dep of `openai`, listed here to pin it explicitly.
 pydantic>=2.0,<3
 
+# Qwen3-ASR, the default text model ([diarize.whisperx] asr = "qwen3",
+# tools/asr_qwen3.py). It pins transformers 4.57.6, the one WhisperX already
+# uses, so it shares this venv's torch. Its demo UI deps are dropped in
+# requirements/overrides.txt.
+qwen-asr==0.0.6
+# Cuts the audio at pauses for Qwen3-ASR (ONNX model, runs on onnxruntime).
+silero-vad==6.3

@@ -627,3 +627,24 @@ class TestQwen3GetsTheNamesAsContext:
 
         args = argparse.Namespace(asr="qwen3", lang="eu", asr_python="", hotwords="")
         assert run_whisperx.run_external_asr(args, tmp_path / "x.json") is None
+
+    def test_without_a_venv_it_runs_in_this_python_when_the_model_is_here(self, tmp_path, monkeypatch):
+        import argparse
+        import importlib.util
+
+        import run_whisperx
+
+        out = tmp_path / "s.qwen3.json"
+        args = argparse.Namespace(asr="qwen3", lang="en", asr_python="", audio="a.wav",
+                                  device="cuda", hotwords="")
+        seen: dict = {}
+
+        def fake_run(cmd, **kw):
+            seen["cmd"] = cmd
+            out.write_text("[]")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "qwen_asr" else None)
+        with patch("subprocess.run", fake_run):
+            assert run_whisperx.run_external_asr(args, out) == out
+        assert seen["cmd"][0] == sys.executable

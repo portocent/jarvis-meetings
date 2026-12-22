@@ -7,8 +7,8 @@ WER 20.3% vs 23.2% for Whisper large-v3-turbo, all of it small words Whisper
 leaves out; on content words they tie (docs/adr/PLAN-mejoras-anarlog.md).
 
 Runs in its own venv, because onnxruntime-gpu clashes with the CPU
-onnxruntime that faster-whisper needs:
-  /opt/parakeet-venv (Docker image) or ~/.local/share/jarvis/parakeet-venv:
+onnxruntime that faster-whisper needs. Not in the server image (it is not the
+default); to use it, create ~/.local/share/jarvis/parakeet-venv:
   uv venv --python 3.13 DIR && uv pip install --python DIR/bin/python \\
       "onnx-asr[gpu,hub]==0.13.0" "onnxruntime-gpu==1.23.2"
 

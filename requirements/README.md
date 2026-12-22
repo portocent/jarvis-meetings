@@ -43,7 +43,8 @@ When you want to bump a dep or add a new one:
 2. Regenerate the lockfile:
 
    ```bash
-   uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock
+   uv pip compile --python-version 3.13 requirements/base.in -o requirements/base.lock \
+       --overrides requirements/overrides.txt   # keeps qwen-asr's web demo deps out
    ```
 
 3. Apply to the venv: `./scripts/setup.sh` (re-syncs against the new lock).

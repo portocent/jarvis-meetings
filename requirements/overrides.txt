@@ -1,0 +1,5 @@
+# Applied with `uv pip compile --overrides requirements/overrides.txt`.
+# qwen-asr lists its web demo (gradio, flask) as hard dependencies; Jarvis
+# only runs its inference, so they never install.
+gradio ; sys_platform == "never"
+flask ; sys_platform == "never"

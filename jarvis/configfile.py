@@ -664,7 +664,7 @@ proper_nouns = [
 # Enable with --diarize whisperx or backend = "whisperx" above.
 
 # asr = "qwen3"                # text model: "qwen3" (default, fewer errors), "whisper" (faster) or "parakeet"
-# asr_python = ""              # empty = $JARVIS_ASR_PYTHON, /opt/<asr>-venv, ~/.local/share/jarvis/<asr>-venv
+# asr_python = ""              # empty = $JARVIS_ASR_PYTHON, /opt/<asr>-venv, ~/.local/share/jarvis/<asr>-venv, then the WhisperX venv
 # python_bin = ""               # empty = sys.executable (same venv)
 # model = "auto"               # "auto" inherits whisper.model_size (used when asr = "whisper")
 # device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)

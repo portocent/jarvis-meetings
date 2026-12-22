@@ -8,10 +8,10 @@ every word keeps its own speaker. Qwen3-ASR takes a free-text `context`
 Silero VAD cuts the audio at pauses into pieces of at most 20 s (the
 aligner needs timed segments; Qwen3-ASR alone returns one text per input).
 
-Own venv (it pins transformers 4.57.6):
-  uv venv --python 3.13 ~/.local/share/jarvis/qwen3-venv
-  uv pip install --python ~/.local/share/jarvis/qwen3-venv/bin/python \\
-      "qwen-asr==0.0.6" silero-vad onnxruntime   # ONNX VAD: torch>=2.16 has no jit.load
+Installed in the main venv (requirements/base.lock): qwen-asr pins
+transformers 4.57.6, the version WhisperX already uses, so it shares that
+venv's torch. Its web demo deps (gradio, flask) are dropped by
+requirements/overrides.txt.
 
 Usage: python tools/asr_qwen3.py IN.wav OUT.json [--device cuda] [--lang en]
        [--model Qwen/Qwen3-ASR-1.7B] [--context-file names.txt]

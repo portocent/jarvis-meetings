@@ -131,7 +131,7 @@ def run_whisperx_on_session_wavs(
 
     Returns:
         `(segments, profiles)` with all segments merged by start time, or
-        None if NO WAV could be processed (caller is responsible for the
+        None if `others` failed or NO WAV could be processed (caller is responsible for the
         fallback: in live, preserve the live pipeline's segments; in
         offline, abort).
     """
@@ -177,7 +177,12 @@ def run_whisperx_on_session_wavs(
             num_speakers_override=None,  # respect min/max hints from the config
         )
         if result is None:
-            printer("⚠️  WhisperX: others failed.")
+            # A mic-only transcript looks complete but is missing everyone else.
+            printer(
+                "❌ WhisperX: others failed; discarding the mic-only result. "
+                "The WAVs are intact: retry with --reprocess-whisperx."
+            )
+            return None
         else:
             others_segments, others_profiles = result
             all_segments.extend(others_segments)
@@ -296,7 +301,7 @@ def reprocess_session_with_whisperx(
         printer=printer,
     )
     if result is None:
-        printer("❌ No WAV produced segments; aborting without regenerating outputs.")
+        printer("❌ WhisperX failed; existing outputs were not changed.")
         return {}
     all_segments, others_profiles = result
 

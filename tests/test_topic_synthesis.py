@@ -87,8 +87,8 @@ def test_render_topic_state_block():
     )
     assert out.startswith("<!-- jarvis:managed:start:topic-state -->")
     assert "### [[Topics/Site Rollouts|Site Rollouts]]" in out
-    assert "- **Esperando a:** Esperando feedback de Benny `[00:12:03]`" in out
-    assert "Empty" not in out and "Avance" not in out
+    assert "- **Waiting on:** Esperando feedback de Benny `[00:12:03]`" in out
+    assert "Empty" not in out and "Progress" not in out
     assert _render_topic_state({}, {}, True) == ""
 
 

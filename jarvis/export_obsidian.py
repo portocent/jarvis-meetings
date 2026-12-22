@@ -251,6 +251,21 @@ def _find_existing_meeting(meetings_dir: Path, session_id: str) -> Path | None:
     return None
 
 
+def _free_meeting_path(meetings_dir: Path, filename: str) -> Path:
+    """Return `meetings_dir/filename`, or `<stem> (2).md`, `(3)`… if taken.
+
+    Only called when no note carries this session's id, so a file already
+    at the default path belongs to another session (e.g. a meeting
+    recorded twice under the same title) and must not be overwritten.
+    """
+    path = meetings_dir / filename
+    stem, n = path.stem, 2
+    while path.exists():
+        path = meetings_dir / f"{stem} ({n}).md"
+        n += 1
+    return path
+
+
 def _render_frontmatter(
     inputs: SessionInputs,
     participants: list[Participant],
@@ -417,12 +432,12 @@ def _render_decisions(
 
 
 _TOPIC_STATE_LABELS = (
-    ("avance", "Avance"),
-    ("decisiones", "Decisiones"),
-    ("bloqueos", "Bloqueos"),
-    ("abierto", "Abierto"),
-    ("esperando_a", "Esperando a"),
-    ("proximo_hito", "Próximo hito"),
+    ("avance", "Progress"),
+    ("decisiones", "Decisions"),
+    ("bloqueos", "Blockers"),
+    ("abierto", "Open"),
+    ("esperando_a", "Waiting on"),
+    ("proximo_hito", "Next milestone"),
 )
 
 
@@ -1914,7 +1929,7 @@ def _export_session_unlocked(
     )
     meeting_path = _find_existing_meeting(
         paths.meetings_dir, inputs.session_id
-    ) or (paths.meetings_dir / _meeting_filename(inputs))
+    ) or _free_meeting_path(paths.meetings_dir, _meeting_filename(inputs))
     try:
         existing_note = (
             meeting_path.read_text(encoding="utf-8")

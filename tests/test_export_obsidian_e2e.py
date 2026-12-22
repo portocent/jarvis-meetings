@@ -92,6 +92,35 @@ class TestSingleExport:
         assert "Dashboard" in topic_names
         assert "Roadmap" in topic_names
 
+    def test_same_title_same_day_does_not_overwrite(
+        self,
+        base_config: Config,
+        session_factory: Callable[..., Path],
+        people_toml_path: Path,
+    ) -> None:
+        """A meeting recorded twice under one title gets two notes, and
+        re-exporting either one still updates its own note in place."""
+        first, second = "session_20260521_110023", "session_20260521_111257"
+        for sid in (first, second):
+            session_factory(sid, meeting_title="Daily Ops")
+        p1 = export_session_to_obsidian(
+            base_config, first, people_path=people_toml_path
+        ).meeting_path
+        p2 = export_session_to_obsidian(
+            base_config, second, people_path=people_toml_path
+        ).meeting_path
+
+        assert p1 != p2
+        assert p2.name == f"{p1.stem} (2).md"
+        assert first in p1.read_text(encoding="utf-8")
+        assert second in p2.read_text(encoding="utf-8")
+        for sid, path in ((first, p1), (second, p2)):
+            again = export_session_to_obsidian(
+                base_config, sid, people_path=people_toml_path
+            )
+            assert again.meeting_path == path
+        assert len(list(p1.parent.glob("*.md"))) == 2
+
     def test_meeting_note_contains_expected_sections(
         self,
         base_config: Config,

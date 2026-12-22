@@ -55,7 +55,7 @@ def handle_reprocess_whisperx(cfg: Config, args: argparse.Namespace) -> None:
         print(f"🔧 CUDA libs added to LD_LIBRARY_PATH ({len(cuda_paths)} paths).")
 
     try:
-        reprocess_session_with_whisperx(
+        outputs = reprocess_session_with_whisperx(
             cfg=cfg,
             session_id=args.reprocess_whisperx,
             lang_override=args.lang,
@@ -64,4 +64,4 @@ def handle_reprocess_whisperx(cfg: Config, args: argparse.Namespace) -> None:
     except FileNotFoundError as e:
         print(f"❌ {e}")
         sys.exit(1)
-    sys.exit(0)
+    sys.exit(0 if outputs else 1)

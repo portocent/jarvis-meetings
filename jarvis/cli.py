@@ -2085,7 +2085,7 @@ def main() -> None:
                             )
                     else:
                         printer(
-                            "⚠️  WhisperX failed on both WAVs; preserving segments "
+                            "⚠️  WhisperX failed; preserving segments "
                             "from the live pipeline as fallback."
                         )
                 else:

@@ -68,6 +68,16 @@ def die(msg: str, code: int = 1) -> NoReturn:
     sys.exit(code)
 
 
+def _restart_with_batch(batch: int) -> NoReturn:
+    """Replace this process with a fresh runner using `batch`.
+
+    ctranslate2 4.9 leaves CUDA unusable in the process after an OOM, so an
+    in-process retry dies with `cudaErrorInvalidDevice`.
+    """
+    # argparse keeps the last value, so the appended flag wins.
+    os.execv(sys.executable, [sys.executable, *sys.argv, "--batch-size", str(batch)])
+
+
 def _as_float_or_none(value) -> float | None:
     """JSON-boundary coercion for decoder signals.
 
@@ -440,36 +450,26 @@ def main() -> None:
         log(f"hotwords ({len(hotwords)} chars): {hotwords}")
 
     asr = whisperx.load_model(args.model, **load_kwargs)
-    # Retry-on-OOM: on CUDA OOM, halve batch_size down to 2. This avoids
-    # aborting the session due to VRAM held by other processes (browser, IDE, etc.).
+    # Retry-on-OOM: halve batch_size down to 2, for VRAM held by other processes
+    # (browser, IDE, etc.).
     batch = args.batch_size
-    transcribe_result = None
-    while batch >= 2:
-        try:
-            transcribe_result = asr.transcribe(audio, batch_size=batch, language=args.lang)
-            if batch != args.batch_size:
-                log(f"⚠️  batch_size dropped from {args.batch_size} to {batch} due to CUDA OOM "
-                    f"(consider lowering the default in [diarize.whisperx].batch_size).")
-            break
-        except RuntimeError as e:
-            msg = str(e).lower()
-            if "out of memory" not in msg and "cuda failed" not in msg:
-                raise
-            log(f"⚠️  CUDA OOM with batch_size={batch}, retrying with {batch // 2}...")
-            try:
-                import torch
-                torch.cuda.empty_cache()
-            except Exception:
-                pass
-            batch //= 2
-    if transcribe_result is None:
-        die(
-            "Persistent CUDA OOM even with batch_size=2. Fixes:\n"
-            "  1) Force CPU: `./jarvis-cli --diarize whisperx --cpu`\n"
-            "  2) Use a lighter model in [diarize.whisperx].model = \"medium\"\n"
-            "  3) Free VRAM (close browser/IDE/other models)\n"
-            "  4) Change compute_type: in config [diarize.whisperx].compute_type = \"int8_float16\""
-        )
+    try:
+        transcribe_result = asr.transcribe(audio, batch_size=batch, language=args.lang)
+    except RuntimeError as e:
+        msg = str(e).lower()
+        if "out of memory" not in msg and "cuda failed" not in msg:
+            raise
+        if batch // 2 < 2:
+            die(
+                f"Persistent CUDA OOM even with batch_size={batch}. Fixes:\n"
+                "  1) Force CPU: `./jarvis-cli --diarize whisperx --cpu`\n"
+                "  2) Use a lighter model in [diarize.whisperx].model = \"medium\"\n"
+                "  3) Free VRAM (close browser/IDE/other models)\n"
+                "  4) Change compute_type: in config [diarize.whisperx].compute_type = \"int8_float16\""
+            )
+        log(f"⚠️  CUDA OOM with batch_size={batch}, restarting with {batch // 2} "
+            f"(consider lowering [diarize.whisperx].batch_size)...")
+        _restart_with_batch(batch // 2)
     t_whisper = time.monotonic() - t_w
     log(f"transcribed in {t_whisper:.1f}s  ({len(transcribe_result['segments'])} raw segs, batch={batch})")
     del asr

@@ -13,7 +13,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.server
-    image: jarvis-server:latest
+    image: jarvis-server:${JARVIS_IMAGE_TAG:-latest}
     restart: unless-stopped
     # Host networking: the server binds to the Tailscale IP + 127.0.0.1 itself
     # and sees the real client IP (needed for the Tailscale whois check).

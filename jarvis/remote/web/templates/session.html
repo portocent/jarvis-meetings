@@ -12,6 +12,15 @@
   <button>Cambiar título</button>
 </form>
 
+{% if exists %}
+<h2>Mis notas</h2>
+<form method="post" action="/session/{{ s.id }}/notes" class="wsform">
+  <textarea name="notes" maxlength="20000" placeholder="Lo que te importa de esta reunión. El resumen lo cubre entero. Una línea «### Tema» no se pierde nunca; ~~tachado~~ = descartado.">{{ notes }}</textarea>
+  <label class="hint"><input type="checkbox" name="resummarize" value="1"{% if s.steps.transcribe == 'done' %} checked{% else %} disabled{% endif %}> Rehacer el resumen con estas notas</label>
+  <div><button>Guardar notas</button></div>
+</form>
+{% endif %}
+
 <h2>Pasos</h2>
 <div class="steps">
 {% for st in STEPS %}{% set v = s.steps[st] %}

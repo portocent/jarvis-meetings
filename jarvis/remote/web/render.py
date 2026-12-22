@@ -115,7 +115,8 @@ class Renderer:
             rows = [r for r in rows if r["active"]]
         elif flt == "failed":
             rows = [r for r in rows if "failed" in r["steps"].values()]
-        return self._page("panel.html", rows=rows[:60], flt=flt, counts=counts, nav="panel")
+        return self._page("panel.html", rows=rows[:60], flt=flt, counts=counts, nav="panel",
+                          lang=(self.app.cfg_loader().whisper.language or "").lower())
 
     def session(self, sid: str) -> str:
         cfg = self.app.cfg_loader()
@@ -130,8 +131,10 @@ class Renderer:
         summary = ""
         if sdir and (sdir / f"{sid}.summary.md").exists():
             summary = (sdir / f"{sid}.summary.md").read_text(encoding="utf-8")[:20000]
+        notes_path = sdir / f"{sid}.notes.md" if sdir else None
+        notes = notes_path.read_text(encoding="utf-8") if notes_path and notes_path.exists() else ""
         return self._page("session.html", s=st, jobs=jobs, audio=audio, summary=summary,
-                          exists=bool(sdir), nav="panel")
+                          notes=notes, exists=bool(sdir), nav="panel")
 
     def queue(self) -> str:
         store = self.app.store

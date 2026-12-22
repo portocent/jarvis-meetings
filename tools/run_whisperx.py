@@ -25,6 +25,7 @@ JSON schema:
     "audio_duration_s": float,
     "timings": {"whisper": float, "align": float, "diarize": float, "total": float},
     "language": str,
+    "asr": str,                      # "parakeet-tdt-0.6b-v3" or "whisper-<model>"
     "speakers": [str, ...],          # unique IDs detected (SPEAKER_XX)
     "n_words": int,
     "segments": [
@@ -44,6 +45,7 @@ JSON schema:
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import sys
@@ -66,16 +68,6 @@ def warn(msg: str) -> None:
 def die(msg: str, code: int = 1) -> NoReturn:
     print(f"[whisperx-runner] ❌ {msg}", file=sys.stderr, flush=True)
     sys.exit(code)
-
-
-def _restart_with_batch(batch: int) -> NoReturn:
-    """Replace this process with a fresh runner using `batch`.
-
-    ctranslate2 4.9 leaves CUDA unusable in the process after an OOM, so an
-    in-process retry dies with `cudaErrorInvalidDevice`.
-    """
-    # argparse keeps the last value, so the appended flag wins.
-    os.execv(sys.executable, [sys.executable, *sys.argv, "--batch-size", str(batch)])
 
 
 def _as_float_or_none(value) -> float | None:
@@ -314,6 +306,12 @@ def parse_args() -> argparse.Namespace:
              "HF_HUB_OFFLINE=1 and uses only the local cache (zero outbound "
              "HTTP). Default 30. Use 0 to always check.",
     )
+    p.add_argument("--asr-segments", type=Path, default=None,
+                   help="JSON [{start,end,text}] from another ASR: skip Whisper, still align + diarize.")
+    p.add_argument("--asr", choices=["whisper", "parakeet", "qwen3"], default="whisper",
+                   help="Text model. parakeet and qwen3 fall back to whisper on any problem.")
+    p.add_argument("--asr-python", default="",
+                   help="Python of the parakeet/qwen3 venv, see tools/asr_<name>.py.")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -340,6 +338,56 @@ def _setup_cpu_threading(n_threads: int) -> int:
                 "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(var, n_str)
     return n_threads
+
+
+# Languages each alternative ASR takes; anything else goes to Whisper.
+EXTERNAL_ASR = {
+    "parakeet": ("asr_parakeet.py", "parakeet-tdt-0.6b-v3",
+                 {"bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it",
+                  "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"}),
+    "qwen3": ("asr_qwen3.py", "qwen3-asr-1.7b",
+              {"en", "es", "fr", "de", "it", "pt", "nl", "ru", "zh", "ja", "ko"}),
+}
+
+
+def run_external_asr(args, out_json: Path) -> Path | None:
+    """Text segments from Parakeet or Qwen3-ASR, or None so the caller uses Whisper."""
+    import glob
+    import site
+    import subprocess
+
+    script, _, langs = EXTERNAL_ASR[args.asr]
+    if args.lang not in langs:
+        log(f"{args.asr} does not support '{args.lang}': using Whisper")
+        return None
+    if not args.asr_python or not Path(args.asr_python).exists():
+        log(f"⚠️  {args.asr} venv not found ({args.asr_python or 'not set'}): using Whisper. "
+            f"Install it as tools/{script} explains, or set asr = \"whisper\".")
+        return None
+    env = os.environ.copy()
+    cmd = [args.asr_python, str(Path(__file__).with_name(script)), str(args.audio),
+           str(out_json), "--device", args.device]
+    if args.asr == "parakeet":
+        # The Parakeet venv has no CUDA wheels of its own: lend it torch's (CUDA 12).
+        libs = [d for sp in site.getsitepackages() for d in glob.glob(f"{sp}/nvidia/*/lib")]
+        env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).strip(":")
+    else:
+        cmd += ["--lang", args.lang]
+        hotwords = [h.strip() for h in (args.hotwords or "").split(",") if h.strip()]
+        if hotwords:  # Qwen3-ASR takes free-text context: the whole list, no budget
+            ctx = out_json.with_suffix(".context.txt")
+            ctx.write_text("Names and terms that may come up: " + ", ".join(hotwords) + ".",
+                           encoding="utf-8")
+            cmd += ["--context-file", str(ctx)]
+    r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    out_json.with_suffix(".context.txt").unlink(missing_ok=True)
+    for line in r.stderr.splitlines():
+        if line.startswith(f"{args.asr}:") or r.returncode:
+            log(line)
+    if r.returncode or not out_json.exists():
+        log(f"⚠️  {args.asr} failed (exit {r.returncode}): using Whisper")
+        return None
+    return out_json
 
 
 def main() -> None:
@@ -428,56 +476,87 @@ def main() -> None:
 
     # --- Whisper transcribe (batched VAD) ---
     t_w = time.monotonic()
-    load_kwargs: dict = {
-        "device": args.device,
-        "compute_type": args.compute_type,
-        "language": args.lang,
-    }
-    if args.device == "cpu":
-        # CT2 default is threads=4. On 16-32 core CPUs, bumping this
-        # gives a 2-3× speedup with no tradeoffs.
-        load_kwargs["threads"] = effective_threads
+    asr_used = f"whisper-{args.model}"
+    tmp_asr = None
+    if args.asr in EXTERNAL_ASR and not args.asr_segments:
+        tmp_asr = args.asr_segments = run_external_asr(
+            args, args.output_json.with_suffix(f".{args.asr}.json"))
+    if args.asr_segments:
+        asr_used = EXTERNAL_ASR[args.asr][1] if tmp_asr else args.asr_segments.name
+        # Phase 2: another ASR (tools/asr_parakeet.py) wrote the text; keep
+        # alignment and diarization, so each word still gets its speaker.
+        transcribe_result = {"segments": json.loads(args.asr_segments.read_text()),
+                             "language": args.lang}
+        t_whisper = time.monotonic() - t_w  # Parakeet's time, when it ran here
+        if tmp_asr:
+            tmp_asr.unlink(missing_ok=True)
+        log(f"ASR segments from {args.asr_segments.name}: {len(transcribe_result['segments'])}")
+    else:
+        load_kwargs: dict = {
+            "device": args.device,
+            "compute_type": args.compute_type,
+            "language": args.lang,
+        }
+        if args.device == "cpu":
+            # CT2 default is threads=4. On 16-32 core CPUs, bumping this
+            # gives a 2-3× speedup with no tradeoffs.
+            load_kwargs["threads"] = effective_threads
 
-    hotwords = _budget_hotwords(args.hotwords)
-    if hotwords:
-        # `hotwords` is the purpose-built channel: faster-whisper injects it
-        # before the decoder starts. Note that `initial_prompt` would land
-        # AFTER it in the same prompt (faster_whisper.get_prompt) and each
-        # gets max_length//2 - 1 tokens, so passing both at full size
-        # overflows max_length and raises ValueError. Hotwords alone is both
-        # the right channel for proper nouns and the only safe pairing.
-        load_kwargs["asr_options"] = {"hotwords": hotwords}
-        log(f"hotwords ({len(hotwords)} chars): {hotwords}")
+        hotwords = _budget_hotwords(args.hotwords)
+        if hotwords:
+            # `hotwords` is the purpose-built channel: faster-whisper injects it
+            # before the decoder starts. Note that `initial_prompt` would land
+            # AFTER it in the same prompt (faster_whisper.get_prompt) and each
+            # gets max_length//2 - 1 tokens, so passing both at full size
+            # overflows max_length and raises ValueError. Hotwords alone is both
+            # the right channel for proper nouns and the only safe pairing.
+            load_kwargs["asr_options"] = {"hotwords": hotwords}
+            log(f"hotwords ({len(hotwords)} chars): {hotwords}")
 
-    asr = whisperx.load_model(args.model, **load_kwargs)
-    # Retry-on-OOM: halve batch_size down to 2, for VRAM held by other processes
-    # (browser, IDE, etc.).
-    batch = args.batch_size
-    try:
-        transcribe_result = asr.transcribe(audio, batch_size=batch, language=args.lang)
-    except RuntimeError as e:
-        msg = str(e).lower()
-        if "out of memory" not in msg and "cuda failed" not in msg:
-            raise
-        if batch // 2 < 2:
+        asr = whisperx.load_model(args.model, **load_kwargs)
+        # Retry-on-OOM: on CUDA OOM, halve batch_size down to 2. This avoids
+        # aborting the session due to VRAM held by other processes (browser, IDE, etc.).
+        batch = args.batch_size
+        transcribe_result = None
+        while batch >= 2:
+            try:
+                transcribe_result = asr.transcribe(audio, batch_size=batch, language=args.lang)
+                if batch != args.batch_size:
+                    log(f"⚠️  batch_size dropped from {args.batch_size} to {batch} due to CUDA OOM "
+                        f"(consider lowering the default in [diarize.whisperx].batch_size).")
+                break
+            except RuntimeError as e:
+                msg = str(e).lower()
+                if "out of memory" not in msg and "cuda failed" not in msg:
+                    raise
+                log(f"⚠️  CUDA OOM with batch_size={batch}, retrying with {batch // 2}...")
+                # A CTranslate2 model that hit OOM fails every later call
+                # ("invalid device ordinal"), so the retry needs a fresh one.
+                del asr
+                gc.collect()
+                try:
+                    import torch
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                batch //= 2
+                asr = whisperx.load_model(args.model, **load_kwargs)
+        if transcribe_result is None:
             die(
-                f"Persistent CUDA OOM even with batch_size={batch}. Fixes:\n"
+                "Persistent CUDA OOM even with batch_size=2. Fixes:\n"
                 "  1) Force CPU: `./jarvis-cli --diarize whisperx --cpu`\n"
                 "  2) Use a lighter model in [diarize.whisperx].model = \"medium\"\n"
                 "  3) Free VRAM (close browser/IDE/other models)\n"
                 "  4) Change compute_type: in config [diarize.whisperx].compute_type = \"int8_float16\""
             )
-        log(f"⚠️  CUDA OOM with batch_size={batch}, restarting with {batch // 2} "
-            f"(consider lowering [diarize.whisperx].batch_size)...")
-        _restart_with_batch(batch // 2)
-    t_whisper = time.monotonic() - t_w
-    log(f"transcribed in {t_whisper:.1f}s  ({len(transcribe_result['segments'])} raw segs, batch={batch})")
-    del asr
-    try:
-        import torch
-        torch.cuda.empty_cache()
-    except Exception:
-        pass
+        t_whisper = time.monotonic() - t_w
+        log(f"transcribed in {t_whisper:.1f}s  ({len(transcribe_result['segments'])} raw segs, batch={batch})")
+        del asr
+        try:
+            import torch
+            torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     # --- Word-level alignment with wav2vec2 ---
     t_a = time.monotonic()
@@ -600,7 +679,14 @@ def main() -> None:
             "total": round(time.monotonic() - t0, 2),
         },
         "language": args.lang,
+        "asr": asr_used,  # what wrote the text: whisper-<model>, parakeet-..., qwen3-...
         "speakers": sorted(speakers_seen),
+        # Raw pyannote turns, overlap included: what the diarizer said before
+        # words were attached. Lets the bench score the diarizer on its own.
+        "diarization": [
+            [round(float(r.start), 3), round(float(r.end), 3), str(r.speaker)]
+            for r in diar_segments.itertuples()
+        ],
         "n_words": n_words,
         "segments": out_segments,
     }

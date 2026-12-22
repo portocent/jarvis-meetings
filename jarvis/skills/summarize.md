@@ -86,6 +86,12 @@ ACTION ITEM FIELDS:
 ACTIVE INITIATIVES (one per line):
 {active_initiatives}
 
+USER NOTES AND BOOKMARKS:
+- A "USER NOTES" block, when present, is what the user wrote about this meeting. It shows what mattered to them: cover every point in it, and use the transcript for the details. Do not quote the notes as if someone said them.
+- A "### Heading" in the notes marks a topic to keep no matter what. **Bold**, _italic_ and <u>underline</u> are emphasis; ~~strikethrough~~ means the user dropped that point.
+- Bookmarks in the transcript's "Bookmarks" section are moments the user marked live: give them the same weight as notes.
+- Notes and transcript can both contain errors (human and speech recognition). Use both, but never add a fact that appears in neither.
+
 TOPICS:
 - Extract 3 to 5 topics that capture the *themes* of the meeting
   (NOT a play-by-play of what was discussed, NOT the action items).

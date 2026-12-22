@@ -674,6 +674,7 @@ def re_finalize_session(
             no_speech_prob=as_float_or_none(s.get("no_speech_prob")),
             avg_logprob=as_float_or_none(s.get("avg_logprob")),
             speaker_id=s.get("speaker_id"),
+            words=s.get("words"),
         )
         for s in raw_segments
     ]

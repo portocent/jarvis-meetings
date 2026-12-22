@@ -458,3 +458,52 @@ def test_learn_voices_refuses_to_drop_prints_and_backs_up(srv, monkeypatch):
     assert set(VoiceStore(sd).load().entries) == {"gonzalo", "calen-tilling", "jake-a"}
     [bak] = sd.parent.glob("voices.bak-*")
     assert set(VoiceStore(bak).load().entries) == {"gonzalo", "calen-tilling"}
+
+
+def test_session_notes_are_saved_shown_and_can_resummarize(srv):
+    app, base, cfg, tmp = srv
+    sdir = cfg.paths.sessions_dir / SID
+    sdir.mkdir()
+    (sdir / f"{SID}.json").write_text(json.dumps({"metadata": {"meeting_title": "T"}}))
+    hdr = {"Origin": base}
+    r = httpx.post(f"{base}/session/{SID}/notes", headers=hdr,
+                   data={"notes": "### Budget\r\n<b>ask</b> Bob", "resummarize": "1"})
+    assert r.status_code == 303
+    assert (sdir / f"{SID}.notes.md").read_text() == "### Budget\n<b>ask</b> Bob\n"
+    assert [j.action for j in app.store.jobs(session_id=SID)] == ["summarize"]
+    html = httpx.get(f"{base}/session/{SID}").text
+    assert "&lt;b&gt;ask&lt;/b&gt; Bob" in html  # escaped, never rendered as HTML
+    assert httpx.post(f"{base}/session/{SID}/notes", headers=hdr,
+                      data={"notes": "x" * 20_001}).status_code == 413
+    httpx.post(f"{base}/session/{SID}/notes", headers=hdr, data={"notes": "  "})
+    assert not (sdir / f"{SID}.notes.md").exists()
+    assert len(app.store.jobs(session_id=SID)) == 1  # no checkbox, no new job
+
+
+def test_import_a_recording_from_the_panel(srv):
+    import shutil
+    import subprocess
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    app, base, cfg, tmp = srv
+    mp3 = tmp / "rec.mp3"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=2",
+                    "-ac", "2", "-ar", "44100", str(mp3)], check=True)
+    assert "Importar una grabación" in httpx.get(base + "/").text
+    hdr = {"Origin": base}
+    r = httpx.post(f"{base}/import", params={"title": "Llamada", "lang": "es", "name": "rec.mp3"},
+                   content=mp3.read_bytes(), headers=hdr)
+    assert r.status_code == 201, r.text
+    sid = r.json()["url"].rsplit("/", 1)[1]
+    sdir = cfg.paths.sessions_dir / sid
+    meta = json.loads((sdir / f"{sid}.json").read_text())["metadata"]
+    assert meta["meeting_title"] == "Llamada" and meta["language"] == "es"
+    assert 1.9 < meta["duration_s"] < 2.1  # 16 kHz mono PCM16
+    [job] = app.store.jobs(session_id=sid)
+    assert job.action == "transcribe" and job.args == {"lang": "es"}
+    # Not audio: refused, nothing left behind.
+    bad = httpx.post(f"{base}/import", params={"lang": "es"}, content=b"hello", headers=hdr)
+    assert bad.status_code == 400
+    assert not any((cfg.paths.sessions_dir / ".incoming").glob("session_*"))
+    assert httpx.post(f"{base}/import", params={"lang": "es"}, content=b"x",
+                      headers={"Origin": "http://evil"}).status_code == 403

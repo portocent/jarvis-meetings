@@ -52,7 +52,7 @@ class AudioConfig:
 
 @dataclass
 class WhisperConfig:
-    model_size: str = "large-v3"
+    model_size: str = "large-v3-turbo"  # same WER as large-v3 on the AMI bench, ~20% faster
     device: str = "auto"           # "auto" | "cuda" | "cpu"
     compute_type: str = "auto"     # "auto" | "float16" | "int8_float16" | "int8" | "float32"
     # Transcription engine. "auto" picks `mlx` on macOS Apple Silicon when
@@ -168,7 +168,7 @@ class PathsConfig:
 
 @dataclass
 class PyannoteConfig:
-    pipeline: str = "pyannote/speaker-diarization-3.1"
+    pipeline: str = "pyannote/speaker-diarization-community-1"
     hf_token_env: str = "HF_TOKEN"
     device: str = "auto"
     num_speakers: int | None = None
@@ -218,9 +218,22 @@ class WhisperXConfig:
     # to 2 before aborting.
     batch_size: int = 16
     # Override for the diarization pipeline (None = WhisperX's default,
-    # currently `pyannote/speaker-diarization-community-1`). Set to
-    # `pyannote/speaker-diarization-3.1` to align with the pyannote backend.
+    # currently `pyannote/speaker-diarization-community-1`, the same model
+    # the pyannote backend uses by default).
     diar_model: str | None = None
+    # What writes the text. Alignment and diarization are the same for all,
+    # so every word keeps its speaker. AMI bench (docs/bench/results.tsv),
+    # WER / WER on content words / speed vs turbo:
+    #   "qwen3" (default): Qwen3-ASR 1.7B. 18.3% / 19.3%, ~60% slower; with
+    #       the people catalog as context it also spells more names right.
+    #   "whisper": the `model` above. turbo: 23.2% / 20.6%.
+    #   "parakeet": Parakeet TDT 0.6B v3. 20.3% / 20.8%, ~25% slower.
+    # qwen3 and parakeet fall back to Whisper by themselves when their venv
+    # is missing, they fail, or the language is not one of theirs.
+    asr: str = "qwen3"
+    # Python of the qwen3/parakeet venv. Empty = $JARVIS_ASR_PYTHON, then
+    # /opt/<asr>-venv (Docker image), then ~/.local/share/jarvis/<asr>-venv.
+    asr_python: str = ""
     # Env variable holding the HF token (same as pyannote).
     hf_token_env: str = "HF_TOKEN"
     # Subprocess timeout (seconds). Audios >2h may need more.

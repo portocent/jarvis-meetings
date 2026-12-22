@@ -80,6 +80,9 @@ def main() -> None:
     correct_at_080 = 0
     fired_at_080 = 0
     wrong_examples: list[str] = []
+    # (best_score, margin over the second-best PERSON, correct?) per sample,
+    # to see whether anarlog's "unique best by a margin" rule would help.
+    scored: list[tuple[float, float, bool]] = []
     for held in sorted(set(s for s, _, _ in samples)):
         # Build centroids from all OTHER sessions (running mean of unit vecs).
         acc: dict[str, np.ndarray] = defaultdict(lambda: None)
@@ -101,13 +104,13 @@ def main() -> None:
                 # This person ONLY appears in the held-out session → can't be
                 # recognized by definition; skip from the accuracy denominator.
                 continue
-            best_slug, best_score = None, -1.0
-            for cand, c in centroids.items():
-                sc = cosine(vec, c)
-                if sc > best_score:
-                    best_score, best_slug = sc, cand
+            ranked = sorted(((cosine(vec, c), cand) for cand, c in centroids.items()),
+                            reverse=True)
+            best_score, best_slug = ranked[0]
+            second = ranked[1][0] if len(ranked) > 1 else -1.0
             total += 1
             ok = best_slug == slug
+            scored.append((best_score, best_score - second, ok))
             top1 += int(ok)
             if best_score >= vcfg.threshold:
                 fired_at_080 += 1
@@ -130,6 +133,14 @@ def main() -> None:
           f"{fired_at_080}/{total} samples, of which "
           f"{correct_at_080}/{fired_at_080 or 1} correct "
           f"({100*correct_at_080/(fired_at_080 or 1):.1f}% precision)")
+    print(f"\nMargin over the second-best person, inside the auto-write band "
+          f"(cos >= {vcfg.threshold}):")
+    print("  margin   fired   correct   wrong   precision")
+    for m in (0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.15):
+        fired = [ok for b, mg, ok in scored if b >= vcfg.threshold and mg >= m]
+        good = sum(fired)
+        print(f"  {m:5.2f}   {len(fired):5d}   {good:7d}   {len(fired) - good:5d}   "
+              f"{100 * good / (len(fired) or 1):6.1f}%")
     if wrong_examples:
         print("\nMisses (top-1 wrong):")
         print("\n".join(wrong_examples))

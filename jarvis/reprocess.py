@@ -292,6 +292,14 @@ def reprocess_session_with_whisperx(
         whisper_cfg=cfg.whisper,
         pyannote_cfg=cfg.diarize.pyannote,
     )
+    if cfg.diarize.whisperx.asr == "qwen3":
+        # With the catalog as context Qwen3-ASR spells more of your people's
+        # names right (tools/names_check.py: 40 vs 30 on 3 sessions).
+        from .people import is_unknown_label, load_people
+
+        people = load_people(cfg.paths.resolve_people_file()).values()
+        diarizer.context_names = sorted({n.strip() for p in people for n in (p.canonical, *p.aliases)
+                                         if n.strip() and not is_unknown_label(n)})
 
     result = run_whisperx_on_session_wavs(
         diarizer=diarizer,
@@ -331,6 +339,7 @@ def reprocess_session_with_whisperx(
         "reprocessed_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "reprocessed_with": "whisperx",
         "model": effective_model,
+        "asr": diarizer.last_asr or f"whisper-{effective_model}",
         "device": effective_device,
         "compute_type": effective_compute,
     }
@@ -454,6 +463,7 @@ def reprocess_session_with_pyannote(
             no_speech_prob=as_float_or_none(s.get("no_speech_prob")),
             avg_logprob=as_float_or_none(s.get("avg_logprob")),
             speaker_id=s.get("speaker_id"),
+            words=s.get("words"),
         )
         for s in raw_segments
     ]

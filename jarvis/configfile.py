@@ -107,6 +107,8 @@ _WHISPERX_KEYS: dict[str, Any] = {
     "compute_type": str,
     "batch_size": int,
     "diar_model": "optional_str",
+    "asr": str,
+    "asr_python": str,
     "hf_token_env": str,
     "timeout_s": int,
     "update_check_days": int,
@@ -575,8 +577,9 @@ proper_nouns = [
 #   "gracias por ver",
 # ]
 
-# Model. Default: "large-v3". Common options: large-v3, medium, small, base.
-# model_size = "large-v3"
+# Model. Default: "large-v3-turbo" (same word error rate as large-v3 on the
+# AMI bench, about 20% faster). Common options: large-v3-turbo, large-v3, medium.
+# model_size = "large-v3-turbo"
 
 # Compute. Default: auto (cuda+float16 if a GPU is available, otherwise cpu+int8).
 # device = "auto"
@@ -629,10 +632,10 @@ proper_nouns = [
 # backend = "noop"
 
 [diarize.pyannote]
-# Hugging Face pipeline. The default is 3.1; accept its terms first:
-#   https://huggingface.co/pyannote/speaker-diarization-3.1
-#   https://huggingface.co/pyannote/segmentation-3.0
-# pipeline = "pyannote/speaker-diarization-3.1"
+# Hugging Face pipeline. The default is community-1 (the same one WhisperX
+# uses); accept its terms first:
+#   https://huggingface.co/pyannote/speaker-diarization-community-1
+# pipeline = "pyannote/speaker-diarization-community-1"
 
 # Environment variable Jarvis reads your Hugging Face token from.
 # Default: HF_TOKEN. Generate one at https://huggingface.co/settings/tokens
@@ -660,10 +663,12 @@ proper_nouns = [
 # Installed with `./scripts/setup.sh` (same venv as Jarvis since 2026-05-17).
 # Enable with --diarize whisperx or backend = "whisperx" above.
 
+# asr = "qwen3"                # text model: "qwen3" (default, fewer errors), "whisper" (faster) or "parakeet"
+# asr_python = ""              # empty = $JARVIS_ASR_PYTHON, /opt/<asr>-venv, ~/.local/share/jarvis/<asr>-venv
 # python_bin = ""               # empty = sys.executable (same venv)
-# model = "auto"               # "auto" inherits whisper.model_size
+# model = "auto"               # "auto" inherits whisper.model_size (used when asr = "whisper")
 # device = "auto"              # "auto" → cuda if a GPU is available, otherwise cpu (mps not supported)
-# diar_model = "pyannote/speaker-diarization-3.1"   # optional, overrides the model
+# diar_model = "pyannote/speaker-diarization-community-1"   # optional, overrides the model
 # timeout_s = 1800
 # update_check_days = 30        # how many days between online "is there a new version?" checks
                                 # against Hugging Face for pyannote models. Within the window the

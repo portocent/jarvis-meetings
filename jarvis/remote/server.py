@@ -15,12 +15,14 @@ Security model (single user, private Tailscale network):
 from __future__ import annotations
 
 import argparse
+import datetime
 import hmac
 import json
 import os
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -324,8 +326,14 @@ class Handler(BaseHTTPRequestHandler):
         d = self.app.incoming_root(cfg) / sid
         d.mkdir(parents=True, exist_ok=True)
         part = d / f"{name}.part"
+        self._receive_body(part, n)
+        part.replace(d / name)
+        self.send_json(201, {"ok": True, "name": name, "size": n})
+
+    def _receive_body(self, dest: Path, n: int) -> None:
+        """Stream an n-byte request body to `dest` without holding it in memory."""
         left = n
-        with open(part, "wb") as f:
+        with open(dest, "wb") as f:
             while left > 0:
                 chunk = self.rfile.read(min(1 << 20, left))
                 if not chunk:
@@ -333,10 +341,8 @@ class Handler(BaseHTTPRequestHandler):
                 f.write(chunk)
                 left -= len(chunk)
         if left:
-            part.unlink(missing_ok=True)
+            dest.unlink(missing_ok=True)
             raise HttpError(400, "upload truncated")
-        part.replace(d / name)
-        self.send_json(201, {"ok": True, "name": name, "size": n})
 
     def api_commit(self, sid: str) -> None:
         check_session_id(sid)
@@ -497,6 +503,88 @@ class Handler(BaseHTTPRequestHandler):
                                priority=HIGH if action in ("set_title", "export") else 0)
         self.redirect(f"/session/{sid}")
 
+    def post_session_notes(self, sid: str) -> None:
+        """Save the user's notes for a session; the summary reads them."""
+        check_session_id(sid)
+        from ..pipelines.summarize import NOTES_SUFFIX
+        from .pipeline import _sdir
+
+        sdir = _sdir(self.app.cfg_loader(), sid)
+        if sdir is None:
+            raise HttpError(404, "session not found")
+        f = self.form()
+        notes = f.get("notes", "").replace("\r\n", "\n").strip()
+        if len(notes) > MAX_NOTES_CHARS:
+            raise HttpError(413, f"notes too long (max {MAX_NOTES_CHARS:,} characters)")
+        path = sdir / f"{sid}{NOTES_SUFFIX}"
+        if notes:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(notes + "\n", encoding="utf-8")
+            tmp.replace(path)
+        else:
+            path.unlink(missing_ok=True)
+        if f.get("resummarize"):
+            self.app.store.enqueue(sid, "summarize", requested_by="user", priority=HIGH)
+        self.redirect(f"/session/{sid}")
+
+    def post_import(self) -> None:
+        """A recording made elsewhere becomes a session (anarlog's session-ingest).
+
+        The browser sends the file as the raw body, so no multipart parsing.
+        Everyone is in one track, so it lands as `others` and gets diarized.
+        """
+        cfg = self.app.cfg_loader()
+        n = int(self.headers.get("Content-Length") or -1)
+        if n <= 0:
+            raise HttpError(411, "Content-Length required")
+        if n > self.app.settings.max_upload_bytes:
+            raise HttpError(413, "file too large")
+        free_gb = shutil.disk_usage(cfg.paths.sessions_dir).free / 1024**3
+        if free_gb < self.app.settings.min_free_gb:
+            raise HttpError(507, f"only {free_gb:.1f} GB free")
+        lang = self.query.get("lang", "")
+        if not re.fullmatch(r"[a-z]{2}", lang):
+            raise HttpError(400, "pick a language")
+        start = datetime.datetime.now()
+        for k in range(60):  # ids are per second: step past a session from the same second
+            sid = (start + datetime.timedelta(seconds=k)).strftime("session_%Y%m%d_%H%M%S")
+            target = cfg.paths.sessions_dir / sid
+            incoming = self.app.incoming_root(cfg) / sid
+            if target.exists() or self.app.store.session_origin(sid):
+                continue
+            try:
+                incoming.mkdir(parents=True)  # atomic: claims the id against a parallel import
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise HttpError(409, "no free session id: try again")
+        try:
+            upload = incoming / "upload.part"
+            self._receive_body(upload, n)
+            wav = incoming / f"{sid}.others.wav"
+            r = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(upload),
+                 "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", str(wav)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            upload.unlink(missing_ok=True)
+            if r.returncode != 0 or not wav.exists() or wav.stat().st_size <= 44:
+                raise HttpError(400, "not an audio file ffmpeg can read")
+            meta = {"meeting_title": self.query.get("title", "").strip()[:300],
+                    "language": lang, "duration_s": round((wav.stat().st_size - 44) / 32000, 1),
+                    "source": "import", "original_name": self.query.get("name", "")[:200]}
+            (incoming / f"{sid}.json").write_text(
+                json.dumps({"metadata": meta, "segments": []}, ensure_ascii=False), encoding="utf-8")
+            os.replace(incoming, target)  # same filesystem: atomic
+        except BaseException:
+            shutil.rmtree(incoming, ignore_errors=True)
+            raise
+        self.app.store.register_session(sid, "importado")
+        self.app.store.enqueue(sid, "transcribe", requested_by="user", priority=HIGH,
+                               args={"lang": lang})
+        self.send_json(201, {"url": f"/session/{sid}"})
+
     def post_voices_learn(self) -> None:
         from .tasks import GLOBAL_SID
 
@@ -621,6 +709,8 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect("/queue")
 
 
+MAX_NOTES_CHARS = 20_000
+
 ROUTES = [
     ("PUT", rf"/api/sessions/{SID}/files/([A-Za-z0-9_.]+)", Handler.api_put_file, "api"),
     ("POST", rf"/api/sessions/{SID}/commit", Handler.api_commit, "api"),
@@ -632,6 +722,8 @@ ROUTES = [
     ("GET", rf"/session/{SID}/audio/(mic|others)", Handler.web_audio, "web"),
     ("POST", rf"/session/{SID}/action", Handler.post_session_action, "post"),
     ("POST", rf"/session/{SID}/delete", Handler.post_session_delete, "post"),
+    ("POST", rf"/session/{SID}/notes", Handler.post_session_notes, "post"),
+    ("POST", r"/import", Handler.post_import, "post"),
     ("GET", r"/queue", Handler.web_queue, "web"),
     ("POST", r"/queue/(pause|resume)", Handler.post_queue, "post"),
     ("POST", r"/jobs/(\d+)/(cancel|up|down)", Handler.post_job, "post"),

@@ -1,0 +1,15 @@
+date	commit	label	data	meetings	ref_words	WER	DER	WDER	audio_min	runner_s	rtfx	runner_args	cWER
+2026-12-21	80167c4	anarlog pyannote-local (CPU, default config) on Jarvis's words	ami-validation-0	4	17789	-	0.1537	0.1049	0.0	0	-	rttm: /home/<usuario>/.cache/jarvis-bench/anarlog-out/ami-validation-0
+2026-12-21	80167c4-dirty	baseline: large-v3 + wav2vec2 + community-1	ami-validation-0	4	17789	0.2336	0.1350	0.1017	107.9	263	24.6	
+2026-12-21	80167c4-dirty	anarlog's best local Whisper: large-v3-turbo (fp16, not their q8)	ami-validation-0	4	17789	0.2318	0.1350	0.1042	107.9	223	29.1	--model large-v3-turbo
+2026-12-21	0fb718c-dirty	LLM word correction (anarlog transcript-patch)	ami-validation-0	4	17789	0.2331	0.1350	0.1042	0.0	44	0.0	correct: gemini-3.5-flash-lite (64 words changed)
+2026-12-21	0fb718c-dirty	LLM word correction, gemini-3.8-flash	ami-validation-0	4	17789	0.2312	0.1350	0.1044	0.0	322	0.0	correct: gemini-3.8-flash (35 words changed)
+2026-12-21	0fb718c-dirty	LLM word correction, gemini-pro-latest	ami-validation-0	4	17789	0.2312	0.1350	0.1044	0.0	210	0.0	correct: gemini-pro-latest (46 words changed)
+2026-12-21	7bdda39	Parakeet TDT 0.6B v3 (anarlog's Mac ASR) + wav2vec2 + community-1	ami-validation-0	4	17789	0.2033	0.1350	0.0985	107.9	241	26.8	--parakeet
+2026-12-21	7bdda39-dirty	large-v3 (runner default), rerun to restore hyp.json	ami-validation-0	4	17789	0.2336	0.1350	0.1017	107.9	264	24.6	
+2026-12-21	10813fb-dirty	Parakeet via the production path (runner --asr parakeet)	ami-validation-0	4	17789	0.2033	0.1350	0.0985	107.9	249	26.0	--parakeet
+2026-12-21	10813fb-dirty	large-v3-turbo (default before Parakeet)	ami-validation-0	4	17789	0.2318	0.1350	0.1042	107.9	197	32.9	--model large-v3-turbo
+2026-12-21	01b913b-dirty	Qwen3-ASR 1.7B + wav2vec2 + community-1	ami-validation-0	4	17789	0.1828	0.1350	0.1005	107.9	283	22.9	--asr qwen3
+2026-12-21	01b913b-dirty	turbo (rescored with cWER)	ami-validation-0	4	17789	0.2318	0.1350	0.1042	107.9	0	-	score: hyp.turbo.json	0.2060
+2026-12-21	01b913b-dirty	parakeet (rescored with cWER)	ami-validation-0	4	17789	0.2033	0.1350	0.0985	107.9	0	-	score: hyp.parakeet.json	0.2080
+2026-12-21	01b913b-dirty	qwen3 (rescored with cWER)	ami-validation-0	4	17789	0.1828	0.1350	0.1005	107.9	0	-	score: hyp.qwen3.json	0.1925

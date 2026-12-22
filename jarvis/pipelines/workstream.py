@@ -49,6 +49,51 @@ def workstream_catalog(workstreams_dir: Path) -> dict[str, str]:
     return out
 
 
+# A hub's own summary instructions: a "## Summary instructions" (or
+# "## Instrucciones de resumen") section in its hand-written header.
+_INSTRUCTIONS_RE = re.compile(
+    r"^##+[ \t]*(?:summary instructions|instrucciones de resumen)[ \t]*\n(.*?)(?=^#|\Z)",
+    re.I | re.M | re.S,
+)
+
+
+def hub_summary_instructions(hub_text: str) -> str:
+    head = hub_text.split("<!-- jarvis:managed:start:meetings -->")[0]
+    m = _INSTRUCTIONS_RE.search(head)
+    return m.group(1).strip()[:4000] if m else ""
+
+
+def workstream_instructions(cfg: Config, session_dir: Path, session_id: str) -> tuple[str, str]:
+    """(workstream, its summary instructions) when known BEFORE the summary.
+
+    Known = set on the session, or inherited from an earlier meeting with the
+    same title. A brand-new meeting gets its workstream only after the summary,
+    so its first summary has no instructions.
+    shortcut: no re-summary after auto-assigning a hub; add one if first summaries of new series matter.
+    Never raises: ("", "") on any problem.
+    """
+    if not (cfg.export.obsidian.enabled and cfg.export.obsidian.vault_path):
+        return "", ""
+    try:
+        from ..export_obsidian import resolve_paths
+        from ..obsidian.index import _load_meeting_index
+
+        paths = resolve_paths(cfg)
+        meta = json.loads((session_dir / f"{session_id}.json").read_text(encoding="utf-8"))
+        name = str((meta.get("metadata") or {}).get("workstream") or "").strip()
+        if not name:
+            refs = _load_meeting_index(cfg.paths.sessions_dir, cfg.paths.resolve_people_file(),
+                                       paths.meetings_dir, also={session_id})
+            ref = next((r for r in refs if r.session_id == session_id), None)
+            name = ref.workstream if ref else ""
+        hub = paths.workstreams_dir / f"{name}.md"
+        if not name or not hub.is_file():
+            return name, ""
+        return name, hub_summary_instructions(hub.read_text(encoding="utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001
+        return "", ""
+
+
 def pick_workstream(
     client: LLMClient,
     catalog: dict[str, str],

@@ -15,7 +15,7 @@ Design:
 Contract for future implementations:
     class PyannoteDiarizer(Diarizer):
         def diarize(self, audio_path, segments, speaker_role="others"):
-            # 1. Load the pyannote/speaker-diarization-3.1 pipeline
+            # 1. Load the pyannote/speaker-diarization-community-1 pipeline
             # 2. Run it on audio_path → list of (start, end, label)
             # 3. For each segment with speaker == speaker_role:
             #      - find the label with the greatest overlap in [start, end]

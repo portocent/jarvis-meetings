@@ -131,9 +131,11 @@ fi
 # JARVIS_LOCAL=1 forces the old all-local flow (uses the GPU outside the queue).
 REMOTE=0
 # PYTHONPATH: the hotkey runs this from $HOME and the venv may not install
-# the `jarvis` package, so make the repo importable for this check.
+# the `jarvis` package, so make the repo importable for this check. -P keeps
+# the current directory off sys.path: a stray ~/jarvis.py would shadow the
+# package, the check would fail silently and the recording would go local.
 if [[ "${JARVIS_LOCAL:-0}" != "1" && -x "$PYBIN" ]] \
-    && PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYBIN" -c "
+    && PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}" "$PYBIN" -P -c "
 import sys
 from jarvis.remote.settings import _section
 sys.exit(0 if _section('client', None).get('server_url') else 1)

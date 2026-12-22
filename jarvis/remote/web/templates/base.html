@@ -19,6 +19,7 @@
   </nav>
   <div class="qstate">
     {% if paused %}<span class="chip failed">cola en pausa</span>{% endif %}
+    {% if gpu_wait %}<span class="chip queued" title="Otro programa usa la GPU. Las transcripciones empiezan cuando se libere; el resto de pasos sigue.">GPU ocupada · {{ gpu_wait }}</span>{% endif %}
     {% if running %}<span class="chip running">▶ {{ ACTION_LABEL.get(running.action, running.action) }} · {{ running.started_at|elapsed }}</span>{% endif %}
     {% if n_queued %}<span class="chip queued">{{ n_queued }} en cola</span>{% endif %}
   </div>

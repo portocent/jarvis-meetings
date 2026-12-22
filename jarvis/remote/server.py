@@ -105,7 +105,8 @@ class App:
             print(f"♻️  {len(recovered)} interrupted job(s) back in the queue: {recovered}")
         self._clean_incoming()
         self.worker = Worker(self.store, self.cfg_loader, self.logs_dir,
-                             auto_retries=self.settings.auto_retries)
+                             auto_retries=self.settings.auto_retries,
+                             gpu_min_free_gb=self.settings.gpu_min_free_gb)
         self.worker.start()
 
     def incoming_root(self, cfg: Config) -> Path:

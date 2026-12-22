@@ -28,6 +28,10 @@ class ServerSettings:
     queue_dir: Path = field(default_factory=lambda: Path.home() / "Jarvis_Queue")
     allowed_logins: list[str] = field(default_factory=list)
     min_free_gb: float = 5.0
+    # Transcriptions wait while the GPU has less free VRAM than this (another
+    # program is using it). Qwen3-ASR peaks at ~7.6 GB and halves its batch
+    # when short, so 6 is enough. 0 = never wait.
+    gpu_min_free_gb: float = 6.0
     auto_retries: int = 1
     tailscale_socket: Path = Path("/var/run/tailscale/tailscaled.sock")
     max_upload_bytes: int = 2 * 1024**3
@@ -66,7 +70,7 @@ def load_server_settings(
         s.queue_dir = _path(sec["queue_dir"])
     if "allowed_logins" in sec:
         s.allowed_logins = [str(x) for x in sec["allowed_logins"]]
-    for key in ("min_free_gb",):
+    for key in ("min_free_gb", "gpu_min_free_gb"):
         if key in sec:
             setattr(s, key, float(sec[key]))
     for key in ("auto_retries", "max_upload_bytes"):

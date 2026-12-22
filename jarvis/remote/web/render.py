@@ -91,6 +91,7 @@ class Renderer:
         ctx.setdefault("nav", "")
         return self.env.get_template(template).render(
             version=store.version(), paused=store.is_paused(),
+            gpu_wait=getattr(getattr(self.app, "worker", None), "gpu_wait", ""),
             n_queued=len(queued), running=running[0] if running else None, **ctx,
         )
 

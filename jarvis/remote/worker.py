@@ -18,10 +18,25 @@ from pathlib import Path
 
 from ..config import Config
 from .pipeline import on_job_finished
-from .store import J_CANCELLED, J_DONE, J_FAILED, Job, Store
+from .store import J_CANCELLED, J_DONE, J_FAILED, J_QUEUED, Job, Store
 from .tasks import RESULT_PREFIX
 
 KILL_GRACE_S = 10
+# Only the transcription uses the GPU; voiceid runs on CPU and the LLM is remote.
+GPU_ACTIONS = frozenset({"transcribe"})
+GPU_CHECK_S = 15
+
+
+def gpu_free_gb() -> float | None:
+    """Free VRAM of the first GPU, or None when it cannot be read (no GPU / nvidia-smi)."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout
+        return int(out.split()[0]) / 1024
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
 
 
 def _result_from_log(log: Path) -> dict:
@@ -62,6 +77,8 @@ class Worker(threading.Thread):
         poll_s: float = 1.0,
         command: Callable[[Job], list[str]] | None = None,
         on_change: Callable[[Job], None] | None = None,
+        gpu_min_free_gb: float = 0.0,
+        gpu_free: Callable[[], float | None] = gpu_free_gb,
     ) -> None:
         super().__init__(name="jarvis-worker", daemon=True)
         self.store = store
@@ -71,6 +88,10 @@ class Worker(threading.Thread):
         self.poll_s = poll_s
         self.command = command or self.default_command
         self.on_change = on_change
+        self.gpu_min_free_gb = gpu_min_free_gb
+        self.gpu_free = gpu_free
+        self.gpu_wait = ""  # why transcriptions are waiting, shown in the panel
+        self._gpu_checked_at = float("-inf")
         self._stop = threading.Event()
         logs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -87,7 +108,7 @@ class Worker(threading.Thread):
 
     def run(self) -> None:
         while not self._stop.is_set():
-            job = self.store.claim_next()
+            job = self.store.claim_next(skip=GPU_ACTIONS if self._gpu_busy() else ())
             if job is None:
                 self._stop.wait(self.poll_s)
                 continue
@@ -95,6 +116,29 @@ class Worker(threading.Thread):
                 self._run_job(job)
             except Exception as e:  # the worker must survive anything
                 self.store.finish_job(job.id, J_FAILED, error=f"worker: {e}")
+
+    def _gpu_busy(self) -> bool:
+        """True while another program leaves less than `gpu_min_free_gb` of VRAM.
+
+        Checked only when a transcription is queued, at most every GPU_CHECK_S.
+        The other steps keep running meanwhile. An unreadable GPU never blocks.
+        """
+        if self.gpu_min_free_gb <= 0 or not any(
+            j.action in GPU_ACTIONS for j in self.store.jobs(states=(J_QUEUED,), limit=500)
+        ):
+            self._gpu_checked_at = float("-inf")
+            self.gpu_wait = ""
+            return False
+        if time.monotonic() - self._gpu_checked_at >= GPU_CHECK_S:
+            self._gpu_checked_at = time.monotonic()
+            free = self.gpu_free()
+            wait = (f"{free:.1f} GB libres de {self.gpu_min_free_gb:g} GB"
+                    if free is not None and free < self.gpu_min_free_gb else "")
+            if wait != self.gpu_wait:
+                print(f"⏳ GPU busy ({wait}): transcriptions wait" if wait
+                      else "✅ GPU free: transcriptions resume", flush=True)
+            self.gpu_wait = wait
+        return bool(self.gpu_wait)
 
     def _run_job(self, job: Job) -> None:
         log = self.log_path(job.id)

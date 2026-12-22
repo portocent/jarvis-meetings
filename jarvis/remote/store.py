@@ -14,7 +14,7 @@ import datetime as _dt
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -219,20 +219,24 @@ class Store:
             )
             return int(cur.lastrowid), True
 
-    def claim_next(self) -> Job | None:
+    def claim_next(self, skip: Collection[str] = ()) -> Job | None:
         """Take the next queued job (highest priority, then oldest).
 
         None when paused, empty, or a job is already running: there is a
         single worker, so GPU work and writes to shared files never overlap.
+        Jobs whose action is in `skip` stay queued (the worker skips GPU
+        jobs while another program holds the VRAM).
         """
         with self.tx() as db:
             if db.execute("SELECT value FROM kv WHERE key='paused'").fetchone()[0] == "1":
                 return None
             if db.execute("SELECT 1 FROM jobs WHERE state=?", (J_RUNNING,)).fetchone():
                 return None
+            skip = sorted(skip)
             row = db.execute(
-                "SELECT id FROM jobs WHERE state=? ORDER BY priority DESC, id LIMIT 1",
-                (J_QUEUED,),
+                "SELECT id FROM jobs WHERE state=? AND action NOT IN "
+                f"({','.join('?' * len(skip))}) ORDER BY priority DESC, id LIMIT 1",
+                (J_QUEUED, *skip),
             ).fetchone()
             if row is None:
                 return None

@@ -121,3 +121,28 @@ def test_worker_cancel_kills_process(store, tmp_path):
         assert _wait(lambda: store.get_job(j).state == st.J_CANCELLED)
     finally:
         w.stop()
+
+
+def test_claim_can_leave_gpu_jobs_queued(store):
+    t, _ = store.enqueue(SID, "transcribe", priority=5)
+    s, _ = store.enqueue(SID, "summarize")
+    assert store.claim_next(skip={"transcribe"}).id == s
+    store.finish_job(s, st.J_DONE)
+    assert store.claim_next(skip={"transcribe"}) is None
+    assert store.claim_next().id == t
+
+
+def test_transcriptions_wait_only_while_the_gpu_is_short(store, tmp_path):
+    free = {"gb": 2.0}
+    w = Worker(store, lambda: None, tmp_path / "logs", gpu_min_free_gb=6.0,
+               gpu_free=lambda: free["gb"])
+    assert not w._gpu_busy()  # nothing for the GPU in the queue: never asks
+    store.enqueue(SID, "transcribe")
+    assert w._gpu_busy() and w.gpu_wait == "2.0 GB libres de 6 GB"
+    free["gb"] = 9.0
+    assert w._gpu_busy()  # re-read at most every GPU_CHECK_S
+    w._gpu_checked_at = float("-inf")
+    assert not w._gpu_busy() and w.gpu_wait == ""
+    free["gb"] = None  # unreadable GPU: never block
+    w._gpu_checked_at = float("-inf")
+    assert not w._gpu_busy()

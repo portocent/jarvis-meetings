@@ -2047,8 +2047,9 @@ def main() -> None:
                         f"🗣️  WhisperX: reprocessing the full session "
                         f"(mic + others) with lang='{lang}'..."
                     )
-                    from .reprocess import run_whisperx_on_session_wavs
+                    from .reprocess import run_whisperx_on_session_wavs, set_asr_context
 
+                    set_asr_context(diarizer, cfg)  # type: ignore[arg-type]
                     result = run_whisperx_on_session_wavs(
                         diarizer=diarizer,  # type: ignore[arg-type]
                         mic_wav=mic_path,

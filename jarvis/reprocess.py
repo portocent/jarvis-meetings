@@ -105,6 +105,21 @@ def _resolve_effective_whisperx_runtime(cfg: Config) -> tuple[str, str, str]:
     return model, device, compute_type
 
 
+def set_asr_context(diarizer: WhisperXDiarizer, cfg: Config) -> None:
+    """Give Qwen3-ASR the people catalog as context.
+
+    With it, Qwen3-ASR spells more of your people's names right
+    (tools/names_check.py: 40 vs 30 on 3 sessions). Whisper gets nothing.
+    """
+    if cfg.diarize.whisperx.asr != "qwen3":
+        return
+    from .people import is_unknown_label, load_people
+
+    people = load_people(cfg.paths.resolve_people_file()).values()
+    diarizer.context_names = sorted({n.strip() for p in people for n in (p.canonical, *p.aliases)
+                                     if n.strip() and not is_unknown_label(n)})
+
+
 def run_whisperx_on_session_wavs(
     diarizer: WhisperXDiarizer,
     mic_wav: Path | None,
@@ -292,14 +307,7 @@ def reprocess_session_with_whisperx(
         whisper_cfg=cfg.whisper,
         pyannote_cfg=cfg.diarize.pyannote,
     )
-    if cfg.diarize.whisperx.asr == "qwen3":
-        # With the catalog as context Qwen3-ASR spells more of your people's
-        # names right (tools/names_check.py: 40 vs 30 on 3 sessions).
-        from .people import is_unknown_label, load_people
-
-        people = load_people(cfg.paths.resolve_people_file()).values()
-        diarizer.context_names = sorted({n.strip() for p in people for n in (p.canonical, *p.aliases)
-                                         if n.strip() and not is_unknown_label(n)})
+    set_asr_context(diarizer, cfg)
 
     result = run_whisperx_on_session_wavs(
         diarizer=diarizer,

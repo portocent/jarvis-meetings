@@ -351,6 +351,8 @@ def parse_args() -> argparse.Namespace:
     # 8.5 = the two peaks measured alone on a 33-min AMI meeting (Qwen3-ASR 6.1 GiB,
     # diarization 2.35 GiB), minus this process's own CUDA context (~0.5 GiB, already
     # in use when the free VRAM is read), plus 0.5 GiB of margin. Bench 3e: -6 %.
+    # On real meetings, with the people catalog as context, Qwen3 then halves its batch
+    # to 8: ~0.5 % of the words change, AMI quality does not (bench rows "Phase 5").
     p.add_argument("--parallel-min-free-gb", type=float, default=8.5,
                    help="Diarize while the external ASR runs if this much VRAM is free (0 = never).")
     p.add_argument(

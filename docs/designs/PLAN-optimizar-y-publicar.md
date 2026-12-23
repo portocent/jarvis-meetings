@@ -2411,6 +2411,50 @@ Decide la mediana de las tres filas, como dice G2.
     8.  Desde el portátil, `jarvis-client status` llega al servidor por
         Tailscale. La siguiente reunión real aparece en Obsidian (CUJ 1).
 
+#### Notas de la implementación de la Fase 5 (2026-12-23)
+
+*   **`main` no tenía commits nuevos,** así que no hubo merge.
+*   **El bench final** (3 corridas, `8ad2abf`, sin opciones) da la misma
+    calidad que la línea base: WER 18,25 %, DER 13,50 %, WDER 10,10 %,
+    cWER 19,23 %. La mediana baja de 265 s a 231 s (−12,8 %, dispersión 1 s).
+*   **Los nombres:** `tuning` escribe 56 nombres del catálogo, como
+    `qwen3ctx`. El 40 del plan era de antes de que creciera el catálogo.
+*   **Las voces:** 107 de 111 aciertos, y 89 de 89 etiquetas automáticas
+    correctas. `main` da lo mismo con los mismos datos: el 97 del plan era
+    de antes de las últimas sesiones etiquetadas.
+*   **El servidor de prueba** (`jarvis-server:tuning`, puerto 8767,
+    `~/jarvis-test/`) procesó 3 sesiones sin errores y sin pasar a Whisper:
+    *   Dos reuniones reales reenviadas. Una llegó hasta Obsidian; la otra
+        espera etiquetas, como en producción. Los hablantes coinciden en el
+        100 % de las palabras iguales. Las palabras difieren en un 0,33 % y
+        un 0,50 %, en los dos sentidos. Las marcas de voz aplicadas y
+        sugeridas son las mismas. Los dos resúmenes cubren los mismos puntos.
+    *   **Una grabación con el cliente del worktree,** sin sonido en la
+        sala: dos sinks nulos temporales, un audio de AMI en cada uno, y una
+        fuente remapeada para el micrófono, porque el grabador no acepta un
+        monitor como micrófono. Se grabaron las dos pistas.
+*   **El segundo Ctrl+C,** un segundo después del primero, cayó durante la
+    compresión y salió por "Forced exit", con código 1. `main` hace lo
+    mismo, porque el manejador es el mismo. La sesión no se pierde: los WAV
+    quedan en la carpeta de salida, y `pack()` los comprime y los envía
+    (el agente o `push`; se comprobó con `push`). El `finally` solo cubre un
+    Ctrl+C que llega antes de que empiece el cierre. El docstring de
+    `finish_recording` decía otra cosa y se corrigió.
+*   **En reuniones reales, el modo en paralelo deja a Qwen3 sin memoria.**
+    Pasó en las 4 corridas del servidor y se repite en el host: con el
+    catálogo de personas como contexto (626 caracteres), Qwen3 parte su lote
+    a 8. En AMI no pasaba, porque allí no hay contexto.
+    *   **Cambia palabras:** el 0,45 % frente a la corrida en serie, que es
+        determinista (dos corridas en serie dan lo mismo).
+    *   **No empeora la calidad:** en AMI, con el lote fijo en 8, WER
+        18,24 %, DER 13,50 %, WDER 10,14 %, cWER 19,21 % (fila "Phase 5").
+    *   **Sigue siendo más rápido:** el runner tarda un 21 % y un 14 % menos
+        que producción en las dos reuniones reenviadas.
+    *   Por eso el modo en paralelo se queda. El comentario del umbral lo
+        dice.
+*   **Falta el paso 6:** mezclar en `main`, el `.env` de producción y
+    reconstruir producción.
+
 ### Fase 6 — Publicar
 
 #### Fuera del repo

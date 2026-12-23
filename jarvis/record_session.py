@@ -1013,7 +1013,9 @@ def run_recording(run: RecordingRun) -> None:
 
 
 def finish_recording(run: RecordingRun) -> None:
-    """Close the session. Runs from `finally`, so a second Ctrl+C still closes it."""
+    """Close the session. Runs from `finally`, so a Ctrl+C that lands before it starts
+    still closes it. One during the close aborts it ("Forced exit"); in client mode
+    the WAVs stay in the outbox, and `pack()` (the agent or `push`) sends them later."""
     args = run.args
     cfg = run.cfg
     session_id = run.session_id

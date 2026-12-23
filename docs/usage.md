@@ -307,11 +307,14 @@ Ctrl+C while paused stops as usual.
   and `--recover-transcribe` join the parts before sending or
   transcribing.
 
-A key next to `SUPER+R` (record) on Omarchy, in `~/.config/hypr/bindings.conf`:
+A key next to `SUPER+R` (record) on Omarchy, in `~/.config/hypr/bindings.lua`:
 
-```ini
-bindd = SUPER ALT, R, Jarvis pause or resume, exec, ~/.local/bin/jarvis-record pause
+```lua
+o.bind("SUPER + ALT + R", "Jarvis pause or resume", "~/.local/bin/jarvis-record pause")
 ```
+
+(Older Omarchy, `bindings.conf`:
+`bindd = SUPER ALT, R, Jarvis pause or resume, exec, ~/.local/bin/jarvis-record pause`.)
 
 On macOS, bind `jarvis-record-macos pause` in skhd or Raycast.
 

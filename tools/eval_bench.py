@@ -470,7 +470,7 @@ def cmd_correct(args: argparse.Namespace) -> None:
         fixed, n = correct_words(client, [w["word"] for w in slots], language="English", workers=16,
                                  printer=lambda m: print(m, flush=True))
         changed, total = changed + n, total + len(slots)
-        for w, text in zip(slots, fixed):
+        for w, text in zip(slots, fixed, strict=True):
             w["word"] = text
         turns = [tuple(t) for t in payload["diarization"]]
         score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,

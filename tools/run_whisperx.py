@@ -356,10 +356,9 @@ EXTERNAL_ASR = {
 def run_external_asr(args, out_json: Path) -> Path | None:
     """Text segments from Parakeet or Qwen3-ASR, or None so the caller uses Whisper."""
     import glob
+    import importlib.util
     import site
     import subprocess
-
-    import importlib.util
 
     script, _, langs, module = EXTERNAL_ASR[args.asr]
     if args.lang not in langs:

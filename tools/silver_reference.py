@@ -122,7 +122,7 @@ def main() -> None:
         audio = d / "others.wav"
         duration = (audio.stat().st_size - 44) / 32000  # 16 kHz mono PCM16
         cuts = cut_points(spans, duration)
-        pieces = list(zip(cuts[:-1], cuts[1:]))
+        pieces = list(zip(cuts[:-1], cuts[1:], strict=True))
 
         refs: dict[str, list[list[str]]] = {}
         if ref:
@@ -132,7 +132,7 @@ def main() -> None:
             got = json.loads(cache.read_text()) if cache.exists() else {}
             if got.get("cuts") != cuts:
                 with ThreadPoolExecutor(8) as pool:
-                    texts = list(pool.map(lambda p: transcribe(audio, p[0], p[1], model, a.lang),
+                    texts = list(pool.map(lambda p, audio=audio, model=model: transcribe(audio, p[0], p[1], model, a.lang),
                                           pieces))
                 got = {"cuts": cuts, "texts": texts}
                 cache.write_text(json.dumps(got, ensure_ascii=False))
@@ -144,7 +144,7 @@ def main() -> None:
             for sname, spieces in systems.items():
                 if sname == rname:
                     continue
-                e = sum(align(r, h)[0] for r, h in zip(rpieces, spieces))
+                e = sum(align(r, h)[0] for r, h in zip(rpieces, spieces, strict=True))
                 n = sum(len(r) for r in rpieces)
                 tot = errors.setdefault((sname, rname), [0, 0])
                 tot[0] += e

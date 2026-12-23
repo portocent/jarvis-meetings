@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from ..llm import LLMClient
 from .retries import complete_with_transient_backoff
@@ -114,7 +114,7 @@ def correct_words(
     starts = range(0, len(words), chunk)
     # Chunks are independent: parallel calls turn minutes into seconds.
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for start, fixes in zip(starts, pool.map(fix, starts)):
+        for start, fixes in zip(starts, pool.map(fix, starts), strict=True):
             for i, text in fixes.items():
                 if out[start + i] != text:
                     out[start + i] = text

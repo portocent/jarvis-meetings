@@ -141,3 +141,16 @@ def merge_darwin_dyld_for_subprocess(env: dict[str, str]) -> dict[str, str]:
                 merged.append(p)
         out[key] = ":".join(merged)
     return out
+
+
+def hf_hub_cache_dir() -> Path:
+    """The Hugging Face hub cache folder, in `huggingface_hub`'s own order.
+
+    Not imported from `huggingface_hub`: importing it early freezes
+    `HF_HUB_OFFLINE` before the runner decides whether to go online.
+    """
+    if os.environ.get("HF_HUB_CACHE"):
+        return Path(os.environ["HF_HUB_CACHE"]).expanduser()
+    if os.environ.get("HF_HOME"):
+        return Path(os.environ["HF_HOME"]).expanduser() / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"

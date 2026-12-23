@@ -385,9 +385,8 @@ def check_hf_models_accessible(quick: bool) -> CheckResult:
             (
                 "from huggingface_hub import HfApi; "
                 "api = HfApi(); "
-                "models = ['pyannote/segmentation-3.0', "
-                "'pyannote/speaker-diarization-3.1', "
-                "'pyannote/speaker-diarization-community-1']; "
+                "models = ['pyannote/speaker-diarization-community-1', "
+                "'pyannote/embedding']; "
                 "results = []; "
                 "from huggingface_hub.errors import GatedRepoError, HfHubHTTPError; "
                 "import os; "

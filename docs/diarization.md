@@ -9,11 +9,13 @@ so it doesn't affect live transcription.
 
 ### Setup (one-time)
 
-1. **Accept the terms of use** on Hugging Face. There are 3 gated repos
+1. **Accept the terms of use** on Hugging Face. There are 2 gated repos
    (free, they only ask for your name for usage tracking):
    - <https://huggingface.co/pyannote/speaker-diarization-community-1>
-   - <https://huggingface.co/pyannote/segmentation-3.0>
    - <https://huggingface.co/pyannote/embedding> (voice fingerprints)
+
+   Another pipeline in `diar_model`, such as `speaker-diarization-3.1`, also
+   needs its own terms and those of `pyannote/segmentation-3.0`.
 
 2. **Generate an access token** at
    <https://huggingface.co/settings/tokens> (the *read* role is enough).

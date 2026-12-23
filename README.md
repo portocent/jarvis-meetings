@@ -58,7 +58,6 @@ $EDITOR .env                   # JARVIS_TOKEN, JARVIS_HOME (absolute), JARVIS_UI
 
 # 5. Accept the terms of the gated models (one click each, same HF account):
 #    https://hf.co/pyannote/speaker-diarization-community-1
-#    https://hf.co/pyannote/segmentation-3.0
 #    https://hf.co/pyannote/embedding
 
 # 6. Build and start.
@@ -133,8 +132,8 @@ The server downloads these from Hugging Face on first use:
 | [faster-whisper large-v3-turbo](https://hf.co/dropbox-dash/faster-whisper-large-v3-turbo) | Speech recognition (fallback) | 1.6 GB | MIT |
 | wav2vec2 English (torchaudio `WAV2VEC2_ASR_BASE_960H`) | Word timings, English | 0.4 GB | MIT |
 | wav2vec2 VoxPopuli (torchaudio, Spanish, French, German, Italian) | Word timings, those languages | 0.4 GB each | **CC BY-NC 4.0: non-commercial use only** |
-| [pyannote speaker-diarization-community-1](https://hf.co/pyannote/speaker-diarization-community-1) | Who spoke when | 0.1 GB | CC BY 4.0 (gated) |
-| [pyannote segmentation-3.0](https://hf.co/pyannote/segmentation-3.0), [pyannote embedding](https://hf.co/pyannote/embedding) | Diarization parts, voice fingerprints | small | MIT (gated) |
+| [pyannote speaker-diarization-community-1](https://hf.co/pyannote/speaker-diarization-community-1) | Who spoke when | 32 MB | CC BY 4.0 (gated) |
+| [pyannote embedding](https://hf.co/pyannote/embedding) | Voice fingerprints | 92 MB | MIT (gated) |
 
 Jarvis's own code is under the [MIT license](LICENSE).
 

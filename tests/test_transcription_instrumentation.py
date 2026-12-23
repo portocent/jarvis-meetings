@@ -648,3 +648,58 @@ class TestQwen3GetsTheNamesAsContext:
         with patch("subprocess.run", fake_run):
             assert run_whisperx.run_external_asr(args, out) == out
         assert seen["cmd"][0] == sys.executable
+
+
+class TestModelCacheAndWhisperFallback:
+    """3a: the HF cache follows HF_HUB_CACHE / HF_HOME, and the Whisper
+    fallback counts among the models an offline run needs."""
+
+    def test_hf_hub_cache_dir_order(self, monkeypatch, tmp_path):
+        from jarvis.runtime_env import hf_hub_cache_dir
+
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+        monkeypatch.delenv("HF_HOME", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        assert hf_hub_cache_dir() == tmp_path / ".cache" / "huggingface" / "hub"
+        monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+        assert hf_hub_cache_dir() == tmp_path / "hf" / "hub"
+        monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub2"))
+        assert hf_hub_cache_dir() == tmp_path / "hub2"
+
+    def test_required_repos(self):
+        import argparse
+
+        import run_whisperx
+
+        def repos(diar, model):
+            return run_whisperx._required_repos(argparse.Namespace(diar_model=diar, model=model))
+
+        # community-1 is self-contained: no segmentation-3.0, which is never cached.
+        assert repos(None, "large-v3-turbo") == [
+            "pyannote/speaker-diarization-community-1",
+            "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        ]
+        assert repos("pyannote/speaker-diarization-3.1", "nope") == [
+            "pyannote/segmentation-3.0", "pyannote/speaker-diarization-3.1",
+        ]
+
+    def test_whisper_repos_match_faster_whisper(self):
+        utils = pytest.importorskip("faster_whisper.utils")
+        import run_whisperx
+
+        for name, repo in run_whisperx.WHISPER_REPOS.items():
+            assert utils._MODELS[name] == repo
+
+    def test_prefetch_downloads_only_when_missing(self, monkeypatch):
+        utils = pytest.importorskip("faster_whisper.utils")
+        import run_whisperx
+
+        calls: list[str] = []
+        monkeypatch.setattr(utils, "download_model", lambda m: calls.append(m))
+        monkeypatch.setattr(run_whisperx, "_is_repo_cached", lambda r: True)
+        run_whisperx._prefetch_whisper("large-v3-turbo")
+        assert calls == []
+        monkeypatch.setattr(run_whisperx, "_is_repo_cached", lambda r: False)
+        run_whisperx._prefetch_whisper("large-v3-turbo")
+        run_whisperx._prefetch_whisper("some-local-model")  # unknown: never downloaded
+        assert calls == ["large-v3-turbo"]

@@ -66,7 +66,6 @@ You have to accept the terms of use (free, one click each) for the
 are missing**, but the full list is:
 
 - https://hf.co/pyannote/speaker-diarization-community-1
-- https://hf.co/pyannote/segmentation-3.0
 - https://hf.co/pyannote/embedding (voice fingerprints)
 
 ### Essential commands

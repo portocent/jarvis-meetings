@@ -154,9 +154,8 @@ echo "  1. Export HF_TOKEN if you're going to use diarization:"
 echo "       export HF_TOKEN=hf_xxx   # https://hf.co/settings/tokens"
 echo
 echo "  2. Accept the pyannote model terms (free, 1 click each):"
-echo "       https://hf.co/pyannote/segmentation-3.0"
-echo "       https://hf.co/pyannote/speaker-diarization-3.1"
 echo "       https://hf.co/pyannote/speaker-diarization-community-1"
+echo "       https://hf.co/pyannote/embedding"
 echo
 echo "  3. Validate the install:"
 echo "       .venv/bin/python tools/doctor.py"

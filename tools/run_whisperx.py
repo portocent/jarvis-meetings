@@ -53,6 +53,11 @@ import time
 from pathlib import Path
 from typing import NoReturn
 
+_REPO = Path(__file__).resolve().parent.parent
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+from jarvis.runtime_env import hf_hub_cache_dir  # noqa: E402
+
 # WhisperX and heavy deps are imported after parsing so that `--help`
 # is instant and argv errors are reported before loading torch.
 
@@ -138,25 +143,54 @@ def _budget_hotwords(raw: str) -> str:
 _LAST_CHECK_FILE = Path.home() / ".cache" / "jarvis" / "hf_last_check.json"
 
 
-def _required_pyannote_repos(diar_model: str | None) -> list[str]:
-    """Repos that pyannote/WhisperX will load at runtime.
+COMMUNITY_1 = "pyannote/speaker-diarization-community-1"
 
-    The diarization pipeline composes a segmentation model and an embedder
-    inside its config; the safest minimal set to track for cache freshness
-    is the top-level pipeline plus the segmentation model that every
-    pyannote 3.x pipeline pulls in transitively.
+# faster-whisper's names → their HF repos (as in faster_whisper.utils._MODELS,
+# which a test checks). Kept here because importing faster_whisper this early
+# would import huggingface_hub and freeze HF_HUB_OFFLINE.
+WHISPER_REPOS = {
+    "large-v3-turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "turbo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+    "medium": "Systran/faster-whisper-medium",
+}
+
+
+def _required_repos(args: argparse.Namespace) -> list[str]:
+    """HF repos this run may load: the diarization pipeline, and the Whisper
+    model, which the Qwen3 path loads only as a fallback, so it must already
+    be cached when the run is offline.
+
+    community-1 bundles its segmentation and embedding models; the 3.x
+    pipelines pull in segmentation-3.0.
     """
-    return [
-        "pyannote/segmentation-3.0",
-        diar_model or "pyannote/speaker-diarization-community-1",
-    ]
+    pipeline = args.diar_model or COMMUNITY_1
+    repos = [pipeline] if pipeline == COMMUNITY_1 else ["pyannote/segmentation-3.0", pipeline]
+    whisper = WHISPER_REPOS.get(args.model)
+    if whisper:
+        repos.append(whisper)
+    else:
+        log(f"Whisper model {args.model!r} has no known HF repo: its cache is not checked.")
+    return repos
 
 
 def _hf_cache_dir_for(repo_id: str) -> Path:
     """Local cache directory `huggingface_hub` uses for a given repo."""
-    return Path.home() / ".cache" / "huggingface" / "hub" / (
-        f"models--{repo_id.replace('/', '--')}"
-    )
+    return hf_hub_cache_dir() / f"models--{repo_id.replace('/', '--')}"
+
+
+def _prefetch_whisper(model: str) -> None:
+    """Download the Whisper model now if this online run lacks it, so a later
+    offline run can still fall back to it. A failure only logs."""
+    repo = WHISPER_REPOS.get(model)
+    if not repo or _is_repo_cached(repo):
+        return
+    log(f"downloading the Whisper fallback ({repo}) for offline runs...")
+    try:
+        from faster_whisper.utils import download_model
+
+        download_model(model)
+    except Exception as e:  # the run itself does not need it
+        warn(f"could not download {repo}: {type(e).__name__}: {e}")
 
 
 def _is_repo_cached(repo_id: str) -> bool:
@@ -176,7 +210,7 @@ def _is_repo_cached(repo_id: str) -> bool:
 def _has_pyannote_cache() -> bool:
     """Backwards-compatible heuristic kept for the early `die()` message:
     do we have any pyannote model on disk to fall back to?"""
-    hub = Path.home() / ".cache" / "huggingface" / "hub"
+    hub = hf_hub_cache_dir()
     if not hub.is_dir():
         return False
     try:
@@ -421,14 +455,14 @@ def main() -> None:
     #                          log a one-liner so the user can audit.
     #         token absent   → same as above (offline is the default anyway).
     hf_token = os.environ.get(args.hf_token_env) or None
-    repos_needed = _required_pyannote_repos(args.diar_model)
+    repos_needed = _required_repos(args)
     need_online, online_reason = _should_go_online(repos_needed, args.update_check_days)
 
     if need_online and not hf_token:
         if not _has_pyannote_cache():
             die(
                 f"Missing the Hugging Face token in ${args.hf_token_env} "
-                f"and no pyannote models cached in ~/.cache/huggingface/. "
+                f"and no pyannote models cached in {hf_hub_cache_dir()}. "
                 f"Set the token once (see README) or run `huggingface-cli login` "
                 f"so the gated pyannote pipelines can download."
             )
@@ -453,10 +487,7 @@ def main() -> None:
         effective_threads = 0
 
     # torchcodec (pyannote, transitive) must find Homebrew FFmpeg *.dylib on macOS.
-    _repo = Path(__file__).resolve().parent.parent
-    if str(_repo) not in sys.path:
-        sys.path.insert(0, str(_repo))
-    from jarvis.runtime_env import apply_darwin_dyld_for_torchcodec  # noqa: E402
+    from jarvis.runtime_env import apply_darwin_dyld_for_torchcodec
 
     apply_darwin_dyld_for_torchcodec()
 
@@ -638,6 +669,7 @@ def main() -> None:
     # on the offline fallback path, because there we never actually verified
     # against HF.
     if went_online:
+        _prefetch_whisper(args.model)
         _record_successful_check(repos_needed)
 
     diar_call_kwargs: dict = {}

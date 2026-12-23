@@ -130,7 +130,7 @@ class PyannoteDiarizer(Diarizer):
                 raise RuntimeError(
                     f"Could not load `{self.cfg.pipeline}`. "
                     f"Verify that you accepted its terms of use on its "
-                    f"Hugging Face page (and those of `pyannote/segmentation-3.0`). "
+                    f"Hugging Face page. "
                     f"Original error: {e}"
                 ) from e
         if pipeline is None:

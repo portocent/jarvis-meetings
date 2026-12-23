@@ -486,7 +486,7 @@ class WhisperXDiarizer(Diarizer):
                 "\n   → Likely cause: missing/invalid Hugging Face token.\n"
                 "     Check `echo $HF_TOKEN` and acceptance of terms at:\n"
                 "       https://hf.co/pyannote/speaker-diarization-community-1\n"
-                "       https://hf.co/pyannote/segmentation-3.0"
+                "       https://hf.co/pyannote/embedding"
             )
         if "no module" in low or "modulenotfound" in low:
             return (

@@ -251,7 +251,7 @@ def analyze_names(sessions: list[Session], catalog: dict[str, str]) -> list[Name
     """Per-participant spelling accuracy from recurring transcript variants.
 
     Edit distance alone is useless here: "this" is 2 edits from "chas",
-    "item" is 1 from "anton", "said" is 1 from "raid". A variant is only
+    "said" is 1 from "raid". A variant is only
     counted when it clears three filters that a real mis-hearing passes and
     an ordinary English word does not:
 
@@ -264,8 +264,8 @@ def analyze_names(sessions: list[Session], catalog: dict[str, str]) -> list[Name
     Filter 3 is normalized per session on purpose. A raw count ratio breaks
     for people present in most meetings (Gonzalo: 88 of 148 sessions), where
     every common word trivially clears it. Dividing by the number of
-    eligible sessions on each side is what keeps "taking" out of "Tilling"
-    while keeping "raul" in "Ruiz".
+    eligible sessions on each side is what keeps "telling" out of "Tilling"
+    while keeping "ruis" in "Ruiz".
 
     This makes the metric self-supervised: no dictionary, no hand
     transcription. The output is still a candidate list, not a verdict.

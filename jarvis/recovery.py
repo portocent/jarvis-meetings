@@ -30,6 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .capture import join_parts
 from .config import Config
 from .storage import SessionWriter
 from .transcribe import Transcriber, make_master_chunk, stream_is_silent
@@ -110,6 +111,7 @@ def retranscribe_session(
     Returns the `writer.finalize()` outputs ({kind: path}).
     """
     session_id = session_dir.name
+    join_parts(session_dir, session_id)  # a recording that crashed after a pause
     masters: dict[str, Path] = {}
     mic = session_dir / f"{session_id}.mic.wav"
     others = session_dir / f"{session_id}.others.wav"

@@ -8,6 +8,9 @@ Two ways to mark an important moment during the session:
   2. A line written to a FIFO (with optional label, recommended for WM shortcuts).
        echo "key decision about the rollout" > /tmp/jarvis.fifo
 
+It also takes the pause commands: SIGUSR2 pauses or resumes, and the FIFO
+lines `/pause` and `/resume` do one or the other (`jarvis-record pause`).
+
 The FIFO only exists while Jarvis is active and is removed on shutdown.
 """
 
@@ -29,8 +32,10 @@ class BookmarkListener:
         on_bookmark: Callable[[str], None],
         printer: Callable[[str], None],
         fifo_path: Path = FIFO_DEFAULT,
+        on_command: Callable[[str], None] | None = None,
     ) -> None:
         self.on_bookmark = on_bookmark
+        self.on_command = on_command  # "pause" | "resume" | "toggle"
         self.printer = printer
         self.fifo_path = fifo_path
         self._thread: Thread | None = None
@@ -44,6 +49,8 @@ class BookmarkListener:
         # SIGUSR1 signal: bookmark without label.
         try:
             signal.signal(signal.SIGUSR1, self._handle_signal)
+            if self.on_command is not None:
+                signal.signal(signal.SIGUSR2, lambda *_: self.on_command("toggle"))
         except (AttributeError, ValueError):
             pass
 
@@ -117,6 +124,9 @@ class BookmarkListener:
                         self._running = False
                         break
                     if not label:
+                        continue
+                    if self.on_command is not None and label in ("/pause", "/resume"):
+                        self.on_command(label[1:])
                         continue
                     self.on_bookmark(label)
                     self.printer(f"🔖 Bookmark: {label}")

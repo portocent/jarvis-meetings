@@ -4,7 +4,9 @@ diarize, finalize, hand off or summarize)."""
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime
+import os
 import platform
 import signal
 import sys
@@ -16,7 +18,7 @@ from threading import Thread
 from typing import Any
 
 from .bookmarks import BookmarkListener
-from .capture import DualCapture
+from .capture import DualCapture, join_parts, recorded_seconds
 from .commands import apply_llm_preset
 from .config import (
     Config,
@@ -699,6 +701,15 @@ class RecordingRun:
     output_switcher: Any
     device_preview: Any
     ctype_preview: Any
+    make_capture: Any = None  # (part, offset_s) -> a new DualCapture, to resume after a pause
+    part: int = 1
+
+
+def recorded_s(stats: dict) -> float:
+    """Seconds of audio recorded so far: pauses are not recorded."""
+    if stats["paused_at"] is not None:
+        return stats["paused_offset_s"]
+    return stats["part_offset_s"] + time.monotonic() - stats["part_started"]
 
 
 def prepare_recording(args: argparse.Namespace, cfg: Config, resolved: Path | None,
@@ -771,6 +782,11 @@ def prepare_recording(args: argparse.Namespace, cfg: Config, resolved: Path | No
         "transcriber": None,
         "capture": None,
         "mode": args.mode,
+        "paused_at": None,       # monotonic time of the pause, while paused
+        "paused_s": 0.0,
+        "part_offset_s": 0.0,    # where the current part starts in the joined audio
+        "part_started": time.monotonic(),
+        "paused_offset_s": 0.0,  # while paused: where the next part will start
     }
 
     def _status_line() -> str:
@@ -796,6 +812,10 @@ def prepare_recording(args: argparse.Namespace, cfg: Config, resolved: Path | No
                     levels = " │ lvl " + " ".join(parts)
             except Exception:
                 pass
+        if state_stats["paused_at"] is not None:
+            p = int(time.monotonic() - state_stats["paused_at"])
+            return (f"\033[2m⏸️  PAUSED for {p // 60:02d}:{p % 60:02d} — nothing is recorded"
+                    f" (jarvis-record pause to resume)\033[0m")
         return (
             f"\033[2m🔴 {h:02d}:{m:02d}:{sec:02d}\033[0m │ "
             f"q={q} │ segs={s['total']} (you={s['you']}, others={s['others']}) │ "
@@ -877,20 +897,27 @@ def prepare_recording(args: argparse.Namespace, cfg: Config, resolved: Path | No
             msg + (" — is the call routed to this device?" if dev else ""),
         )
 
-    capture = DualCapture(
-        sources=sources,
-        audio_cfg=cfg.audio,
-        session_dir=session_dir,
-        session_id=session_id,
-        temp_dir=cfg.paths.temp_dir,
-        on_chunk=transcriber.submit if transcriber is not None else (lambda _chunk: None),
-        chunking=(args.mode == "batch" and not skip_live),
-        enable_mic=enable_mic,
-        enable_system=enable_system,
-        on_dead_stream=_on_dead_stream if enable_system else None,
-    )
+    def make_capture(part: int, offset_s: float) -> DualCapture:
+        def on_chunk(chunk) -> None:
+            if transcriber is not None:  # a later part's times start where the audio so far ends
+                transcriber.submit(dataclasses.replace(chunk, offset_s=chunk.offset_s + offset_s))
+        return DualCapture(
+            sources=sources,
+            audio_cfg=cfg.audio,
+            session_dir=session_dir,
+            session_id=session_id,
+            temp_dir=cfg.paths.temp_dir,
+            on_chunk=on_chunk,
+            chunking=(args.mode == "batch" and not skip_live),
+            enable_mic=enable_mic,
+            enable_system=enable_system,
+            on_dead_stream=_on_dead_stream if enable_system else None,
+            part=part,
+        )
 
-    state = {"running": True}
+    capture = make_capture(1, 0.0)
+
+    state: dict[str, Any] = {"running": True, "paused": False, "request": None}
 
     def handler(signum, frame):
         if not state["running"]:
@@ -907,7 +934,7 @@ def prepare_recording(args: argparse.Namespace, cfg: Config, resolved: Path | No
 
     if transcriber is not None:
         transcriber.start()
-    state_stats["started_monotonic"] = time.monotonic()
+    state_stats["started_monotonic"] = state_stats["part_started"] = time.monotonic()
     output_switcher = _make_output_switcher(cfg, sources, enable_system)
     try:
         output_switcher.start()
@@ -947,15 +974,15 @@ def prepare_recording(args: argparse.Namespace, cfg: Config, resolved: Path | No
         preview = ", ".join(cfg.whisper.proper_nouns[:8])
         more = "" if len(cfg.whisper.proper_nouns) <= 8 else f" (+{len(cfg.whisper.proper_nouns) - 8})"
         print(f"🏷️  Names:  {preview}{more}")
-    print("🔴 Recording... (Ctrl+C to stop)")
+    print("🔴 Recording... (Ctrl+C to stop · `jarvis-record pause` pauses and resumes)")
     display.start()
 
     def _on_bookmark(label: str) -> None:
-        offset = time.monotonic() - state_stats["started_monotonic"]
-        writer.add_bookmark(label=label, offset_s=offset)
+        writer.add_bookmark(label=label, offset_s=recorded_s(state_stats))
 
     bookmarks_listener = BookmarkListener(
-        on_bookmark=_on_bookmark, printer=printer
+        on_bookmark=_on_bookmark, printer=printer,
+        on_command=lambda cmd: state.__setitem__("request", cmd),  # the main loop acts on it
     )
     bookmarks_listener.start()
 
@@ -1003,12 +1030,71 @@ def prepare_recording(args: argparse.Namespace, cfg: Config, resolved: Path | No
                 # Don't return: keep watching in case it starts later.
 
     Thread(target=_audio_health_threads, daemon=True, name="audio-health").start()
-    return RecordingRun(args=args, cfg=cfg, session_id=session_id, session_dir=session_dir, capture=capture, writer=writer, transcriber=transcriber, printer=printer, display=display, state=state, state_stats=state_stats, dead_stream=dead_stream, bookmarks_listener=bookmarks_listener, output_switcher=output_switcher, device_preview=device_preview, ctype_preview=ctype_preview)
+    return RecordingRun(args=args, cfg=cfg, session_id=session_id, session_dir=session_dir, capture=capture, writer=writer, transcriber=transcriber, printer=printer, display=display, state=state, state_stats=state_stats, dead_stream=dead_stream, bookmarks_listener=bookmarks_listener, output_switcher=output_switcher, device_preview=device_preview, ctype_preview=ctype_preview, make_capture=make_capture)
+
+
+PAUSE_REMINDER_S = 600
+
+
+def set_paused(run: RecordingRun, request: str) -> None:
+    """Pause ("pause"), resume ("resume") or flip ("toggle") the recording.
+
+    A pause stops both ffmpeg processes, so nothing is recorded; resuming
+    starts new ones writing part files, joined to the masters at close.
+    """
+    st, stats = run.state, run.state_stats
+    want = not st["paused"] if request == "toggle" else request == "pause"
+    if want == st["paused"]:
+        return
+    if want:
+        run.capture.stop()
+        # The files, not the clock: a stop drops the ~1-3 s the noise filters hold.
+        stats["paused_offset_s"] = recorded_seconds(run.session_dir, run.session_id)
+        stats["paused_at"] = time.monotonic()
+        st["paused"] = True
+        run.printer("⏸️  Paused: nothing is recorded until you resume (`jarvis-record pause` again).")
+        _notify("Jarvis — paused", "Nothing is recorded until you resume.")
+        return
+    offset = stats["paused_offset_s"]
+    capture = run.make_capture(run.part + 1, offset)
+    try:
+        capture.start()
+    except (RuntimeError, FileNotFoundError) as e:
+        run.printer(f"❌ Could not resume, still paused: {e}")
+        _notify("Jarvis — could not resume", "Still paused. Try again, or stop the recording.")
+        return
+    paused_for = time.monotonic() - stats["paused_at"]
+    run.capture, stats["capture"], run.part = capture, capture, run.part + 1
+    stats.update(paused_at=None, paused_s=stats["paused_s"] + paused_for,
+                 part_offset_s=offset, part_started=time.monotonic())
+    st["paused"] = False
+    took = f"{paused_for:.0f} s" if paused_for < 60 else f"{paused_for / 60:.0f} min"
+    run.writer.add_bookmark(label=f"⏸️ paused {took}", offset_s=offset)
+    run.printer(f"▶️  Recording again (paused {took}).")
+    _notify("Jarvis — recording", "Recording again.")
 
 
 def run_recording(run: RecordingRun) -> None:
-    """Wait until Ctrl+C or the capture ends."""
-    while run.state["running"] and run.capture.is_alive():
+    """Wait until Ctrl+C or the capture ends; act on pause requests."""
+    touched = reminded = 0.0
+    while run.state["running"] and (run.state["paused"] or run.capture.is_alive()):
+        request, run.state["request"] = run.state["request"], None
+        if request:
+            set_paused(run, request)
+        if run.state["paused"]:
+            now = time.monotonic()
+            if now - touched >= 60:
+                # The client agent sends a session whose files stop changing for
+                # 10 min; a long pause must not look like a finished recording.
+                for p in run.capture.masters.values():
+                    if p.exists():
+                        os.utime(p)
+                touched = now
+            if now - max(reminded, run.state_stats["paused_at"]) >= PAUSE_REMINDER_S:
+                _notify("Jarvis — still paused",
+                        f"Paused for {(now - run.state_stats['paused_at']) / 60:.0f} min. "
+                        "`jarvis-record pause` resumes.")
+                reminded = now
         time.sleep(0.5)
 
 
@@ -1037,10 +1123,14 @@ def finish_recording(run: RecordingRun) -> None:
     bookmarks_listener.stop()
     display.stop()
     capture.stop()
+    duration = recorded_s(state_stats)
+    if join_parts(session_dir, session_id):
+        printer(f"🧩 Joined the {run.part} recorded parts (paused {state_stats['paused_s'] / 60:.1f} min in all).")
+        duration = recorded_seconds(session_dir, session_id)
+        writer.set_metadata(paused_s=round(state_stats["paused_s"], 1))
     # Restore the user's original system output BEFORE the (potentially
     # long) diarization/summarize post-processing.
     output_switcher.stop()
-    duration = time.monotonic() - state_stats["started_monotonic"]
 
     # Single mode without WhisperX: transcribe the masters now.
     # With WhisperX, skip this pass — the diarizer re-transcribes both
@@ -1281,7 +1371,7 @@ def finish_recording(run: RecordingRun) -> None:
         metrics_path = write_metrics(
             path=session_dir / f"{session_id}.metrics.json",
             segments=writer.segments,
-            capture_metrics=capture.metrics(),
+            capture_metrics=capture.metrics(),  # shortcut: after a pause, the last part's only; sum the parts if these are ever read
             transcriber_metrics=(
                 transcriber.metrics() if transcriber is not None else {}
             ),

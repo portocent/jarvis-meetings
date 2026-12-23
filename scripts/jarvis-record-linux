@@ -148,6 +148,20 @@ sys.exit(0 if _section('client', None).get('server_url') else 1)
     JARVIS_CMD+=(--record-only)
 fi
 
+# `jarvis-record pause`: pause the running recording, or resume it if paused
+# (SIGUSR2 to the recorder; its pid is in the recording flag, so no pattern
+# match can hit another Jarvis process).
+if [[ "${1:-}" == "pause" ]]; then
+    _st="${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/jarvis/recording.json"
+    _pid="$(grep -o '"pid": *[0-9]*' "$_st" 2>/dev/null | grep -o '[0-9]*$')"
+    if [[ -n "$_pid" ]] && grep -q '"state": *"recording"' "$_st" && kill -USR2 "$_pid" 2>/dev/null; then
+        exit 0
+    fi
+    echo "No recording to pause." >&2
+    notify-send -a Jarvis "Jarvis" "No recording to pause." 2>/dev/null
+    exit 1
+fi
+
 if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
     # ---- inner role: running inside the terminal window ----
     notify-send -a Jarvis "Recording started. Ctrl+C in the terminal to stop." 2>/dev/null || true

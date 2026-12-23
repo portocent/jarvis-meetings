@@ -80,6 +80,9 @@ def _headers(s: ClientSettings) -> dict[str, str]:
 def pack(session_dir: Path, sid: str, printer: Printer = print) -> Manifest:
     """WAV → FLAC (lossless, ~half size) + manifest. Removes the WAVs once
     the FLAC is written and verified by size."""
+    from ..capture import join_parts
+
+    join_parts(session_dir, sid)  # a recording that crashed after a pause
     for stream in ("mic", "others"):
         wav = session_dir / f"{sid}.{stream}.wav"
         flac = session_dir / f"{sid}.{stream}.flac"

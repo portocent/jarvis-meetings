@@ -225,7 +225,7 @@ Mark important moments so the LLM prioritizes them in the summary.
 ### By signal (no text)
 
 ```bash
-kill -USR1 $(pgrep -fa "python.*-m jarvis" | awk '{print $1}')
+kill -USR1 $(pgrep -f "python.* -m jarvis( |$)")
 ```
 
 ### By FIFO (with text)
@@ -246,7 +246,9 @@ Recommended integration with Hyprland.
 ```ini
 # Bookmark without label (SIGUSR1 signal to the `python -m jarvis` process).
 # No picker required; ideal to mark "this was important" in the moment.
-bind = SUPER, B, exec, pkill -USR1 -f "python.*-m jarvis"
+# The `( |$)` keeps it off `python -m jarvis.remote.client agent`, which
+# SIGUSR1 would stop.
+bind = SUPER, B, exec, pkill -USR1 -f "python.* -m jarvis( |$)"
 
 # Labeled bookmark via FIFO (walker in dmenu mode as the picker).
 # In Omarchy the browser owns SUPER+SHIFT+B, so we use SUPER+ALT+B.
@@ -266,7 +268,7 @@ If you don't use Omarchy and your launcher is different, replace
 Equivalent for sway (`~/.config/sway/config`):
 
 ```
-bindsym $mod+b exec pkill -USR1 -f "python.*-m jarvis"
+bindsym $mod+b exec pkill -USR1 -f "python.* -m jarvis( |$)"
 bindsym $mod+Alt+b exec sh -c 'label=$(printf "" | walker -d -I -p "bookmark") && [ -n "$label" ] && echo "$label" > /tmp/jarvis.fifo'
 ```
 
@@ -277,6 +279,41 @@ hyprctl reload && hyprctl configerrors
 ```
 
 If `configerrors` reports something, review the snippet and retry.
+
+## Pause and resume
+
+For a break, or a part of the meeting that must not be recorded:
+
+```bash
+jarvis-record pause    # pauses the running recording; again to resume
+```
+
+While paused, nothing is recorded: both ffmpeg processes stop. Resuming
+starts new ones, and the parts are joined into one `mic` and one `others`
+track when the recording closes, with the pause cut out. The transcript
+marks the spot with a `⏸️ paused 12 min` bookmark, and `paused_s` in the
+session JSON holds the total. The status line shows the pause, and a
+notification reminds you every 10 minutes that you are still paused.
+Ctrl+C while paused stops as usual.
+
+- **The last 1–3 seconds before a pause are lost.** The noise filters
+  hold that much audio, and ffmpeg drops it when it stops. The end of
+  every recording loses the same amount.
+- `jarvis-record pause` sends `SIGUSR2` to the recorder whose pid is in
+  the recording flag, so it never reaches another Jarvis process. From a
+  script, `echo /pause > /tmp/jarvis.fifo` and `echo /resume > /tmp/jarvis.fifo`
+  do one or the other.
+- If the recorder dies after a pause, `jarvis-client push` (client mode)
+  and `--recover-transcribe` join the parts before sending or
+  transcribing.
+
+A key next to `SUPER+R` (record) on Omarchy, in `~/.config/hypr/bindings.conf`:
+
+```ini
+bindd = SUPER ALT, R, Jarvis pause or resume, exec, ~/.local/bin/jarvis-record pause
+```
+
+On macOS, bind `jarvis-record-macos pause` in skhd or Raycast.
 
 ## Outputs
 

@@ -52,6 +52,83 @@ def write_wav(path: Path, audio_bytes: bytes, audio_cfg: AudioConfig) -> None:
         wf.writeframes(audio_bytes)
 
 
+def _pcm(path: Path) -> tuple[int, int, tuple[int, int, int]] | None:
+    """(data offset, payload bytes, (channels, sample width, rate)) of a WAV,
+    or None when it holds no audio.
+
+    Reads the payload size from the file, not the header: a WAV whose
+    ffmpeg was killed still has placeholder sizes.
+    """
+    if not path.exists() or path.stat().st_size <= 44:
+        return None
+    with wave.open(str(path), "rb") as wf:
+        fmt = (wf.getnchannels(), wf.getsampwidth(), wf.getframerate())
+    offset = StreamSilenceWatchdog._data_offset(path)
+    frame = fmt[0] * fmt[1]
+    size = path.stat().st_size - offset
+    return offset, size - size % frame, fmt
+
+
+def _pieces(session_dir: Path, session_id: str) -> list[list[Path]]:
+    """[[mic, others] of the first part, then of each later part, in order]."""
+    numbers = set()
+    for p in session_dir.glob(f"{session_id}.part*.wav"):
+        n = p.name[len(session_id) + len(".part"):].split(".")[0]
+        if n.isdigit():
+            numbers.add(int(n))
+    stems = [session_id] + [f"{session_id}.part{n}" for n in sorted(numbers)]
+    return [[session_dir / f"{s}.mic.wav", session_dir / f"{s}.others.wav"] for s in stems]
+
+
+def join_parts(session_dir: Path, session_id: str) -> int:
+    """Append the part files of a paused recording to the master WAVs.
+
+    Each part's mic and others start together, so the shorter of the two is
+    padded with silence to the longer before the next part, which keeps the
+    tracks aligned. Returns how many parts were joined (0: nothing to do).
+    """
+    pieces = _pieces(session_dir, session_id)
+    if len(pieces) == 1:
+        return 0
+    info = [[_pcm(p) for p in piece] for piece in pieces]
+    for i in (0, 1):
+        fmts = [x[i][2] for x in info if x[i] is not None]
+        if not fmts:
+            continue  # this stream was not recorded
+        master = pieces[0][i]
+        tmp = master.with_suffix(".joining.wav")
+        with wave.open(str(tmp), "wb") as out:
+            out.setnchannels(fmts[0][0])
+            out.setsampwidth(fmts[0][1])
+            out.setframerate(fmts[0][2])
+            for piece, pinfo in zip(pieces, info, strict=True):
+                own = 0
+                if pinfo[i] is not None:
+                    offset, own, _ = pinfo[i]
+                    with open(piece[i], "rb") as f:
+                        f.seek(offset)
+                        left = own
+                        while left > 0 and (block := f.read(min(left, 1 << 20))):
+                            out.writeframes(block)
+                            left -= len(block)
+                longest = max((x[1] for x in pinfo if x is not None), default=0)
+                out.writeframes(bytes(longest - own))
+        tmp.replace(master)
+    for piece in pieces[1:]:
+        for p in piece:
+            p.unlink(missing_ok=True)
+    return len(pieces) - 1
+
+
+def recorded_seconds(session_dir: Path, session_id: str) -> float:
+    """Length of the recording so far, as join_parts() lays it out."""
+    total = 0.0
+    for piece in _pieces(session_dir, session_id):
+        info = [x for x in map(_pcm, piece) if x is not None]
+        total += max((size / (fmt[0] * fmt[1] * fmt[2]) for _, size, fmt in info), default=0.0)
+    return total
+
+
 def _clip_runs(blocks: list[np.ndarray]) -> tuple[int, int]:
     """Longest run of consecutive full-scale samples, and how many runs.
 
@@ -619,6 +696,7 @@ class DualCapture:
         enable_mic: bool = True,
         enable_system: bool = True,
         on_dead_stream: Callable[[str, dict], None] | None = None,
+        part: int = 1,
     ) -> None:
         if not enable_mic and not enable_system:
             raise ValueError(
@@ -636,8 +714,11 @@ class DualCapture:
         self.enable_mic = enable_mic
         self.enable_system = enable_system
 
-        self.mic_wav = session_dir / f"{session_id}.mic.wav"
-        self.monitor_wav = session_dir / f"{session_id}.others.wav"
+        # After a pause (part 2, 3, ...) ffmpeg writes to part files, which
+        # join_parts() appends to the masters when the recording closes.
+        stem = session_id if part == 1 else f"{session_id}.part{part}"
+        self.mic_wav = session_dir / f"{stem}.mic.wav"
+        self.monitor_wav = session_dir / f"{stem}.others.wav"
         if chunking:
             self.temp_dir.mkdir(parents=True, exist_ok=True)
 
@@ -770,9 +851,9 @@ class DualCapture:
         """speaker→master WAV map, only for the enabled streams."""
         out: dict[str, Path] = {}
         if self.enable_mic:
-            out["you"] = self.mic_wav
+            out["you"] = self.session_dir / f"{self.session_id}.mic.wav"
         if self.enable_system:
-            out["others"] = self.monitor_wav
+            out["others"] = self.session_dir / f"{self.session_id}.others.wav"
         return out
 
     def audio_health(self) -> dict[str, dict[str, float]]:

@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Etapa 5 — Revisión de conjunto (Zoom Out + Inventive Catalyst)
 
 *   **Documento:** `docs/designs/PLAN-optimizar-y-publicar.md` (1.185 líneas).

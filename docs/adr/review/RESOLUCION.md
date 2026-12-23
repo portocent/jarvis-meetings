@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Resolución de la revisión Goldfish (plan v4)
 
 Revisores (contexto limpio, perfiles del plugin EGM): zoom-out, crítico de diseño, preparación para implementar, verificación contra el código. Informes completos en esta carpeta. **Este documento manda sobre el PLAN v3 donde se contradicen.**

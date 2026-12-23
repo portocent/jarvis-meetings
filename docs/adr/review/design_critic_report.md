@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Design Critic Report: PLAN-cliente-servidor.md (v3)
 
 **Reviewer:** Design Critic Goldfish (no prior context)

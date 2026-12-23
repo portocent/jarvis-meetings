@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Codebase Details Review — PLAN-cliente-servidor.md (v3)
 
 Reviewer: Codebase Details Goldfish (Mode: REVIEW). Standard: Implementation Readiness.

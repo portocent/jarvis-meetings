@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Etapa 8: revisión de conjunto intermedia (Zoom Out)
 
 *   **Documento:** `docs/designs/PLAN-optimizar-y-publicar.md`, completo. Es la versión revisada después de la etapa 7. La parte de diseño va de la línea 1 a la 935, y el plan detallado de la 936 al final.

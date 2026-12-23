@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Plan de mejora: Jarvis mejor que anarlog
 
 **Versión 2 — borrador para validar.** Fecha: 2026-12-21.

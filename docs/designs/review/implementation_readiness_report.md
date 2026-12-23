@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Etapa 9: ¿está listo para implementar?, ronda 1
 
 *   **Documento:** `docs/designs/PLAN-optimizar-y-publicar.md`. Se revisó el plan detallado, de la línea 936 a la 1418. Las líneas 1 a 935 son la parte de diseño que ese plan tiene que implementar.

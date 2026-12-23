@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Etapa 6 — Prueba de comprensión
 
 *   **Documento:** `docs/designs/PLAN-optimizar-y-publicar.md`. Se revisaron las dos partes:

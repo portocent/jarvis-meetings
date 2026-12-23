@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Jarvis: optimizar sin perder calidad y preparar el código para publicarlo
 
 *   **Autor:** Jacobo Porto

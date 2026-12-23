@@ -727,7 +727,7 @@ velocidad, G2. 3a y 3c solo miden. 3d tiene su propia referencia de calidad.
 6.  **Mezclar.**
     *   Se para el servidor de prueba.
     *   Se copian el vault, las sesiones y `~/.config/jarvis` a
-        `~/jarvis-backup-<fecha>/`, porque desde ese momento el código nuevo
+        `/mnt/media/backups/jarvis-backup-<fecha>/`, en el disco de copias, porque desde ese momento el código nuevo
         escribe en los datos reales.
     *   Se mezcla en `main` con un merge commit, para poder revertir con
         `git revert -m 1`.
@@ -2394,17 +2394,18 @@ Decide la mediana de las tres filas, como dice G2.
             igual.
 6.  **Mezclar.**
     1.  Se para el servidor de prueba.
-    2.  `mkdir ~/jarvis-backup-<fecha>` y
-        `cp -a ~/obsidian_vault ~/Jarvis_Logs ~/.config/jarvis ~/jarvis-backup-<fecha>/`.
+    2.  `B=/mnt/media/backups/jarvis-backup-<fecha>`, en el disco de copias:
+        `mkdir -m 700 $B` y `cp -a ~/obsidian_vault ~/Jarvis_Logs ~/.config/jarvis $B/`.
+        Las copias de seguridad nunca van al disco del sistema.
     3.  En `~/python/assistant`,
-        `docker compose config > ~/jarvis-backup-<fecha>/compose-before.yml`.
+        `docker compose config > $B/compose-before.yml`.
         La salida lleva los secretos, por eso va a la copia y no a `/tmp`.
     4.  `git -C ~/python/assistant merge --no-ff feat/tuning`.
     5.  El `.env` de producción gana
         `COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml` y
         `JARVIS_AUDIO_ARCHIVE=/mnt/media/Jarvis_Audio`, porque la Fase 1 sacó
         esos dos valores de `docker-compose.yml`.
-    6.  `docker compose config > ~/jarvis-backup-<fecha>/compose-after.yml`.
+    6.  `docker compose config > $B/compose-after.yml`.
         Con `diff`, las dos salidas solo pueden diferir en la forma de
         `env_file`. Después se borran los dos archivos.
     7.  `docker compose build && docker compose up -d`.
@@ -2453,7 +2454,8 @@ Decide la mediana de las tres filas, como dice G2.
     *   Por eso el modo en paralelo se queda. El comentario del umbral lo
         dice.
 *   **El paso 6 se hizo el 2026-12-23** (merge `7a4a50f`). La copia está en
-    `~/jarvis-backup-2026-12-23/`. El `.env` de producción ya tenía
+    `~/jarvis-backup-2026-12-23/` y después se movió, comprobada con sumas
+    SHA-256, a `/mnt/media/backups/`. El `.env` de producción ya tenía
     `JARVIS_AUDIO_ARCHIVE`, así que solo ganó `COMPOSE_FILE`.
     `docker compose config` dio lo mismo antes y después, también en
     `env_file`. Producción responde por Tailscale, y el agente del cliente se

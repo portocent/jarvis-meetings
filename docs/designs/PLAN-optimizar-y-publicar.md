@@ -2058,8 +2058,29 @@ Decide la mediana de las tres filas, como dice G2.
     Además se probó fp16 solo en el modelo de embeddings, con la salida en
     float32: en el audio de ejemplo encuentra 1 hablante en vez de 4. Las
     dos opciones se borraron (`68a4e95`).
-*   **3c está parado.** El permiso para instalar onnx-asr desde el PR #3 sin
-    mezclar (`b822e4b`) se denegó. Falta la decisión del autor.
+*   **3c no cumple G1.** El autor aprobó la instalación el 2026-12-23. La
+    rama de onnx-asr (`b822e4b`) instala y corre. Qwen3 en ONNX fp32, sin
+    contexto como la línea base en AMI:
+
+    | | WER | cWER | DER | WDER | Tiempo del ASR |
+    |---|---|---|---|---|---|
+    | Qwen3 en PyTorch (línea base) | 18,25 % | 19,23 % | 13,50 % | 10,10 % | 113 s |
+    | Qwen3 en ONNX fp32 | 19,54 % | 21,50 % | 13,50 % | 10,09 % | 740 s |
+
+    *   **No cabe en la GPU.** Los pesos fp32 ocupan 9,4 GB, y con el
+        escritorio quedan 9,25 GB libres. Solo el decoder (6,9 GB) va a la
+        GPU; el encoder y la tabla de embeddings van a la CPU. El pico es de
+        10 GB, y el decoder necesita `kSameAsRequested` y los pesos fuera del
+        pool de memoria para cargar.
+    *   **Es 6,5 veces más lento,** en parte por esa división y porque el
+        bucle de decodificación pasa la caché por la CPU en cada token.
+    *   **La pregunta "Sin PyTorch" queda cerrada por ahora:** Qwen3 en ONNX
+        pierde 1,3 puntos de WER, y no hay otro diseño. El script
+        (`tools/asr_qwen3_onnx.py`) se borró después de la fila, como dice el
+        plan; está en el historial de la rama. El entorno
+        (`~/.local/share/jarvis/qwen3-onnx-venv`, 0,6 GB) y el modelo
+        (`~/.cache/jarvis/models/qwen3-asr-1.7b-onnx`, 9,4 GB) quedan hasta
+        que el autor decida borrarlos.
 *   **3d.** `docker-compose.cpu.yml` funciona: con `NVIDIA_VISIBLE_DEVICES`
     vacío, torch no ve la GPU dentro de la imagen.
     *   **La medida, en el i7-13700K del autor (24 hilos), fuera de Docker:**

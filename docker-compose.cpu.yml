@@ -1,0 +1,9 @@
+# CPU-only server: drops the GPU reservation and hides any GPU from the
+# container, so device = "auto" picks the CPU. Slow; see docs/install.md.
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.cpu.yml   (in .env)
+# `!reset` needs Docker Compose 2.24 or newer.
+services:
+  jarvis-server:
+    environment:
+      NVIDIA_VISIBLE_DEVICES: ""
+    deploy: !reset null

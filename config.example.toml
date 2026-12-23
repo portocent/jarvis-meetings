@@ -373,6 +373,7 @@ proper_nouns = [
 # installed, they fail, or the language is not one of theirs (es and en are).
 # Default: "qwen3"
 # asr = "qwen3"
+# CPU mode (docker-compose.cpu.yml): use "whisper"; Qwen3 on CPU is not measured. device = "auto" already picks the CPU.
 
 # Python of a separate qwen3/parakeet venv. Empty = $JARVIS_ASR_PYTHON, then
 # /opt/<asr>-venv, then ~/.local/share/jarvis/<asr>-venv, then the WhisperX

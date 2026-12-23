@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stops a push that would publish private data (tests/test_no_private_data.py).
+# Enable once per repo: git config core.hooksPath scripts/git-hooks
+# In a checkout without .venv, set JARVIS_PYTHON to the interpreter to use.
+JARVIS_PRIVATE_SCAN=required exec "${JARVIS_PYTHON:-.venv/bin/python}" -m pytest -q -p no:cacheprovider tests/test_no_private_data.py

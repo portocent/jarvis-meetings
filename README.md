@@ -28,7 +28,7 @@ you are.
 
 | | Server | Client |
 |---|---|---|
-| OS | Linux with Docker and the NVIDIA Container Toolkit | Linux (PipeWire or PulseAudio) or macOS |
+| OS | Linux with Docker (Compose 2.24 or newer) and the NVIDIA Container Toolkit | Linux (PipeWire or PulseAudio) or macOS |
 | Hardware | An NVIDIA GPU with 12 GB of VRAM (peak use: about 8.7 GB) | Any |
 | Disk | About 13.5 GB for the image and 6.8 GB for the models | A few MB per meeting until it is sent |
 | Other | A Hugging Face account (free), an LLM API key or a local model, and Tailscale for clients on other machines | `ffmpeg` (and `pactl` on Linux); on macOS, BlackHole (`scripts/setup-macos.sh` installs both) |
@@ -110,7 +110,7 @@ daily use of the panel. [examples/](examples/) has one person's setups
 ## Your first meeting
 
 No microphone needed: the repo has a two-minute clip of a public meeting
-recording, with four speakers.
+recording, with four speakers ([its source and license](examples/sample/ATTRIBUTION.md)).
 
 1. Open the panel, expand **«Importar una grabación»** (the panel is in
    Spanish), pick `examples/sample/ami-IB4003-2min.flac`, set the language

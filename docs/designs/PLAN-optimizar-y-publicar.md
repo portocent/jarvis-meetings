@@ -2057,7 +2057,7 @@ Decide la mediana de las tres filas, como dice G2.
 
     Además se probó fp16 solo en el modelo de embeddings, con la salida en
     float32: en el audio de ejemplo encuentra 1 hablante en vez de 4. Las
-    dos opciones se borraron (`68a4e95`).
+    dos opciones se borraron (`86e794a`).
 *   **3c no cumple G1.** El autor aprobó la instalación el 2026-12-23. La
     rama de onnx-asr (`b822e4b`) instala y corre. Qwen3 en ONNX fp32, sin
     contexto como la línea base en AMI:

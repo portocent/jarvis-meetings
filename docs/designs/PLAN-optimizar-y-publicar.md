@@ -2683,8 +2683,12 @@ Decide la mediana de las tres filas, como dice G2.
     *   **El worktree `assistant-cs` sigue,** porque la sesión de Claude que
         hizo este paso corría dentro. Ahora cuelga de
         `~/python/assistant-private`.
-    *   **`~/python/assistant-private` no se borra todavía:** su `main` tiene
-        commits que no están en el repo privado de GitHub.
+    *   **El `main` privado no se subió a GitHub.** El repo privado tiene
+        colaboradores, y sus 96 commits sin subir añadían 444 líneas con
+        datos privados que esos colaboradores no veían. Por eso
+        `~/python/assistant-private` se guardó entero en el disco de copias
+        (un bundle de git con las 14 ramas y el stash, comprobado al
+        restaurarlo) y después se borró.
 *   **Falta el paso 9 en el portátil y el Mac.** Sus clones apuntan al repo
     privado. Cada clon nuevo necesita su `user.email` local.
 

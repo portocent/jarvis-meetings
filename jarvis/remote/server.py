@@ -543,6 +543,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(411, "Content-Length required")
         if n > self.app.settings.max_upload_bytes:
             raise HttpError(413, "file too large")
+        cfg.paths.sessions_dir.mkdir(parents=True, exist_ok=True)  # a fresh install has none yet
         free_gb = shutil.disk_usage(cfg.paths.sessions_dir).free / 1024**3
         if free_gb < self.app.settings.min_free_gb:
             raise HttpError(507, f"only {free_gb:.1f} GB free")

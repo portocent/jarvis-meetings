@@ -486,6 +486,7 @@ def test_import_a_recording_from_the_panel(srv):
     if not shutil.which("ffmpeg"):
         pytest.skip("ffmpeg not installed")
     app, base, cfg, tmp = srv
+    cfg.paths.sessions_dir = tmp / "fresh" / "sessions"  # a fresh install: not created yet
     mp3 = tmp / "rec.mp3"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=2",
                     "-ac", "2", "-ar", "44100", str(mp3)], check=True)

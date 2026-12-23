@@ -105,7 +105,7 @@ brew_ensure_cask blackhole-2ch
 if [[ "$CLIENT_ONLY" == "1" ]]; then
     say "Creating the light client environment (.venv, no torch)"
     [[ -x "$REPO_ROOT/.venv/bin/python" ]] || uv venv --python 3.13 "$REPO_ROOT/.venv"
-    uv pip install --python "$REPO_ROOT/.venv/bin/python" -r "$REPO_ROOT/requirements/client.in"
+    uv pip install --python "$REPO_ROOT/.venv/bin/python" -e "$REPO_ROOT"
     ok "Client environment ready (jarvis-cli --record-only, jarvis-client)"
 else
     say "Creating/syncing the Python environment (.venv)"

@@ -1,6 +1,6 @@
 name: tests
 
-# Hermetic pytest suite (223 tests, <5 s). No GPU, no audio devices, no
+# Hermetic pytest suite. No GPU, no audio devices, no
 # network needed — everything is mocked or touches only tmp_path.
 # The macOS end-to-end capture test is opt-in (JARVIS_E2E=1) and therefore
 # never runs here; it is meant for a real Mac with the audio stack set up.
@@ -39,20 +39,11 @@ jobs:
           else
             uv pip sync --python .venv/bin/python requirements/base.lock
           fi
-          # Dev dependencies (pytest, ruff)
-          uv pip install --python .venv/bin/python -r requirements-dev.txt
+          # Jarvis itself, editable, with the dev tools (pytest, ruff)
+          uv pip install --python .venv/bin/python -e ".[dev]"
 
-      - name: Lint refactored modules
-        run: |
-          # Lint every package the refactor touched, not just the new ones:
-          # export_obsidian.py is the backwards-compat facade and the most
-          # regression-prone file in the repo.
-          .venv/bin/ruff check \
-            jarvis/skills jarvis/commands jarvis/obsidian jarvis/pipelines \
-            jarvis/export_obsidian.py \
-            tests/test_skills.py tests/test_cli_parser.py \
-            tests/test_run_skill.py \
-            tests/test_export_obsidian_crosssession.py
+      - name: Lint
+        run: .venv/bin/ruff check .
 
       - name: Run tests
         run: |

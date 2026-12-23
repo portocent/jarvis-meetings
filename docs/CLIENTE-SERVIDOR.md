@@ -79,7 +79,7 @@ El mismo lanzador sirve en cualquier Linux con PipeWire. Si el Jabra está conec
 ```bash
 cd ~/python && git clone -b feat/client-server https://github.com/<owner>/jarvis assistant-cs
 cd assistant-cs
-uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements/client.in
+uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -e .
 # entorno ligero: numpy + httpx + rich, sin torch. Hace falta ffmpeg y pactl en el sistema.
 ln -sf ~/python/assistant-cs/scripts/jarvis-record-linux ~/.local/bin/jarvis-record
 scripts/install-client-agent.sh       # journalctl --user -u jarvis-client-agent -f
@@ -102,7 +102,7 @@ Así está montado el Mac (2026-12-04). El Jarvis local de antes (`~/projects/ja
 ```bash
 cd ~/python && git clone -b feat/client-server https://github.com/<owner>/jarvis assistant-cs
 cd assistant-cs
-uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -r requirements/client.in
+uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -e .
 # entorno ligero propio: numpy + httpx + rich, sin torch; no comparte nada con el Jarvis local
 ln -s ~/python/assistant-cs/scripts/jarvis-record-macos ~/.local/bin/jarvis-record
 ```

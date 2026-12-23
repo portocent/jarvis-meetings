@@ -1,69 +1,63 @@
 # Jarvis core dependencies (high-level inputs).
 #
-# Este archivo lista las deps de alto nivel. NO se instala directamente con
-# `uv pip install -r`. Para setup, usá los lockfiles generados con:
+# Not installed directly with `uv pip install -r`. Compile the lockfile:
 #     uv pip compile requirements/base.in -o requirements/base.lock
-# Y luego sincronizá el venv con:
+# then sync the venv to it:
 #     uv pip sync --python .venv/bin/python requirements/base.lock
 #
-# O simplemente corré: ./scripts/setup.sh
+# Or just run: ./scripts/setup.sh
 #
-# IMPORTANTE - PIN DE TORCH:
-# Pineamos torch >=2.7,<2.9 deliberadamente. Razón:
-#   - torch 2.9+ (incluído 2.10, 2.11) migró sus wheels default a CUDA 13
-#     (deps nvidia-* sin sufijo, ej. nvidia-cublas==13.x). CTranslate2 (motor
-#     de faster-whisper) busca libcublas.so.12 explícitamente y NO encuentra
-#     la lib si solo está CU13.
-#   - Con torch <2.9 las deps CUDA vienen bundled como CUDA 12 nativo
-#     (nvidia-cublas-cu12, etc.) → faster-whisper las encuentra solo.
-#   - Bonus: cuda.in se vuelve redundante (torch ya trae cublas/cudnn CU12).
-#   - Bonus 2: WhisperX 3.8+ TAMBIÉN requiere torch~=2.8, lo que nos permite
-#     unificar ambos en un solo venv (antes había .venv-whisperx aparte).
-# Revisar este pin cuando CTranslate2 publique release con soporte CUDA 13.
+# IMPORTANT - THE TORCH PIN:
+# torch is pinned to >=2.7,<2.9 on purpose:
+#   - torch 2.9+ (2.10 and 2.11 too) moved its default wheels to CUDA 13
+#     (nvidia-* deps without a suffix, e.g. nvidia-cublas==13.x). CTranslate2
+#     (the faster-whisper engine) looks for libcublas.so.12 by name and does
+#     not find it when only CU13 is installed.
+#   - With torch <2.9 the CUDA deps come bundled as native CUDA 12
+#     (nvidia-cublas-cu12, etc.), and faster-whisper finds them on its own.
+#   - WhisperX 3.8+ also needs torch~=2.8, which lets both live in one venv.
+# Revisit this pin when CTranslate2 ships a release with CUDA 13 support.
 #
-# VENV UNIFICADO (2026-05-17):
-# Hasta esta fecha teníamos `.venv-whisperx/` aparte por incompatibilidad
-# de versiones. Ahora todo entra en `.venv`: WhisperX 3.8.5 + faster-whisper
-# 1.2.1 + pyannote 4.0.4 conviven con torch 2.8 + Python 3.13.
-# Ganancia: ~7 GB de disco y un setup más simple (un solo lockfile).
+# ONE VENV (since 2026-05-17): WhisperX 3.8.5, faster-whisper 1.2.1 and
+# pyannote 4.0.4 share torch 2.8 and Python 3.13 in `.venv` (there used to be
+# a separate `.venv-whisperx`). That saved ~7 GB of disk and one lockfile.
 
 # --- Audio / numerics ---
 numpy>=2.0
 
-# --- Transcripción (Whisper vía CTranslate2) ---
+# --- Transcription (Whisper through CTranslate2) ---
 faster-whisper>=1.2,<2
 
-# --- Diarización ---
-# Pinneo a una banda 3.3-4.x porque la API cambió de Annotation a
-# DiarizeOutput entre versiones y el código en jarvis/diarize_pyannote.py
-# soporta ambos. 4.x trae torchcodec (FFmpeg 7 ABI); en macOS: `brew install ffmpeg@7`
-# (keg-only) además de `brew install ffmpeg` para los binarios — ver jarvis/runtime_env.py.
+# --- Diarization ---
+# A 3.3-4.x band: the API changed from Annotation to DiarizeOutput between
+# versions, and jarvis/diarize_pyannote.py handles both. 4.x brings torchcodec
+# (FFmpeg 7 ABI); on macOS: `brew install ffmpeg@7` (keg-only) as well as
+# `brew install ffmpeg` for the binaries. See jarvis/runtime_env.py.
 pyannote.audio>=3.3,<5
 
-# --- PyTorch (ver IMPORTANTE arriba sobre el pin <2.9) ---
+# --- PyTorch (see IMPORTANT above about the <2.9 pin) ---
 torch>=2.7,<2.9
 torchaudio>=2.7,<2.9
 
-# --- Diarización avanzada con word-level alignment ---
-# WhisperX = faster-whisper + wav2vec2 alignment + pyannote integrado.
-# Antes vivía en .venv-whisperx aparte; ahora unificado acá (mismo torch 2.8).
+# --- Diarization with word-level alignment ---
+# WhisperX = faster-whisper + wav2vec2 alignment + pyannote.
 # Enable with CLI: ./jarvis-cli --diarize whisperx
 whisperx>=3.8,<4
 
-# --- GPU monitoring (opcional pero recomendado para unload() de Whisper) ---
-# Si no está, transcribe.py cae a `nvidia-smi` subprocess sin errores.
+# --- GPU monitoring (optional, recommended for Whisper's unload()) ---
+# Without it, transcribe.py falls back to running `nvidia-smi`.
 nvidia-ml-py>=12
 
 # --- Optional Mac backend (NOT installed by base.lock) ----------------------
-# `mlx-whisper` corre Whisper en la GPU de Apple Silicon vía MLX (unified
-# memory). Mac-only y opcional: el resto del proyecto va con faster-whisper
-# en CPU sin perder funcionalidad. No lo metemos al lockfile compartido
-# porque las wheels de `mlx` son macOS-only y romperían la resolución cross-OS.
-# Instalación manual (Mac): el venv de Jarvis se crea con `uv venv` (sin --seed),
-# así que NO trae `pip`. Usá `uv pip install` apuntando al python del venv:
+# `mlx-whisper` runs Whisper on the Apple Silicon GPU through MLX (unified
+# memory). Mac-only and optional: everything else works with faster-whisper on
+# CPU. It stays out of the shared lockfile because the `mlx` wheels are
+# macOS-only and would break the cross-OS resolution.
+# Manual install (Mac): the Jarvis venv is made with `uv venv` (no --seed), so
+# it has no `pip`. Use `uv pip install` pointed at the venv's python:
 #     uv pip install --python .venv/bin/python mlx-whisper
-# Activación: ./jarvis-cli --whisper-backend mlx  (o `backend = "mlx"` en
-# [whisper] del config.toml). Ver jarvis/whisper_backends/mlx.py.
+# Enable it: ./jarvis-cli --whisper-backend mlx (or `backend = "mlx"` in
+# [whisper] of config.toml). See jarvis/whisper_backends/mlx.py.
 
 # --- LLM client (§5.17 — phase B step 2) ---
 # Provider-agnostic: we speak the OpenAI Chat Completions HTTP protocol,

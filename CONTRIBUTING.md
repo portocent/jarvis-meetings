@@ -24,8 +24,8 @@ cd assistant
 # Run the idempotent setup script
 ./scripts/setup.sh
 
-# Install dev dependencies (pytest, ruff)
-uv pip install --python .venv/bin/python -r requirements-dev.txt
+# Install Jarvis in editable mode with the dev tools (pytest, ruff)
+uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
 ### 3. Run Tests
@@ -136,4 +136,7 @@ jarvis/
    - Write concise, descriptive commit messages matching existing repository style (e.g. `Add Jira export skill in skills/jira.md`).
 4. **Pull Requests**:
    - Ensure all tests pass before submitting (`.venv/bin/pytest`).
-   - Ensure linter passes (`.venv/bin/ruff check jarvis tests`).
+   - Ensure linter passes (`.venv/bin/ruff check .`).
+5. **Language**:
+   - The README, user docs, code and comments are in English. Design records
+     (`docs/adr/`, `docs/designs/`) may be in Spanish.

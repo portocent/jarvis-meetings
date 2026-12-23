@@ -5,9 +5,9 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "jarvis"
 version = "0.5.0"
-description = "Local meeting transcription and intelligence with Whisper, LLM skills and Obsidian export"
+description = "Local meeting recorder: speech recognition, per-word speakers, LLM summaries and Obsidian export"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.13"
 license = { text = "MIT" }
 authors = [
     { name = "Jarvis Contributors" }
@@ -21,9 +21,7 @@ keywords = [
     "obsidian",
     "llm",
 ]
-# Base = what the recording client needs (no torch, no models). The GPU
-# server stack lives in the `server` extra; the container installs the
-# exact versions from requirements/base.lock instead.
+# Base = the recording client (no torch, no models). The server image installs requirements/base.lock.
 dependencies = [
     "numpy>=2.0",
     "httpx>=0.27,<0.28",
@@ -31,18 +29,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-server = [
-    "faster-whisper>=1.2,<2",
-    "pyannote.audio>=3.3,<5",
-    "torch>=2.7,<2.9",
-    "torchaudio>=2.7,<2.9",
-    "whisperx>=3.8,<4",
-    "nvidia-ml-py>=12",
-    "openai>=1.50,<2",
-    "pydantic>=2.0,<3",
-    "pyyaml>=6.0",
-    "markdown-it-py>=3",
-]
 dev = [
     "pytest>=8.0",
     "ruff>=0.8.0",

@@ -1764,6 +1764,29 @@ digan otra cosa:
 *   **Qué cambia y por qué:** sus comentarios pasan a inglés (D3). Las
     versiones no cambian, así que `base.lock` tampoco.
 
+#### Notas de la implementación de la Fase 2 (2026-12-22)
+
+*   **El README** tiene 177 líneas. Las cifras de calidad son las de la
+    prueba final en AMI test (13 reuniones, 6,9 horas), no las de la
+    validación de G1: son las que no se usaron para afinar. Dice además que
+    los clientes de otras máquinas necesitan Tailscale, porque sin él el
+    servidor solo escucha en `127.0.0.1` (`bind` por defecto).
+*   **Lo que se corrigió al mover los docs**, porque el código ya no lo
+    hace así: la búsqueda LEANN borrada, `cuda.lock`, `--migrate` (es
+    `--migrate-sessions`) y la lista de modelos cuyos términos hay que
+    aceptar. Esa lista pedía `speaker-diarization-3.1` y no pedía
+    `pyannote/embedding`, que carga el voice ID.
+*   **Las pruebas tardaban 264 s, y ahora 25 s.** Cada prueba del servidor
+    esperaba 20 s a Tailscale, aunque el servidor de prueba no escucha en
+    Tailscale. Ahora solo espera si `bind` incluye `tailscale`
+    (`13fdfa9`). La Fase 2 y las siguientes corren la suite entera tras
+    cada cambio.
+*   **Pregunta para el autor:** su nombre de pila sale como ejemplo de
+    `speakers.me` en unos 50 sitios (pruebas, docs y la ayuda de
+    `--names`), y su nombre completo en la cabecera de este diseño. Los
+    commits también llevan su nombre. ¿Se queda, o el mapa de la Fase 6 lo
+    cambia por uno inventado?
+
 ### Fase 3 — Optimizado
 
 **Cómo se mide cada punto.** Cada punto es un commit aparte. Si cambia la

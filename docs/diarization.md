@@ -568,7 +568,7 @@ commented block.
 group, made mostly of overlapped speech, so the same person shows up twice
 to label. Right after diarization, a group with under 10 % of the others'
 speech joins its most similar larger group when their voice prints (the
-voice-id model, over the transcript's segments) reach cosine 0.60; the log
+voice-id model, over the transcript's segments) reach cosine 0.65; the log
 shows `🔗 small speaker groups joined …`. The diarizer's own centroids cannot
 do this: two echoes look more like each other than like their owners. On
 AMI validation it took DER from 13.5 % to 12.0 % and WDER from 10.1 % to

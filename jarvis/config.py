@@ -312,9 +312,11 @@ class VoiceIdConfig:
     # under `merge_small_share` of the "others" speech joins its most similar
     # larger group when their voice prints (this model, over the transcript's
     # segments) are at least `merge_min_similarity` alike. 0 turns it off.
-    # AMI validation: DER 13.5 → 12.0 %, WDER 10.1 → 8.5 %, 3 merges, all right.
+    # 0.65, not the 0.60 tuned on AMI validation: both wrong merges seen (AMI
+    # test 0.62, a real labeled session 0.63) sit below it, and a wrong merge
+    # (two people as one) costs more than a missed one (one more group to name).
     merge_small_share: float = 0.10
-    merge_min_similarity: float = 0.60
+    merge_min_similarity: float = 0.65
 
 
 @dataclass

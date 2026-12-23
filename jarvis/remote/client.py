@@ -6,7 +6,8 @@ at close it calls `hand_off()`, which packs the session and tries to send it.
     jarvis-client push            send every pending session in the outbox
     jarvis-client status          state of your sessions on the server
     jarvis-client open [ID]       open the panel (or one session) in a browser
-    jarvis-client agent           loop: push, watch states, notify, purge
+    jarvis-client agent           loop: push, watch states, notify, purge; asks to record
+                                  when another program opens the mic ([client] ask_to_record)
 
 Light: stdlib + httpx (+ ffmpeg on PATH). Never imports torch.
 """
@@ -335,6 +336,9 @@ def main(argv: list[str] | None = None) -> int:
         print(url)
         return 0
     if a.cmd == "agent":
+        if s.ask_to_record and not a.once:
+            from .. import mic_watch
+            mic_watch.start()
         while True:
             try:
                 agent_tick(s)

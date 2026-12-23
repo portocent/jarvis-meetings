@@ -54,7 +54,7 @@ after another.
 | `cli.py`, `cli_args.py`, `cli_modes.py`, `record_session.py` | The `jarvis-cli` entry point, its argument parser, the modes that run and exit, and a recording session (prepare, wait, close). |
 | `commands/` | One module per group of CLI commands (sessions, people, voices, Obsidian, AI, diarization). |
 | `config.py`, `configfile.py` | The configuration dataclasses with their defaults, and the loader of `config.toml`. |
-| `capture.py`, `detect.py`, `macos_audio.py`, `mic_watch.py` | Recording: the `ffmpeg` processes, audio devices, macOS routing, and the Linux "record this meeting?" prompt. |
+| `capture.py`, `detect.py`, `macos_audio.py`, `mic_watch.py` | Recording: the `ffmpeg` processes, audio devices, macOS routing, and the "record this meeting?" question that the client agent asks (Linux and macOS). |
 | `transcribe.py`, `whisper_backends/` | Live transcription during recording (`--mode batch`), with faster-whisper or MLX. |
 | `diarize.py`, `diarize_whisperx.py`, `diarize_pyannote.py`, `reprocess.py` | Transcription and diarization at close, and re-running them on an old session. |
 | `voiceid.py`, `people.py`, `label_speakers.py` | Voice fingerprints, the people catalog, and the terminal labeler. |

@@ -48,6 +48,7 @@ class ClientSettings:
     outbox_dir: Path = field(default_factory=lambda: Path.home() / "Jarvis_Outbox")
     keep_days: int = 7
     poll_minutes: int = 5
+    ask_to_record: bool = True  # the agent asks when another program opens the mic
 
 
 def _section(name: str, config_path: Path | None) -> dict[str, Any]:
@@ -109,6 +110,8 @@ def load_client_settings(config_path: Path | None = None) -> ClientSettings:
     for key in ("keep_days", "poll_minutes"):
         if key in sec:
             setattr(c, key, int(sec[key]))
+    if "ask_to_record" in sec:
+        c.ask_to_record = bool(sec["ask_to_record"])
     env = os.environ
     if env.get("JARVIS_SERVER_URL"):
         c.server_url = env["JARVIS_SERVER_URL"].rstrip("/")

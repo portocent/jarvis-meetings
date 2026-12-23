@@ -114,6 +114,12 @@ with Ctrl+C: the client compresses the audio, sends it, and prints the link
 to follow it. Without a network it keeps the recording in `~/Jarvis_Outbox`
 and sends it later.
 
+With the client agent installed (`scripts/install-client-agent.sh`), Jarvis
+also asks «¿Grabar esta reunión?» when another program keeps the microphone
+open, as a call does, and Jarvis is not recording. Its «Grabar» button starts
+`jarvis-record`; it never records by itself. `ask_to_record = false` under
+`[client]` turns it off.
+
 [docs/client-server.md](docs/client-server.md) covers the rest: a global
 shortcut, the background agent that notifies you, macOS audio routing, and
 daily use of the panel. [examples/](examples/) has one person's setups

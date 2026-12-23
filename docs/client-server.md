@@ -99,6 +99,10 @@ ln -sf "$PWD/scripts/jarvis-record-linux" ~/.local/bin/jarvis-record
   mode uses the GPU outside the queue.
 - Optional: `scripts/install-client-agent.sh` installs the agent, which
   notifies you (`notify-send`) when a meeting is ready to label or done.
+  It also asks «¿Grabar esta reunión?» when another program keeps the
+  microphone open for 3 s and Jarvis is not recording, with a «Grabar»
+  button that runs `jarvis-record`. It asks once per call, and never records
+  by itself.
 
 ### Another Linux machine (a laptop)
 
@@ -141,11 +145,14 @@ server_url = "http://pc:8765"
 token = "<the same JARVIS_TOKEN>"
 # outbox_dir = "~/Jarvis_Outbox"   # where unsent recordings wait
 # keep_days = 7                    # days the FLACs are kept after processing
+# ask_to_record = true             # the agent asks to record when the mic is in use
 ```
 
 Install the agent (a LaunchAgent: it sends what is pending, follows the
 status, notifies, and deletes old copies and those of sessions deleted in the
-panel):
+panel). It also shows a «¿Grabar esta reunión?» dialog when a program keeps
+the microphone open and Jarvis is not recording. The Mac does not say which
+program it is, and «Grabar» runs `~/.local/bin/jarvis-record`:
 
 ```bash
 scripts/install-client-agent.sh       # log in ~/Library/Logs/jarvis-client.log

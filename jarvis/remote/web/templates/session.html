@@ -66,6 +66,15 @@
 <pre class="summary">{{ summary }}</pre>
 {% endif %}
 
+{% if share %}
+<h2>Compartir</h2>
+<p class="muted">Revisa y corrige el texto antes de mandarlo. No sale nada de aquí hasta que lo pegues o envíes tú.</p>
+<textarea id="share-text" class="share" rows="14">{{ share.text }}</textarea>
+{% if share.transcript %}<textarea id="share-transcript" hidden>{{ share.transcript }}</textarea>
+<label class="hint"><input type="checkbox" id="share-with-transcript" data-heading="{{ share.transcript_heading }}"> Añadir la transcripción</label>{% endif %}
+<div><button type="button" id="share-copy">Copiar</button> <button type="button" id="share-mail" data-subject="{{ s.title or s.id }}">Correo</button> <span class="muted" id="share-msg"></span></div>
+{% endif %}
+
 <h2>Historial de trabajos</h2>
 <table class="jobs">
 <thead><tr><th>#</th><th>Acción</th><th>Estado</th><th>Inicio</th><th>Fin</th><th>Origen</th><th>Log</th></tr></thead>

@@ -63,9 +63,9 @@ def _elapsed(started_at: str) -> str:
     return f"{s // 60}m{s % 60:02d}s"
 
 
-def _date_from_id(sid: str) -> str:
+def _date_from_id(sid: str, fmt: str = "%d-%m %H:%M") -> str:
     try:
-        return _dt.datetime.strptime(sid[8:], "%Y%m%d_%H%M%S").strftime("%d-%m %H:%M")
+        return _dt.datetime.strptime(sid[8:], "%Y%m%d_%H%M%S").strftime(fmt)
     except ValueError:
         return sid
 
@@ -132,9 +132,15 @@ class Renderer:
         summary = ""
         if sdir and (sdir / f"{sid}.summary.md").exists():
             summary = (sdir / f"{sid}.summary.md").read_text(encoding="utf-8")[:20000]
+        share = None
+        if sdir and summary:
+            from .share import share_text
+
+            when = _date_from_id(sid, "%Y-%m-%d %H:%M") + (f" · {_fmt_dur(st['duration_s'])}" if st.get("duration_s") else "")
+            share = share_text(sdir, sid, st.get("title", ""), when, summary, st.get("language") or "")
         notes_path = sdir / f"{sid}.notes.md" if sdir else None
         notes = notes_path.read_text(encoding="utf-8") if notes_path and notes_path.exists() else ""
-        return self._page("session.html", s=st, jobs=jobs, audio=audio, summary=summary,
+        return self._page("session.html", s=st, jobs=jobs, audio=audio, summary=summary, share=share,
                           notes=notes, exists=bool(sdir), nav="panel")
 
     def queue(self) -> str:

@@ -34,6 +34,40 @@
     });
   });
 
+  // Share a meeting (session page): copy the text, or open a mail draft with it.
+  var shareText = document.getElementById("share-text");
+  if (shareText) {
+    var shareMsg = document.getElementById("share-msg");
+    var withTr = document.getElementById("share-with-transcript");
+    if (withTr) {
+      withTr.addEventListener("change", function () {
+        var sep = "\n\n" + withTr.getAttribute("data-heading") + "\n\n";
+        var i = shareText.value.indexOf(sep);
+        if (i >= 0) shareText.value = shareText.value.slice(0, i);
+        if (withTr.checked) shareText.value += sep + document.getElementById("share-transcript").value;
+      });
+    }
+    document.getElementById("share-copy").addEventListener("click", function () {
+      function done() { shareMsg.textContent = "Copiado."; }
+      function byHand() {
+        shareText.select();
+        try { if (document.execCommand("copy")) { done(); return; } } catch (e) { /* below */ }
+        shareMsg.textContent = "Selecciónalo y cópialo a mano (Ctrl+C).";
+      }
+      // The clipboard API needs https or localhost; the panel over Tailscale is plain http.
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(shareText.value).then(done, byHand);
+      else byHand();
+    });
+    var mail = document.getElementById("share-mail");
+    mail.addEventListener("click", function () {
+      var url = "mailto:?subject=" + encodeURIComponent(mail.getAttribute("data-subject")) +
+        "&body=" + encodeURIComponent(shareText.value);
+      // shortcut: a fixed 8000-character limit; some mail apps cut sooner, others take more.
+      if (url.length > 8000) { shareMsg.textContent = "Demasiado largo para un enlace de correo: usa Copiar y pégalo."; return; }
+      window.location.href = url;
+    });
+  }
+
   // Ask before destructive actions.
   document.querySelectorAll("form[data-confirm]").forEach(function (f) {
     f.addEventListener("submit", function (e) {

@@ -526,3 +526,22 @@ def test_import_a_recording_from_the_panel(srv):
     assert not any((cfg.paths.sessions_dir / ".incoming").glob("session_*"))
     assert httpx.post(f"{base}/import", params={"lang": "es"}, content=b"x",
                       headers={"Origin": "http://evil"}).status_code == 403
+
+
+def test_session_page_offers_a_share_text(srv):
+    app, base, cfg, tmp = srv
+    sdir = cfg.paths.sessions_dir / SID
+    sdir.mkdir()
+    (sdir / f"{SID}.json").write_text(json.dumps({"metadata": {"meeting_title": "Plan Q1"}}))
+    assert "share-text" not in httpx.get(f"{base}/session/{SID}").text   # nothing to share yet
+    (sdir / f"{SID}.summary.md").write_text("We agreed on the plan.\n")
+    (sdir / f"{SID}.decisions.json").write_text(json.dumps([{"id": "d1", "text": "Ship in March", "owner": "Ana"}]))
+    (sdir / f"{SID}.action_items.json").write_text(json.dumps(
+        [{"id": "a1", "task": "Book the room", "assignee": "Luis", "due": "2027-01-10"}, {"id": "a2"}]))
+    (sdir / f"{SID}.md").write_text("## Transcript\n\n`[00:00:01]` **Ana**: hi\n"
+                                    "`[00:00:04]` **SPEAKER_02**: <b>yo</b>\n`[00:00:09]` **Luis**: ok\n")
+    html = httpx.get(f"{base}/session/{SID}").text
+    assert "Plan Q1\n2026-12-28 10:15\nAsistentes: Ana, Luis\n" in html                                  # unnamed speakers left out
+    assert "We agreed on the plan." in html and "- Ship in March (Ana)" in html
+    assert "- Luis: Book the room (para el 2027-01-10)" in html
+    assert "[00:00:04] SPEAKER_02: &lt;b&gt;yo&lt;/b&gt;" in html            # transcript, escaped

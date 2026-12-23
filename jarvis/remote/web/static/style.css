@@ -121,3 +121,4 @@ form.wsform label.check { display: flex; gap: .5rem; align-items: baseline; font
   align-items: center; padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--line); }
 .player label { display: flex; align-items: center; gap: 6px; }
 a.ts { text-decoration: none; }
+textarea.share { width: 100%; box-sizing: border-box; font: inherit; }

@@ -703,3 +703,28 @@ class TestModelCacheAndWhisperFallback:
         run_whisperx._prefetch_whisper("large-v3-turbo")
         run_whisperx._prefetch_whisper("some-local-model")  # unknown: never downloaded
         assert calls == ["large-v3-turbo"]
+
+
+class TestDiarizationKnobs:
+    """3b: the embedding batch size and fp16 autocast for the diarization."""
+
+    def test_diarize_context_is_autocast_only_on_cuda_fp16(self):
+        torch = pytest.importorskip("torch")
+        import contextlib
+
+        import run_whisperx
+
+        assert isinstance(run_whisperx._diarize_context("cuda", "fp16"), torch.autocast)
+        assert isinstance(run_whisperx._diarize_context("cpu", "fp16"), contextlib.nullcontext)
+        assert isinstance(run_whisperx._diarize_context("cuda", "fp32"), contextlib.nullcontext)
+
+    def test_embedding_batch_is_set_on_the_pipeline(self):
+        from types import SimpleNamespace
+
+        import run_whisperx
+
+        diar = SimpleNamespace(model=SimpleNamespace(embedding_batch_size=32))
+        run_whisperx._set_embedding_batch(diar, 0)
+        assert diar.model.embedding_batch_size == 32
+        run_whisperx._set_embedding_batch(diar, 128)
+        assert diar.model.embedding_batch_size == 128

@@ -2665,7 +2665,28 @@ Decide la mediana de las tres filas, como dice G2.
     correo del trabajo, que lleva el nombre de la empresa (G5). La
     reescritura lo cambia por la dirección `noreply` de GitHub del autor, con
     `--mailmap`. El correo personal se queda, como decide G5.
-*   **Falta el paso 9:** el paso de cada máquina al repo público.
+*   **El paso 8 se hizo el 2026-12-23:** el repo es público, con el aviso
+    privado de fallos activado. Un clon anónimo por HTTPS coincide con el
+    local.
+*   **El paso 9 en el PC se hizo el mismo día.**
+    *   El clon público se hizo antes de parar nada, al lado del viejo. Así,
+        el servidor estuvo parado 130 s: mover las carpetas, construir con la
+        caché y arrancar.
+    *   Se movieron `.env`, `.venv` y también `.claude/`, que tiene los
+        permisos de Claude Code para este proyecto.
+    *   El `user.email` global de git es el del trabajo. El clon nuevo lleva
+        un `user.email` local, el personal, como el privado. También lleva
+        `core.hooksPath`, para que el `pre-push` corra el escaneo privado.
+    *   La grabación de prueba entró con la cola parada. Llegó en 1 s y se
+        borró antes de transcribirla, para no dejar una nota en el vault. El
+        agente la quitó del outbox en su siguiente revisión.
+    *   **El worktree `assistant-cs` sigue,** porque la sesión de Claude que
+        hizo este paso corría dentro. Ahora cuelga de
+        `~/python/assistant-private`.
+    *   **`~/python/assistant-private` no se borra todavía:** su `main` tiene
+        commits que no están en el repo privado de GitHub.
+*   **Falta el paso 9 en el portátil y el Mac.** Sus clones apuntan al repo
+    privado. Cada clon nuevo necesita su `user.email` local.
 
 ### Verification Plan
 

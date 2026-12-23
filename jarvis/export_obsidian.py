@@ -90,9 +90,7 @@ from .obsidian.inputs import (
     _load_session_inputs,
     _meeting_filename,
 )
-from .obsidian.ledger import (
-    _update_decisions_ledger,
-)
+from .obsidian.ledger import _update_decisions_ledger
 from .obsidian.managed import (
     _TASK_LINE_RE,
     VaultLockTimeout,

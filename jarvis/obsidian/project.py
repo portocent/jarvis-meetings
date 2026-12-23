@@ -8,12 +8,8 @@ from .index import (
     MeetingRef,
     _meetings_for_topic,
 )
-from .managed import (
-    _replace_managed_section,
-)
-from .paths import (
-    ObsidianExportError,
-)
+from .managed import _replace_managed_section
+from .paths import ObsidianExportError
 from .topic import (
     _read_topic_frontmatter_project,
     _render_topic_meetings_block_body,

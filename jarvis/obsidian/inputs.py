@@ -14,9 +14,7 @@ from .index import (
     _load_session_topics,
     _load_speakers_toml,
 )
-from .paths import (
-    _safe_filename,
-)
+from .paths import _safe_filename
 
 
 @dataclass

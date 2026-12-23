@@ -5,13 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from ..people import Person
-from .index import (
-    _date_from_session_id,
-)
+from .index import _date_from_session_id
 from .inputs import SessionInputs, _meeting_filename
-from .paths import (
-    _safe_wikilink_text,
-)
+from .paths import _safe_wikilink_text
 from .tasks_format import render_task_sections
 from .wikilinks import (
     Participant,

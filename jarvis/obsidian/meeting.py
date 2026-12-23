@@ -14,12 +14,8 @@ from .index import (
     _yaml_str,
 )
 from .inputs import SessionInputs
-from .managed import (
-    _managed_markers,
-)
-from .paths import (
-    _safe_wikilink_text,
-)
+from .managed import _managed_markers
+from .paths import _safe_wikilink_text
 from .tasks_format import render_task_sections
 from .topic import _canonicalize_topics_list, _topic_filename_stem
 from .wikilinks import (

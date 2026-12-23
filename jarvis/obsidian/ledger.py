@@ -5,12 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .index import (
-    MeetingRef,
-)
-from .managed import (
-    _replace_managed_section,
-)
+from .index import MeetingRef
+from .managed import _replace_managed_section
 from .paths import (
     ExportPaths,
     ObsidianExportError,

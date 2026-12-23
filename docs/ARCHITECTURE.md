@@ -16,7 +16,7 @@ machine, without the server.
 
 | Step | What happens | Where |
 |---|---|---|
-| Record | Two `ffmpeg` processes write the mic and the system audio (`<id>.mic.wav`, `<id>.others.wav`). | `capture.py`, `detect.py`, `macos_audio.py` |
+| Record | Two `ffmpeg` processes write the mic and the system audio (`<id>.mic.wav`, `<id>.others.wav`). | `record_session.py`, `capture.py`, `detect.py`, `macos_audio.py` |
 | Send | The client uploads the session; the server stores it and queues `transcribe`. | `remote/client.py`, `remote/server.py`, `remote/store.py` |
 | Transcribe | One subprocess per WAV: speech recognition (Qwen3-ASR by default), word timings (wav2vec2), speaker diarization (pyannote) and a speaker per word. | `diarize_whisperx.py` → `tools/run_whisperx.py`, `tools/asr_qwen3.py` |
 | Recognize voices | Each speaker's voice is compared with the voices you already named; known ones get their name. | `voiceid.py`, `people.py` |
@@ -48,7 +48,7 @@ Almost all of it is GPU work, and the phases run one after another.
 
 | Path | What it holds |
 |---|---|
-| `cli.py` | The `jarvis-cli` argument parser and the dispatch to each command. |
+| `cli.py`, `cli_args.py`, `cli_modes.py`, `record_session.py` | The `jarvis-cli` entry point, its argument parser, the modes that run and exit, and a recording session (prepare, wait, close). |
 | `commands/` | One module per group of CLI commands (sessions, people, voices, Obsidian, AI, diarization). |
 | `config.py`, `configfile.py` | The configuration dataclasses with their defaults, and the loader of `config.toml`. |
 | `capture.py`, `detect.py`, `macos_audio.py`, `mic_watch.py` | Recording: the `ffmpeg` processes, audio devices, macOS routing, and the Linux "record this meeting?" prompt. |
@@ -57,7 +57,7 @@ Almost all of it is GPU work, and the phases run one after another.
 | `voiceid.py`, `people.py`, `label_speakers.py` | Voice fingerprints, the people catalog, and the terminal labeler. |
 | `storage.py`, `recovery.py`, `recording_state.py` | Session files (JSON, TXT, SRT, MD), recovery of crashed sessions, and the "recording now" flag for status bars. |
 | `llm/`, `skills/`, `pipelines/` | The LLM client, the Markdown prompts, and the post-session passes. |
-| `export_obsidian.py`, `obsidian/` | The vault exporter. |
+| `export_obsidian.py`, `obsidian/` | The vault exporter: `export_obsidian.py` exports a session or all of them; `obsidian/` has one module per note type (`meeting`, `person`, `daily`, `topic`, `project`, `architecture`, `ledger`, `index`). |
 | `remote/` | The server, the client, the job queue and the web panel. |
 
 `tools/` holds the transcription runner and the bench (see
@@ -65,7 +65,7 @@ Almost all of it is GPU work, and the phases run one after another.
 
 ## The large files
 
-Eight files pass 800 lines and stay whole, because each does one job:
+Ten files pass 800 lines and stay whole, because each does one job:
 
 | File | Its one job |
 |---|---|
@@ -77,3 +77,5 @@ Eight files pass 800 lines and stay whole, because each does one job:
 | `config.py` | Every setting with its default and the reason for it. |
 | `capture.py` | Two parallel `ffmpeg` recordings with voice detection per stream. |
 | `remote/server.py` | The HTTP server: the client API, the web panel, the access rules. |
+| `record_session.py` | A recording session: the prompts and devices, the capture, and the close (transcribe, diarize, finalize, hand off or summarize). |
+| `export_obsidian.py` | Exporting one session, or all of them, to the vault; the note types live in `obsidian/`. |

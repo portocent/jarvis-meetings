@@ -19,9 +19,7 @@ from .paths import (
     _safe_filename,
     _safe_wikilink_text,
 )
-from .wikilinks import (
-    Participant,
-)
+from .wikilinks import Participant
 
 # Comment dropped just below the closing managed marker on first
 # creation. We do NOT write it on every refresh (it lives outside the

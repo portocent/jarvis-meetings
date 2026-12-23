@@ -6,9 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from .index import (
-    MeetingRef,
-)
+from .index import MeetingRef
 from .managed import (
     _managed_markers,
     _replace_managed_section,

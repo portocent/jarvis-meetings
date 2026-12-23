@@ -1,0 +1,99 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
+# Plan de mejora: ideas de voxtype
+
+**Versión 1 — borrador para elegir.** Fecha: 2026-12-23.
+**Referencia:** voxtype 1.3.2, el paquete `voxtype-bin` que trae Omarchy ([voxtype.io](https://voxtype.io), [peteonrails/voxtype](https://github.com/peteonrails/voxtype), `docs/MEETING_MODE.md`). Las ideas de anarlog siguen en [PLAN-mejoras-anarlog.md](PLAN-mejoras-anarlog.md).
+
+## 1. Qué es voxtype
+
+Sobre todo es **dictado**: mantienes una tecla, hablas y escribe el texto en la ventana activa. Jarvis no dicta, y no tiene por qué: para eso está voxtype.
+
+Además tiene un **modo reunión** (`voxtype meeting`), todo en la misma máquina:
+*   **Transcripción por trozos de 30 s mientras dura la llamada.** Los motores son whisper.cpp, Parakeet, Cohere Transcribe, Qwen3-ASR 0.6B y 1.7B en GGUF, y otros.
+*   **Hablantes de dos maneras.** `simple` separa por la fuente del audio («You» y «Remote»). `ml`, marcado como experimental, agrupa huellas ECAPA-TDNN dentro de cada reunión. Las voces no se recuerdan de una reunión a otra.
+*   **Detección de la llamada:** Zoom, Teams, o Meet y Teams en el navegador. Lee PipeWire y las ventanas de Hyprland.
+*   **Más funciones:** títulos desde un enlace iCal, anuncio de grabación metido en el micrófono de la llamada, pausa, notas y resaltados por línea, corregir o mover líneas, escuchar desde una línea, preguntar a una reunión, compartir, tareas a Todoist o a recordatorios de Omarchy, búsqueda e importar grabaciones.
+
+## 2. voxtype medido con el bench
+
+AMI validación: 4 reuniones, 108 minutos, el mismo `others.wav` mezclado y la misma puntuación que Jarvis.
+
+| Sistema | WER | DER | WDER | cWER | Tiempo, las 4 |
+|---|---|---|---|---|---|
+| Jarvis (`4593434`, igual que la Fase 5) | **18,25 %** | **13,50 %** | **10,10 %** | **19,23 %** | 230 s (runner) |
+| voxtype + Parakeet Ultra Q8 + `ml` | 19,49 % | 34,29 % | 18,12 % | 20,60 % | 207 s (importar entero) |
+| voxtype + Cohere Transcribe Q8 + `ml` | Se corta en ES2011c | | | | |
+
+En las 3 reuniones que Cohere terminó (ES2011a, IB4001, IB4003):
+
+| Sistema | WER | DER | WDER | cWER |
+|---|---|---|---|---|
+| Jarvis | **18,13 %** | **13,21 %** | 10,46 % | **19,22 %** |
+| voxtype + Parakeet Ultra | 18,87 % | 25,65 % | **8,52 %** | 20,10 % |
+| voxtype + Cohere Transcribe | 23,19 % | 40,31 % | 32,74 % | 22,07 % |
+
+**Cómo se midió.**
+*   El binario `voxtype-onnx-avx2`, el único de este equipo que trae `ml-diarization`, con `meeting import <others.wav> --diarization ml`.
+*   Los modelos GGUF corren por Vulkan en la RTX 4070.
+*   El entorno estaba aislado: carpetas `XDG_*` propias y sin bus de sesión, así que no podía tocar el voxtype del autor ni su daemon.
+*   Todo se dejó por defecto salvo tres cosas: sin resumen, sin avisos y sin guardar el audio.
+*   La cola de producción estaba parada.
+*   voxtype no da tiempos por palabra, así que cada palabra lleva los tiempos de su segmento. Los segmentos se pasaron a `hyp.voxtype-*.json` y se puntuaron con `eval_bench score`.
+*   La fila de Parakeet está en `docs/bench/results.tsv`. La de Cohere no, porque no terminó las 4 reuniones.
+
+**Lo que dice.**
+*   **Transcripción: Parakeet Ultra se acerca a Qwen3, pero no lo pasa.**
+    *   En conjunto da 19,5 % frente a 18,2 %.
+    *   Gana en las dos reuniones IB: 18,7 % frente a 19,2 % y 15,8 % frente a 16,6 %.
+    *   Pierde en las dos ES: 27,4 % frente a 20,1 % y 21,3 % frente a 18,6 %.
+    *   No se adopta. Parakeet v3 dentro de Jarvis dio 20,3 % (fila del 2026-12-21).
+*   **Hablantes: su `ml` junta voces.**
+    *   En ES2011c pone 14 de los 26 minutos en un solo hablante, y su DER sale del 60 %.
+    *   Con su modo por defecto, `simple`, un audio mezclado ni siquiera se separa.
+*   **Cohere Transcribe, dentro de voxtype, sale peor y se corta.**
+    *   En ES2011c, un trozo de 30 s pasa de 512 tokens, y pasó las dos veces.
+    *   Dentro de Jarvis se cargaría con `transformers`: 2.000 millones de parámetros, licencia Apache-2.0. Pero esta medida no anima a probarlo.
+*   **Lo que enseña de Jarvis: IB4001.**
+    *   Jarvis parte al cuarto hablante, que tiene 2,5 minutos de voz, en tres grupos de 1,2 a 1,4 minutos.
+    *   El bench cuenta como error todo lo que cae en los grupos sobrantes. Por eso Jarvis tiene allí un WDER del 16,1 %, y voxtype del 6,6 %.
+    *   En el uso real lo arregla el etiquetado (mismo nombre a dos grupos) o voiceid, pero cuesta trabajo. Es la idea V7.
+
+## 3. Mejoras propuestas
+
+Coste: S = horas, M = un día, L = varios días.
+
+| # | Mejora | De dónde | En Jarvis | Cómo se mide | Coste |
+|---|---|---|---|---|---|
+| V1 | **Preguntar solo en llamadas** | `voxtype meeting suggest`: Zoom, Teams, o Meet y Teams en el navegador, con PipeWire y las ventanas de Hyprland | `mic_watch` pregunta solo si el programa es de llamadas o si hay una ventana de reunión abierta. El título de esa ventana va como título provisional (`JARVIS_TITLE`). En el Mac, CoreAudio da el programa desde macOS 14.4 | Una semana del registro del agente, antes y después: avisos, y cuántos acabaron en grabación | S |
+| V2 | **Título desde un calendario iCal**, para quien no tiene el widget del autor | `voxtype meeting calendar`, con el enlace iCal privado | `ICS_URL` en el archivo de secretos, porque el enlace es un secreto. Al empezar a grabar, la cita en curso (±10 min) da el título | Sesiones que llegan con título sin preguntar | M |
+| V3 | **Compartir el resumen** | `voxtype meeting share`: portapapeles, correo (`mailto:`) o archivo, con vista previa. La transcripción solo si se pide | Botones «Copiar» y «Correo» en la página de la sesión: título, fecha, asistentes, resumen, decisiones y tareas. Sin transcripción salvo que se marque | Funcional, con prueba | S |
+| V4 | **Escuchar desde una línea** | `voxtype meeting play` | El panel ya sirve el audio (`/session/<sid>/audio/...`). Un clic en la hora de una línea salta allí | Funcional | S |
+| V5 | **Corregir líneas en el panel** | `voxtype meeting reassign`, `edit` y `delete-line` | Mover una línea a otro hablante, corregir el texto u ocultarla. Se guarda aparte, como `<sesión>.notes.md`, cambia la huella y rehace el resumen y la nota | Funcional, con prueba | M |
+| V6 | **Pausar y seguir** | `voxtype meeting pause` y `resume` | Jarvis no puede pausar. Grabaría por tramos y los uniría al cerrar. Para descansos o partes privadas | Funcional | M |
+| V7 | **Unir grupos pequeños de la misma voz** | El bench (IB4001), no voxtype | Después de pyannote, un grupo con poca voz y una huella muy parecida a otro grupo de la misma reunión se une a él | Bench con la regla de trinquete: DER y WDER en AMI validación y VoxConverse dev, más el LOO de voces. Riesgo: unir a dos personas | M |
+| V8 | **Preguntar a una reunión desde el panel** | `voxtype meeting ask` | Un cuadro en la página de la sesión, con el LLM del resumen. Para quien no usa Claude Code (el autor tiene `/vault-ask`) | Funcional | M |
+| V9 | **Avisar de que se graba** | `announce_recording`, que mete una frase en el micrófono de la llamada, y `meeting notice` | Mínimo: un recordatorio la primera vez que se graba. El anuncio por audio necesita un micrófono virtual (L) | Decisión del autor; depende de la ley de cada país | S o L |
+| V10 | **Tareas a Todoist o a recordatorios de Omarchy** | `voxtype meeting actions` | Hoy las tareas van a Obsidian. Sería un botón por tarea | Funcional | S–M |
+
+**Ya están en el plan de anarlog y voxtype las confirma:** la transcripción en vivo (3.4), que en voxtype va por trozos de 30 s, y los nombres desde la app de la reunión (3.5).
+
+**Descartado:**
+*   **El dictado:** para eso está voxtype.
+*   **Cancelar el eco:** es una decisión fija de Jarvis.
+*   **Parakeet Ultra y Cohere Transcribe como ASR:** medidos peor que Qwen3 (sección 2).
+
+## 4. Orden propuesto
+
+1.  **V1 y V4,** que son pequeñas: menos avisos de sobra y escuchar cualquier línea.
+2.  **V3,** compartir el resumen.
+3.  **V5,** corregir líneas.
+4.  **V7,** que se mide en el bench.
+5.  **Después V2, V6 y V8,** según se usen. **V9 y V10** las decide el autor.
+
+## 5. Preguntas para el autor
+
+1.  ¿Este orden, u otro?
+2.  V9: ¿un recordatorio, el anuncio por audio, o nada?
+3.  V10: ¿usas Todoist o los recordatorios de Omarchy?
+4.  V2: ¿lo hacemos aunque tú ya tengas el widget? Sirve para quien instale Jarvis de cero.

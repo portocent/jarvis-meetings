@@ -1,0 +1,7 @@
+# Adds the Tailscale socket, which the server uses to check who each client is
+# (tailscale whois). Enable it in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml
+services:
+  jarvis-server:
+    volumes:
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock

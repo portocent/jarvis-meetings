@@ -57,3 +57,19 @@ jobs:
       - name: Run tests
         run: |
           .venv/bin/python -m pytest -q
+
+  # A new secret must never reach main. The one key still in the private
+  # history (revoked) is listed in .gitleaksignore.
+  secrets:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # gitleaks reads the whole history
+
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false

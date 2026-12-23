@@ -188,7 +188,7 @@ def _tree(idx: VaultIndex, current: Path | None) -> str:
     return f"<ul>{walk(tree, '')}</ul>"
 
 
-_TS_CODE = re.compile(r"<code>\[(\d+):([0-5]\d):([0-5]\d)\]</code>")
+_TS_CODE = re.compile(r"(?:<code>)?\[(\d+):([0-5]\d):([0-5]\d)\](?:</code>)?")  # notes: in code; answers: plain
 
 
 def note_audio(cfg, fm: list[tuple[str, str]]) -> list[tuple[str, str]]:

@@ -441,6 +441,14 @@ class Handler(BaseHTTPRequestHandler):
         i = save_line(self.app.cfg_loader(), sid, self.form())
         self.redirect(f"/session/{sid}/transcript#l{i}")
 
+    def post_ask(self, sid: str) -> None:
+        """Ask the meeting a question; the answer shows on its page."""
+        check_session_id(sid)
+        from .web.ask import post_ask
+
+        post_ask(self.app.cfg_loader(), sid, self.form())
+        self.redirect(f"/session/{sid}#ask")
+
     def web_queue(self) -> None:
         self.send_html(self.app.render.queue())
 
@@ -741,6 +749,7 @@ ROUTES = [
     ("POST", rf"/session/{SID}/notes", Handler.post_session_notes, "post"),
     ("GET", rf"/session/{SID}/transcript", Handler.web_transcript, "web"),
     ("POST", rf"/session/{SID}/line", Handler.post_line, "post"),
+    ("POST", rf"/session/{SID}/ask", Handler.post_ask, "post"),
     ("POST", r"/import", Handler.post_import, "post"),
     ("GET", r"/queue", Handler.web_queue, "web"),
     ("POST", r"/queue/(pause|resume)", Handler.post_queue, "post"),

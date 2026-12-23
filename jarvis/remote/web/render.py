@@ -152,8 +152,17 @@ class Renderer:
             share = share_message(sdir, sid, st.get("title", ""), when, summary, st.get("language") or "")
         notes_path = sdir / f"{sid}.notes.md" if sdir else None
         notes = notes_path.read_text(encoding="utf-8") if notes_path and notes_path.exists() else ""
+        asks = None  # no box until there is a transcript to ask
+        if sdir and (sdir / f"{sid}.md").exists():
+            from markdown_it import MarkdownIt
+
+            from .ask import load_asks
+            from .viewer import link_times
+
+            md = MarkdownIt("commonmark", {"html": False})
+            asks = [{**a, "a_html": link_times(md.render(a.get("a", "")))} for a in reversed(load_asks(sdir, sid))]
         return self._page("session.html", s=st, jobs=jobs, audio=audio, summary=summary, share=share,
-                          notes=notes, exists=bool(sdir), nav="panel")
+                          notes=notes, asks=asks, exists=bool(sdir), nav="panel")
 
     def queue(self) -> str:
         store = self.app.store

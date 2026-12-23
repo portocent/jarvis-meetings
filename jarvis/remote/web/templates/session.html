@@ -58,13 +58,27 @@
 
 {% if audio.mic or audio.others %}
 <h2>Audio</h2>
-{% if audio.mic %}<p>Tú (mic)<br><audio controls preload="none" src="/session/{{ s.id }}/audio/mic"></audio></p>{% endif %}
-{% if audio.others %}<p>Otros<br><audio controls preload="none" src="/session/{{ s.id }}/audio/others"></audio></p>{% endif %}
+{% if audio.mic %}<p>Tú (mic)<br><audio controls preload="none" data-sync src="/session/{{ s.id }}/audio/mic"></audio></p>{% endif %}
+{% if audio.others %}<p>Otros<br><audio controls preload="none" data-sync src="/session/{{ s.id }}/audio/others"></audio></p>{% endif %}
 {% endif %}
 
 {% if summary %}
 <h2>Resumen</h2>
 <pre class="summary">{{ summary }}</pre>
+{% endif %}
+
+{% if asks is not none %}
+<h2 id="ask">Preguntar a esta reunión</h2>
+<form method="post" action="/session/{{ s.id }}/ask" class="wsform" id="ask-form">
+  <textarea name="question" maxlength="1000" required placeholder="¿Qué se decidió sobre…? ¿Quién se encarga de…? ¿Qué dijo Ana del presupuesto?"></textarea>
+  <div><button type="submit">Preguntar</button> <span class="muted">Responde el modelo del resumen con la transcripción y tus notas. Pulsa un minuto de la respuesta para escucharlo.</span></div>
+</form>
+{% for x in asks %}
+<div class="ask">
+  <p class="q"><b>{{ x.q }}</b> <span class="muted">{{ x.at|replace("T", " ") }}</span></p>
+  {% if x.error %}<p class="err">No se pudo responder: {{ x.error }}</p>{% else %}<div class="a">{{ x.a_html|safe }}</div>{% endif %}
+</div>
+{% endfor %}
 {% endif %}
 
 {% if share %}

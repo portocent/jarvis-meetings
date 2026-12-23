@@ -137,3 +137,6 @@ form.pending { margin: 8px 0; }
   padding: 4px 16px; max-height: 60vh; overflow: auto; }
 .share-doc * { color: #1d1f21; }
 .share-doc .ts { color: #6b7075; }
+.ask { border-left: 3px solid var(--line); padding: .2rem 0 .2rem .8rem; margin: .8rem 0; max-width: 60rem; }
+.ask .q { margin: 0 0 .3rem; }
+.ask .a > :first-child { margin-top: 0; }

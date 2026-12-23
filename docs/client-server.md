@@ -196,6 +196,7 @@ The panel is in Spanish; the button names are quoted as they appear.
 | Raise or lower a priority, remove a job, pause the queue | **Cola** |
 | Read the vault from a phone, a tablet or a machine without the vault | **Vault** (read-only, with wikilinks and backlinks) |
 | Fix a line said by someone else, a wrong word, or noise | The session's page, **Corregir líneas**: change who said it, its text, or hide it, then **Aplicar** to redo the summary and the note. The transcript as transcribed is kept |
+| Ask a meeting something (what was decided on X, who owns Y) | The session's page, **Preguntar a esta reunión**: the summary's model answers from the transcript and your notes, citing the minute of each point; click a minute to hear it. Questions and answers stay in `<id>.asks.json` (the last 20). The transcript goes to the same model as the summary, nowhere else |
 | Send a meeting's summary to someone | The session's page, **Compartir**: title, date, attendees, summary, decisions and action items, formatted as the mail will look; you can edit it in place. **Copiar** copies it with its format; **Correo** copies it and opens a draft with the subject, where you paste it (a `mailto:` link cannot carry formatting). The transcript only if you tick it |
 | Listen to a moment of a meeting | **Vault**, the meeting's note: a click on a transcript time plays both tracks from there, while the server still has the audio |
 | See my meetings' status from a terminal | `jarvis-client status` |

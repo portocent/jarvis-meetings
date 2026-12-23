@@ -577,3 +577,43 @@ def test_correct_lines_in_the_panel(srv):
     assert json.loads((sdir / f"{SID}.edits.json").read_text())["lines"] == {}
     from jarvis.remote.tasks import set_aside_labels
     assert ".edits.json" in " ".join(set_aside_labels(sdir, SID))           # re-transcribing sets them aside
+
+
+def test_ask_a_meeting_in_the_panel(srv, monkeypatch):
+    from jarvis.llm import LLMError
+    from jarvis.llm.mock import MockLLMClient
+    from jarvis.pipelines import ask
+
+    app, base, cfg, tmp = srv
+    sdir = cfg.paths.sessions_dir / SID
+    sdir.mkdir()
+    (sdir / f"{SID}.json").write_text(json.dumps({"metadata": {"meeting_title": "T"}, "segments": []}))
+    assert 'id="ask-form"' not in httpx.get(f"{base}/session/{SID}").text        # no transcript, no box
+    (sdir / f"{SID}.md").write_text("## Transcript\n**[00:01:05] Ana:** We ship on Friday.\n")
+    (sdir / f"{SID}.notes.md").write_text("Budget is the open point.")
+    sent: list[str] = []
+
+    class Spy(MockLLMClient):
+        def complete(self, prompt, **kw):
+            sent.append(prompt)
+            return super().complete(prompt, **kw)
+    monkeypatch.setattr(ask, "make_client", lambda cfg: Spy(responses=["- Friday [00:01:05] <script>x</script>"]))
+    hdr = {"Origin": base}
+    r = httpx.post(f"{base}/session/{SID}/ask", headers=hdr, data={"question": "  When   do we ship? "})
+    assert r.status_code == 303 and r.headers["location"].endswith(f"/session/{SID}#ask")
+    assert "We ship on Friday." in sent[0] and "Budget is the open point." in sent[0]
+    assert "QUESTION: When do we ship?\n\n" + ask.CITE_RULE in sent[0]
+    page = httpx.get(f"{base}/session/{SID}").text
+    assert ('<li>Friday <a href="#" class="ts" data-t="65" title="Escuchar desde aquí">[00:01:05]</a> '
+            '&lt;script&gt;x&lt;/script&gt;</li>') in page and "When do we ship?" in page
+    assert httpx.post(f"{base}/session/{SID}/ask", headers=hdr, data={"question": " "}).status_code == 400
+    assert httpx.post(f"{base}/session/{SID}/ask", headers=hdr, data={"question": "x" * 1001}).status_code == 413
+    assert httpx.post(f"{base}/session/{SID}/ask", data={"question": "no origin"}).status_code == 403
+
+    def broken(cfg):
+        raise LLMError("quota exceeded")
+    monkeypatch.setattr(ask, "make_client", broken)
+    httpx.post(f"{base}/session/{SID}/ask", headers=hdr, data={"question": "Who pays?"})
+    page = httpx.get(f"{base}/session/{SID}").text
+    assert "No se pudo responder: quota exceeded" in page
+    assert page.index("Who pays?") < page.index("When do we ship?")                # newest first

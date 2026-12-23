@@ -252,4 +252,13 @@
         .catch(function () {});
     }, 4000);
   }
+  // Ask a meeting (session page): the answer takes seconds; say so and block a second submit.
+  var askForm = document.getElementById("ask-form");
+  if (askForm) {
+    askForm.addEventListener("submit", function () {
+      var b = askForm.querySelector("button");
+      b.disabled = true;
+      b.textContent = "Preguntando…";
+    });
+  }
 })();

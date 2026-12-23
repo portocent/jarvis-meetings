@@ -55,9 +55,9 @@ En las 3 reuniones que Cohere terminó (ES2011a, IB4001, IB4003):
     *   En ES2011c, un trozo de 30 s pasa de 512 tokens, y pasó las dos veces.
     *   Dentro de Jarvis se cargaría con `transformers`: 2.000 millones de parámetros, licencia Apache-2.0. Pero esta medida no anima a probarlo.
 *   **Lo que enseña de Jarvis: IB4001.**
-    *   Jarvis parte al cuarto hablante, que tiene 2,5 minutos de voz, en tres grupos de 1,2 a 1,4 minutos.
-    *   El bench cuenta como error todo lo que cae en los grupos sobrantes. Por eso Jarvis tiene allí un WDER del 16,1 %, y voxtype del 6,6 %.
-    *   En el uso real lo arregla el etiquetado (mismo nombre a dos grupos) o voiceid, pero cuesta trabajo. Es la idea V7.
+    *   Jarvis encuentra allí 6 grupos para 4 personas, y su WDER es del 16,1 % frente al 6,6 % de voxtype.
+    *   La primera lectura (una persona partida en tres) era equivocada: medido después (V7), dos de los grupos pequeños son «ecos» de dos personas que ya tienen su grupo grande, hechos sobre todo de voz solapada.
+    *   El bench cuenta como error todo lo que cae en los grupos sobrantes. Es la idea V7.
 
 ## 3. Mejoras propuestas
 
@@ -71,7 +71,7 @@ Coste: S = horas, M = un día, L = varios días.
 | V4 | **Escuchar desde una línea** | `voxtype meeting play` | El panel ya sirve el audio (`/session/<sid>/audio/...`). Un clic en la hora de una línea salta allí | Funcional | S |
 | V5 | **Corregir líneas en el panel** | `voxtype meeting reassign`, `edit` y `delete-line` | Mover una línea a otro hablante, corregir el texto u ocultarla. Se guarda aparte, como `<sesión>.notes.md`, cambia la huella y rehace el resumen y la nota | Funcional, con prueba | M |
 | V6 | **Pausar y seguir** | `voxtype meeting pause` y `resume` | Jarvis no puede pausar. Grabaría por tramos y los uniría al cerrar. Para descansos o partes privadas | Funcional | M |
-| V7 | **Unir grupos pequeños de la misma voz** | El bench (IB4001), no voxtype | Después de pyannote, un grupo con poca voz y una huella muy parecida a otro grupo de la misma reunión se une a él | Bench con la regla de trinquete: DER y WDER en AMI validación y VoxConverse dev, más el LOO de voces. Riesgo: unir a dos personas | M |
+| V7 | **Unir grupos pequeños de la misma voz** | El bench (IB4001), no voxtype | Justo después de diarizar, un grupo con menos del 10 % de la voz se une al grupo mayor más parecido si sus huellas de voz-id se parecen al menos 0,60 | Bench con la regla de trinquete: DER y WDER en AMI validación y VoxConverse dev, más el LOO de voces. Riesgo: unir a dos personas | M |
 | V8 | **Preguntar a una reunión desde el panel** | `voxtype meeting ask` | Un cuadro en la página de la sesión, con el LLM del resumen. Para quien no usa Claude Code (el autor tiene `/vault-ask`) | Funcional | M |
 | V9 | **Avisar de que se graba** | `announce_recording`, que mete una frase en el micrófono de la llamada, y `meeting notice` | Mínimo: un recordatorio la primera vez que se graba. El anuncio por audio necesita un micrófono virtual (L) | Decisión del autor; depende de la ley de cada país | S o L |
 | V10 | **Tareas a Todoist o a recordatorios de Omarchy** | `voxtype meeting actions` | Hoy las tareas van a Obsidian. Sería un botón por tarea | Funcional | S–M |
@@ -106,6 +106,7 @@ Coste: S = horas, M = un día, L = varios días.
 
 | # | Estado |
 |---|---|
+| V7 | Hecho y medido. Las huellas medias de pyannote no sirven: los dos ecos de IB4001 se parecen entre sí (0,89) y no a sus dueños. Las de voz-id, calculadas como en producción (sobre los segmentos de la transcripción), sí. Umbral elegido en AMI validación (meseta entre 0,55 y 0,60; se toma 0,60): DER 13,50 → 11,96 %, WDER 10,10 → 8,53 %, 3 uniones correctas. Prueba final en AMI test (13 reuniones), mirada una sola vez: DER 15,65 → 14,39 %, WDER 10,94 → 9,73 %, WER igual; 8 de 9 uniones correctas, la otra era un grupo mezclado (46 %) y su reunión también mejora. No se midió en VoxConverse (no está en el bench), lo que la regla de trinquete pedía para afinar. Va en `WhisperXDiarizer.run_on_wav`, así que la tienen grabar, reprocesar y recuperar; `merge_min_similarity = 0` la apaga. Pendiente: el modelo de voz se carga dos veces (unión y reconocimiento) |
 | V5 | Hecho. «Corregir líneas» en la página de la sesión: cambiar quién habla, corregir el texto u ocultar una línea, y «Deshacer». Se guarda en `<sid>.edits.json` (índice y hora de la línea); el JSON no cambia. Se aplica al regenerar la transcripción con los nombres (botón «Aplicar», que rehace el resumen y la nota). Retranscribir lo aparta a `.bak`, como los nombres. La regeneración sin correcciones da archivos idénticos a los de antes en 25 sesiones reales. Pendiente: las huellas de voz no aprenden de las líneas corregidas; la página pesa ~0,8 KB por línea (700 KB en una reunión larga) |
 | V3 | Hecho. Cuadro «Compartir» en la página de la sesión: una vista previa con formato (título, fecha, asistentes sin los hablantes sin nombre, resumen con su Markdown, decisiones y tareas en listas), editable ahí mismo. «Copiar» la copia como texto con formato, también por http; «Correo» la copia y abre un borrador con el asunto, porque un enlace `mailto:` no lleva HTML: se pega con Ctrl+V. La transcripción solo si se marca. Probado en Chromium sin ventana, también con el tema oscuro: lo copiado es texto oscuro, legible en un correo blanco |
 | V4 | Hecho. En la nota de una reunión, en **Vault**, cada hora de la transcripción es un enlace. Al pulsarlo, las dos pistas suenan desde ahí y se pausan y se mueven juntas. Solo sale si el servidor aún tiene el audio. Probado en Chromium sin ventana |

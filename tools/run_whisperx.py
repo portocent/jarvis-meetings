@@ -276,24 +276,6 @@ def _record_successful_check(repos: list[str]) -> None:
     _write_last_check(data)
 
 
-def _diarize_context(device: str, precision: str):
-    """CUDA autocast to fp16 for the diarization call, or nothing."""
-    import contextlib
-
-    if precision == "fp16" and str(device).startswith("cuda"):
-        import torch
-
-        return torch.autocast("cuda", dtype=torch.float16)
-    return contextlib.nullcontext()
-
-
-def _set_embedding_batch(diar: object, size: int) -> None:
-    """Override the pyannote pipeline's embedding batch size (0 = keep it)."""
-    if size > 0:
-        diar.model.embedding_batch_size = size
-        log(f"embedding batch size: {size}")
-
-
 def _looks_like_network_or_auth_error(exc: BaseException) -> bool:
     """Decide if an exception from `Pipeline.from_pretrained` smells like a
     transient network/auth/gated failure rather than a programming bug.
@@ -366,11 +348,6 @@ def parse_args() -> argparse.Namespace:
                    help="Python of the parakeet/qwen3 venv; empty = this one if it has the model.")
     p.add_argument("--aligner", choices=["wav2vec2", "qwen3"], default="wav2vec2",
                    help="Word timings: wav2vec2 (a model per language) or Qwen3-ForcedAligner-0.6B.")
-    # shortcut: two bench experiments (plan 3b); removed once one value wins or none does.
-    p.add_argument("--embedding-batch-size", type=int, default=0,
-                   help="Speaker-embedding batch size; 0 = the pipeline's own (32).")
-    p.add_argument("--diarize-precision", choices=["fp32", "fp16"], default="fp32",
-                   help="fp16 runs the diarization under CUDA autocast.")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -703,9 +680,7 @@ def main() -> None:
     if args.max_speakers:
         diar_call_kwargs["max_speakers"] = args.max_speakers
 
-    _set_embedding_batch(diar, args.embedding_batch_size)
-    with _diarize_context(args.device, args.diarize_precision):
-        diar_segments = diar(audio, **diar_call_kwargs)
+    diar_segments = diar(audio, **diar_call_kwargs)
     t_diar = time.monotonic() - t_d
     log(f"diarized in {t_diar:.1f}s")
 

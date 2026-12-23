@@ -2452,8 +2452,12 @@ Decide la mediana de las tres filas, como dice G2.
         que producción en las dos reuniones reenviadas.
     *   Por eso el modo en paralelo se queda. El comentario del umbral lo
         dice.
-*   **Falta el paso 6:** mezclar en `main`, el `.env` de producción y
-    reconstruir producción.
+*   **El paso 6 se hizo el 2026-12-23** (merge `7a4a50f`). La copia está en
+    `~/jarvis-backup-2026-12-23/`. El `.env` de producción ya tenía
+    `JARVIS_AUDIO_ARCHIVE`, así que solo ganó `COMPOSE_FILE`.
+    `docker compose config` dio lo mismo antes y después, también en
+    `env_file`. Producción responde por Tailscale, y el agente del cliente se
+    reinició con el código nuevo.
 
 ### Fase 6 — Publicar
 

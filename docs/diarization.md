@@ -105,10 +105,10 @@ rendered with your name in MD/TXT/SRT, summaries and Obsidian exports:
 
 ```toml
 [speakers]
-me = "Jacobo"
+me = "Mateo"
 ```
 
-or pass `--me Jacobo` for a single run. A per-session `you = "Someone"`
+or pass `--me Mateo` for a single run. A per-session `you = "Someone"`
 key in `<id>.speakers.toml` wins over both (hand-editable, preserved by
 `--label-speakers`). The JSON keeps the raw role; this is a render-time
 rename only. After changing it, run `--re-finalize <id>` (and

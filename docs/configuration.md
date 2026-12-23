@@ -42,7 +42,7 @@ them as `⚠️ Config: …` and keeps running with the defaults.
 [whisper]
 language = "es"               # or "en", or "auto"
 proper_nouns = [
-  "Jacobo",                   # names of your recurring team / clients
+  "Mateo",                   # names of your recurring team / clients
   # "María",
   # "BIZSYS",                  # internal products / jargon
 ]

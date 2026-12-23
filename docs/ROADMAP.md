@@ -51,7 +51,7 @@ original script.
 - [x] List of proper nouns / terms configurable via CLI (`--names`,
       `--names-file`), interactive prompt or TOML — injected into
       `initial_prompt` to recognize names from another language without
-      contaminating the domain (e.g. "Jacobo" inside an English conversation)
+      contaminating the domain (e.g. "Mateo" inside an English conversation)
 - [x] Post-Whisper anti-hallucination filter with a blacklist of subtitle
       signatures ("Subtitles by …", "Thanks for watching", "Gracias por ver",
       "♪", "[Music]", …) — overridable from TOML

@@ -578,7 +578,7 @@ _TEMPLATE = """# ~/.config/jarvis/config.toml
 # jargon). Keep the list short and specific so the output isn't polluted
 # with false positives.
 proper_nouns = [
-  # "Jacobo",
+  # "Mateo",
   # "María",
   # "BIZSYS",
   # "Salesforce",

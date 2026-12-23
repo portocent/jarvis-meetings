@@ -31,12 +31,12 @@ def test_you_name_defaults_to_role():
 
 
 def test_you_name_config_wins():
-    assert resolve_you_name(None, "Jacobo") == "Jacobo"
-    assert resolve_you_name({"SPEAKER_01": "Jon"}, "Jacobo") == "Jacobo"
+    assert resolve_you_name(None, "Mateo") == "Mateo"
+    assert resolve_you_name({"SPEAKER_01": "Jon"}, "Mateo") == "Mateo"
 
 
 def test_you_name_speakers_toml_wins():
-    assert resolve_you_name({"you": "Otter", "SPEAKER_01": "Jon"}, "Jacobo") == "Otter"
+    assert resolve_you_name({"you": "Otter", "SPEAKER_01": "Jon"}, "Mateo") == "Otter"
 
 
 # ----- SessionWriter render -----
@@ -46,7 +46,7 @@ def _writer(tmp_path: Path, me_name: str) -> SessionWriter:
 
 
 def test_finalize_renders_me_name(tmp_path: Path):
-    w = _writer(tmp_path, "Jacobo")
+    w = _writer(tmp_path, "Mateo")
     w.add_segment(_seg())
     w.add_segment(_seg("others", "SPEAKER_01"))
     outputs = w.finalize()
@@ -54,12 +54,12 @@ def test_finalize_renders_me_name(tmp_path: Path):
     md = Path(outputs["md"]).read_text(encoding="utf-8")
     txt = Path(outputs["txt"]).read_text(encoding="utf-8")
     srt = Path(outputs["srt"]).read_text(encoding="utf-8")
-    assert "**Jacobo**:" in md
+    assert "**Mateo**:" in md
     assert "**you**:" not in md
-    assert "(es/Jacobo)" in txt
-    assert "[Jacobo]" in srt
+    assert "(es/Mateo)" in txt
+    assert "[Mateo]" in srt
     # Per-speaker table: you first even under the display name.
-    assert "| Jacobo | you |" in md
+    assert "| Mateo | you |" in md
 
     # JSON keeps the raw role as source of truth.
     data = json.loads(Path(outputs["json"]).read_text(encoding="utf-8"))
@@ -75,10 +75,10 @@ def test_finalize_unnamed_keeps_you(tmp_path: Path):
 
 
 def test_speaker_id_not_shadowed_by_me_name(tmp_path: Path):
-    w = _writer(tmp_path, "Jacobo")
-    w.add_segment(_seg("others", "Jacobo"))
+    w = _writer(tmp_path, "Mateo")
+    w.add_segment(_seg("others", "Mateo"))
     md = w.finalize()["md"].read_text(encoding="utf-8")
-    assert "**Jacobo**:" in md  # diarized id wins, unchanged behavior
+    assert "**Mateo**:" in md  # diarized id wins, unchanged behavior
 
 
 # ----- re_finalize_session: per-session override -----
@@ -115,11 +115,11 @@ def test_re_finalize_uses_speakers_toml_you(tmp_path: Path):
     session_id = "s1"
     sdir = tmp_path / session_id
     sdir.mkdir()
-    _write_session_json(sdir, session_id, me_name="Jacobo")
+    _write_session_json(sdir, session_id, me_name="Mateo")
     outputs = re_finalize_session(tmp_path, session_id, me_name="Otto")
     md = Path(outputs["md"]).read_text(encoding="utf-8")
     # speakers.toml `you` beats the configured me_name.
-    assert "**Jacobo**:" in md
+    assert "**Mateo**:" in md
     assert "**Otto**" not in md
     assert "**SPEAKER_01**" in md
 
@@ -129,9 +129,9 @@ def test_re_finalize_falls_back_to_me_name(tmp_path: Path):
     sdir = tmp_path / session_id
     sdir.mkdir()
     _write_session_json(sdir, session_id)
-    outputs = re_finalize_session(tmp_path, session_id, me_name="Jacobo")
+    outputs = re_finalize_session(tmp_path, session_id, me_name="Mateo")
     md = Path(outputs["md"]).read_text(encoding="utf-8")
-    assert "**Jacobo**:" in md
+    assert "**Mateo**:" in md
 
 
 # round-trip guard: TranscribedSegment alias used above stays the same type

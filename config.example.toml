@@ -838,7 +838,7 @@ proper_nouns = [
 #
 # After changing it, run `--re-finalize <id>` to re-render old sessions
 # (and `--re-summarize <id>` to refresh summaries). Default: "" (raw "you")
-# me = "Jacobo"
+# me = "Mateo"
 
 
 # ----------------------------------------------------------------------------

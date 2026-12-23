@@ -36,7 +36,7 @@ def srv(tmp_path):
     from jarvis.people import Person, save_people
 
     cfg.paths.people_file = tmp_path / "people.toml"  # never the user's real catalog
-    cfg.speakers.me = "Jacobo"
+    cfg.speakers.me = "Mateo"
     cfg.diarize.voiceid.store_dir = tmp_path / "voices"  # never the user's real prints
     save_people({
         "calen-tilling": Person(slug="calen-tilling", canonical="Calen Tilling"),
@@ -346,7 +346,7 @@ def test_organize_create_from_suggestion(srv):
     html = httpx.get(f"{base}/organize").text
     assert '<option value="Customer Portal" selected>' in html and 'name="purpose"' in html
     assert '<option value="Calen Tilling">' in html  # people catalog for the picker
-    assert '<option value="Jacobo">' in html         # you (speakers.me) are pickable too
+    assert '<option value="Mateo">' in html         # you (speakers.me) are pickable too
 
     def post(**over):
         form = {"n": "0", "name": "Site Rollouts", "project": "EDI-Bus",

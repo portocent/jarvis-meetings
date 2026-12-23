@@ -103,7 +103,7 @@ Performance notes:
 ### Custom vocabulary for a single session
 
 ```bash
-./jarvis-cli --names "Jacobo, María, BIZSYS"
+./jarvis-cli --names "Mateo, María, BIZSYS"
 # or from a file (one name per line, '#' to comment):
 ./jarvis-cli --names-file ~/equipo.txt
 ```

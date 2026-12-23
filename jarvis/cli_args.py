@@ -132,7 +132,7 @@ def _add_diarization_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--names",
         help=(
-            "Proper nouns or key terms separated by comma (e.g. 'Jacobo, María, BIZSYS'). "
+            "Proper nouns or key terms separated by comma (e.g. 'Mateo, María, BIZSYS'). "
             "Injected into Whisper's initial_prompt to improve recognition "
             "of foreign-language names without polluting the domain."
         ),

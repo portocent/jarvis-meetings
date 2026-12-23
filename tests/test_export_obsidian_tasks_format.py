@@ -24,10 +24,10 @@ from jarvis.obsidian.tasks_format import (
 )
 from jarvis.obsidian.wikilinks import Participant
 
-ME = Participant(display_name="Jacobo", is_self=True)
+ME = Participant(display_name="Mateo", is_self=True)
 BENNY = Participant(display_name="Benny")
 MANAV = Participant(display_name="Manav")
-LOOKUP = {"jacobo": ME, "benny": BENNY, "manav": MANAV}
+LOOKUP = {"mateo": ME, "benny": BENNY, "manav": MANAV}
 
 
 # ---------- kind ----------
@@ -36,11 +36,11 @@ LOOKUP = {"jacobo": ME, "benny": BENNY, "manav": MANAV}
 @pytest.mark.parametrize(
     ("assignee", "owed_to", "speaker", "kind"),
     [
-        ("Jacobo", None, "Benny", "mine"),
+        ("Mateo", None, "Benny", "mine"),
         ("You", None, None, "mine"),
         (None, None, "Benny", "mine"),  # unassigned: the user triages it
-        ("Benny", "Jacobo", "Manav", "waiting"),  # owed_to wins
-        ("Benny", None, "Jacobo", "waiting"),  # falls back to source_speaker
+        ("Benny", "Mateo", "Manav", "waiting"),  # owed_to wins
+        ("Benny", None, "Mateo", "waiting"),  # falls back to source_speaker
         ("Benny", None, "Manav", "following"),
     ],
 )
@@ -83,19 +83,19 @@ def test_mine_line_is_checkbox_with_fields_and_emoji_last() -> None:
         tid="jv-1a2b3c4d",
     )
     assert line.startswith("- [ ] Send the diagram to [[Manav]]")
-    assert "[owner:: Jacobo] [kind:: mine] [requested_by:: Benny] [effort:: quick]" in line
+    assert "[owner:: Mateo] [kind:: mine] [requested_by:: Benny] [effort:: quick]" in line
     assert line.endswith("📅 2026-12-11 🆔 jv-1a2b3c4d")
 
 
 def test_others_line_is_plain_bullet() -> None:
     line = render_task_line(
-        {"task": "Review the PR", "assignee": "Benny", "owed_to": "Jacobo"},
+        {"task": "Review the PR", "assignee": "Benny", "owed_to": "Mateo"},
         LOOKUP,
         tid="jv-00000000",
     )
     assert line.startswith("- Benny: Review the PR")
     assert "- [" not in line
-    assert "[owner:: Benny] [kind:: waiting] [owed_to:: Jacobo]" in line
+    assert "[owner:: Benny] [kind:: waiting] [owed_to:: Mateo]" in line
     assert line.endswith("🆔 jv-00000000")
 
 
@@ -119,8 +119,8 @@ def test_architecture_owner_decides_checkbox() -> None:
 
 
 def test_preserve_by_reliable_id_when_text_changes() -> None:
-    old = "- [x] Old wording `[00:01:00]` [owner:: Jacobo] 🆔 jv-11111111 ✅ 2026-12-01\n"
-    new = "- [ ] New wording `[00:01:00]` [owner:: Jacobo] 🆔 jv-11111111\n"
+    old = "- [x] Old wording `[00:01:00]` [owner:: Mateo] 🆔 jv-11111111 ✅ 2026-12-01\n"
+    new = "- [ ] New wording `[00:01:00]` [owner:: Mateo] 🆔 jv-11111111\n"
     assert _preserve_checked_states(new, old).startswith("- [x] New wording")
 
 
@@ -141,8 +141,8 @@ def test_same_ts_reordered_does_not_swap_state() -> None:
 
 def test_preserve_after_tasks_plugin_reorders_fields() -> None:
     # No source_ts → ID not trusted; the plugin moved 🆔 before 📅 on tick.
-    old = "- [x] Ping Benny [owner:: Jacobo] [kind:: mine] 🆔 jv-12345678 📅 2026-12-11 ✅ 2026-12-09\n"
-    new = "- [ ] Ping Benny [owner:: Jacobo] [kind:: mine] 📅 2026-12-11 🆔 jv-12345678\n"
+    old = "- [x] Ping Benny [owner:: Mateo] [kind:: mine] 🆔 jv-12345678 📅 2026-12-11 ✅ 2026-12-09\n"
+    new = "- [ ] Ping Benny [owner:: Mateo] [kind:: mine] 📅 2026-12-11 🆔 jv-12345678\n"
     out = _preserve_checked_states(new, old)
     assert out.startswith("- [x] Ping Benny")
     assert out.rstrip().endswith("✅ 2026-12-09")
@@ -151,7 +151,7 @@ def test_preserve_after_tasks_plugin_reorders_fields() -> None:
 def test_legacy_line_survives_switch_to_structured() -> None:
     old = "- [x] Send [[Benny]] the doc [due:: Friday] — **You** `[00:03:10]` ✅ 2026-12-02\n"
     new = (
-        "- [ ] Send [[Benny]] the doc `[00:03:10]` [owner:: Jacobo] [kind:: mine] "
+        "- [ ] Send [[Benny]] the doc `[00:03:10]` [owner:: Mateo] [kind:: mine] "
         "🆔 jv-0badc0de\n"
     )
     out = _preserve_checked_states(new, old)

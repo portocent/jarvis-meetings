@@ -7,8 +7,9 @@ skip; with JARVIS_PRIVATE_SCAN=required they fail instead.
 
 Denylist lines: `word` is matched as a whole word in any case. `!word`
 moves the word to a case-sensitive list (with the catalog's capitals), for
-a name part that is also an ordinary word ("dan" in Spanish). `-word` drops
-it from the single-word checks altogether ("back"); the person's other name
+a name part that is also an ordinary word in lowercase. `-word` drops it
+from the single-word checks altogether (a word that is ordinary even with a
+capital, like "Field"); the person's other name
 words and slug still catch them.
 """
 
@@ -143,11 +144,11 @@ def test_history_clean():
 
 def test_merge_lists_marks():
     nocase, exact = merge_lists(
-        {"Dale", "Marlow", "Alvin", "Back", "alvin_bauer"},
-        ["# comment", "", "acme", "!dan", "-Back", "!OPS", "!"],
+        {"Mira", "Holt", "Rowan", "Field", "rowan_field"},
+        ["# comment", "", "acme", "!mira", "-Field", "!XYZ", "!"],
     )
-    assert nocase == {"Marlow", "Alvin", "alvin_bauer", "acme"}
-    assert exact == {"Dale", "OPS"}  # the catalog's capitals; as written otherwise
+    assert nocase == {"Holt", "Rowan", "rowan_field", "acme"}
+    assert exact == {"Mira", "XYZ"}  # the catalog's capitals; as written otherwise
 
 
 def test_scan_reports_files_not_words(tmp_path):

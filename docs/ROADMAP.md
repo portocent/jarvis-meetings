@@ -1790,3 +1790,31 @@ The average gain cannot be applied to the specific miss that started this.
   CPU once, then instant.
 
 Review follow-up full suite: **387 passed, 1 skipped** (macOS end-to-end).
+
+---
+
+## 10. Deferred: calendar and task app — **📌 parked 2026-12-23**
+
+Two ideas from the voxtype comparison (`docs/adr/PLAN-mejoras-voxtype.md`,
+V2 and V10), parked until they are needed.
+
+### 10.1 Meeting title and attendees from the calendar (V2)
+
+- [ ] When a recording starts, the event in progress (±10 min) gives the
+      title, and later the attendees.
+- Connect the calendar directly, Google Calendar or Microsoft Graph with
+  OAuth, not through a private iCal link: Outlook's iCal feed has no
+  attendees, and the link itself is a secret.
+- Same need as step 3.3 of `docs/adr/PLAN-mejoras-anarlog.md`; do them
+  together.
+
+### 10.2 Send an action item to Todoist (V10)
+
+- [ ] A button per action item in the panel that adds it to Todoist.
+- Todoist because it is the only one of the candidates on Linux, the Mac
+  and the phone (Omarchy reminders are Linux-only, Apple Reminders
+  Mac/iPhone-only).
+- Obsidian stays the source of action items; Todoist gets a copy when the
+  button is pressed.
+- The Todoist API token goes in the server's secrets file.
+- Waiting for: a Todoist account.

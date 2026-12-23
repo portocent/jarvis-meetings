@@ -101,6 +101,7 @@ Coste: S = horas, M = un día, L = varios días.
     *   Las tareas siguen yendo a Obsidian, que es la fuente. Todoist recibe una copia al pulsar el botón.
     *   El token de Todoist va en el archivo de secretos del servidor.
 4.  **V2:** más adelante, y mejor con el calendario conectado directamente (Google Calendar o Microsoft Graph con OAuth) que con un enlace iCal. Es lo mismo que pide el 3.3 del plan de anarlog, porque el iCal de Outlook no trae asistentes.
+5.  **V2 y V10 al roadmap** (2026-12-23): el autor aún no tiene Todoist, y el calendario va después. Quedan en `docs/ROADMAP.md` §10 con estas decisiones.
 
 ## 6. Estado
 

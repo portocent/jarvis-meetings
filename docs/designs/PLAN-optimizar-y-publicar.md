@@ -1525,6 +1525,68 @@ digan otra cosa:
 *   **Comprobación:** en el primer push, el job pasa. La action es gratuita
     para repos de una cuenta personal.
 
+#### Notas de la implementación (2026-12-22)
+
+*   **Variantes.** La búsqueda dio 86 candidatas; 16 son variantes reales y
+    entran en el mapa. La lista, marcada, está en
+    `~/.config/jarvis/name-variants-review.txt`. El autor la revisa antes de
+    la Fase 6.
+*   **El mapa** tiene 427 reglas. Cambios frente al plan:
+    *   El límite de palabra también acepta un escape `\n`, `\t` o `\r`
+        justo antes del nombre. Sin eso, un nombre al principio de una cadena
+        con `"\n..."` no se cambiaba.
+    *   Los hubs y los proyectos se cambian en cualquier combinación de
+        mayúsculas, no solo como se escriben en el vault.
+    *   Cubre además los nombres de los proyectos del vault, dos siglas
+        internas y dos nombres internos de producto.
+    *   Un nombre de pila se cambió por otro que sigue a 2 ediciones de
+        «this», para que `test_common_word_can_sit_inside_the_cap` pruebe lo
+        mismo.
+    *   El mapa no cambia su propia salida: la segunda pasada solo tocó las
+        dos líneas que tenía que tocar.
+    *   Aplicado en memoria a todo `git log --all -p --format=%B`, la prueba
+        del guardián no encuentra nada. La Fase 6 debería pasar a la primera.
+*   **La lista privada** tiene un tercer tipo de línea, `-palabra`: quita esa
+    palabra de la búsqueda por palabras sueltas. Es para una parte de un
+    nombre que es una palabra corriente incluso con mayúscula. Las otras
+    palabras del nombre y el slug siguen vigilando a esa persona.
+*   **Una entrada que el plan no tenía: `jarvis/config.py`.** Sus valores por
+    defecto de `project_map` (75 temas del autor) y `default_project` eran
+    datos de esta instalación. Ahora son `{}` y `""`. El cargador no leía
+    `[summarize.topic_synthesis]` ni `project_map`, aunque
+    `config.example.toml` decía que se podían cambiar; ahora los lee, con una
+    prueba. El mapa del autor espera en
+    `~/.config/jarvis/project-map.pending.toml`, porque `main` avisa de las
+    claves nuevas.
+*   **gitleaks** encuentra una sola huella, no dos: el segundo commit de mayo
+    solo borró la clave, y gitleaks no informa de las líneas borradas.
+*   **Las licencias de los modelos:**
+
+    | Modelo | Licencia | Condición |
+    |---|---|---|
+    | `pyannote/speaker-diarization-community-1` | CC BY 4.0 | aceptar los términos en HF y usar un token |
+    | `pyannote/segmentation-3.0` | MIT | ídem |
+    | `pyannote/embedding` (voice ID) | MIT | ídem |
+    | `Qwen/Qwen3-ASR-1.7B` | Apache 2.0 | |
+    | `Qwen/Qwen3-ForcedAligner-0.6B` (opción del runner) | Apache 2.0 | |
+    | `faster-whisper-large-v3-turbo` (el repo pasó a `dropbox-dash/`; HF redirige) | MIT | |
+    | wav2vec2 de torchaudio, inglés (`WAV2VEC2_ASR_BASE_960H`) | MIT | |
+    | wav2vec2 de torchaudio, español, francés, alemán, italiano (VoxPopuli) | CC BY-NC 4.0 | solo uso no comercial |
+
+    Los VoxPopuli solo se usan al alinear una reunión en esos idiomas.
+    Pregunta para el autor: ¿se quitan de la configuración por defecto, como
+    dice *Risks & Limits*, o basta con avisarlo en el README?
+*   **Pendiente para cuando este código sustituya a producción:**
+    *   añadir `~/.config/jarvis/project-map.pending.toml` al final de
+        `config.toml`;
+    *   añadir
+        `COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml` al
+        `.env` (con el compose de `main` rompería `docker compose`).
+        `JARVIS_AUDIO_ARCHIVE` ya está en el `.env`, con el mismo valor que
+        el de `main` por defecto;
+    *   `JARVIS_PREFERRED_MIC` y `JARVIS_PREFERRED_MONITOR` ya están en
+        `~/.config/environment.d/jarvis.conf` y en el entorno de systemd.
+
 ### Fase 2 — Ordenado
 
 #### 1. `pyproject.toml` (Modificar)

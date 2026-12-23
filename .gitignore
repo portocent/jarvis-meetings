@@ -41,6 +41,7 @@ temp_chunks/
 *.wav
 *.mp3
 *.flac
+!examples/sample/*.flac
 *.m4a
 *.opus
 *.ogg

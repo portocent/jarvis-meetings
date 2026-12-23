@@ -124,6 +124,8 @@ _VOICEID_KEYS: dict[str, Any] = {
     "update_check_days": int,
     "store_dir": "path",
     "min_speaker_seconds": float,
+    "merge_small_share": float,
+    "merge_min_similarity": float,
 }
 
 _LLM_KEYS: dict[str, Any] = {

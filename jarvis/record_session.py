@@ -1092,6 +1092,7 @@ def finish_recording(run: RecordingRun) -> None:
             pyannote_cfg=cfg.diarize.pyannote,
             whisperx_cfg=cfg.diarize.whisperx,
             whisper_cfg=cfg.whisper,
+            voiceid_cfg=cfg.diarize.voiceid,
         )
         others_path = capture.masters.get("others")
         mic_path = capture.masters.get("you")

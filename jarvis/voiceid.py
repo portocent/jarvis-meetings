@@ -797,6 +797,72 @@ def embed_session(
     return emb.embed_speakers(wav or _others_wav(session_dir, session_id), intervals)
 
 
+def echo_merges(
+    segments: Iterable[Any],
+    centroids: dict[str, np.ndarray],
+    *,
+    max_share: float,
+    min_similarity: float,
+) -> dict[str, str]:
+    """`{small group: group it joins}` for the "others" speaker groups.
+
+    A group with under `max_share` of the speech joins the most similar group
+    that has more speech, if the cosine of their centroids is at least
+    `min_similarity`. The diarizer's unknown group never merges.
+    """
+    from .diarize import is_diarizer_unknown_id
+
+    np = _np()
+    talk: dict[str, float] = {}
+    for seg in segments:
+        role, start, end, sid = _seg_fields(seg)
+        if role == "others" and sid and not is_diarizer_unknown_id(sid):
+            talk[sid] = talk.get(sid, 0.0) + max(0.0, end - start)
+    total = sum(talk.values())
+    if total <= 0:
+        return {}
+    out: dict[str, str] = {}
+    for g in sorted(talk, key=talk.get):
+        if g not in centroids or talk[g] / total >= max_share:
+            continue
+        cands = [(float(np.dot(centroids[g], centroids[o])), o)
+                 for o in centroids if o != g and talk.get(o, 0.0) > talk[g]]
+        if cands:
+            sim, target = max(cands)
+            if sim >= min_similarity:
+                out[g] = target
+    for g in out:  # a -> b -> c becomes a -> c
+        while out[g] in out:
+            out[g] = out[out[g]]
+    return out
+
+
+def merge_echo_groups(
+    segments: list[Any],
+    wav: Path,
+    cfg: VoiceIdConfig,
+    *,
+    embedder: VoiceEmbedder | None = None,
+) -> dict[str, str]:
+    """Join each small "echo" speaker group into the voice it matches, in place.
+
+    Rewrites `speaker_id` on the segments; returns `{old: new}` (empty when
+    off, when there is one group, or when the embedding model is unavailable).
+    """
+    if cfg.merge_min_similarity <= 0 or cfg.merge_small_share <= 0:
+        return {}
+    intervals = speaker_intervals_from_segments(segments, role="others", min_seconds=cfg.min_speaker_seconds)
+    if len(intervals) < 2:
+        return {}
+    centroids = (embedder or VoiceEmbedder(cfg)).embed_speakers(wav, intervals)
+    merges = echo_merges(segments, centroids, max_share=cfg.merge_small_share,
+                         min_similarity=cfg.merge_min_similarity)
+    for seg in segments:
+        if getattr(seg, "speaker_id", None) in merges:
+            seg.speaker_id = merges[seg.speaker_id]
+    return merges
+
+
 def _archived_others_wav(cfg: Config, session_dir: Path, session_id: str) -> Path | None:
     """Temporary 16 kHz mono WAV of an archived session's `others` track.
 

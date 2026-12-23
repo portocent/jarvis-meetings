@@ -306,6 +306,7 @@ def reprocess_session_with_whisperx(
         cfg=cfg.diarize.whisperx,
         whisper_cfg=cfg.whisper,
         pyannote_cfg=cfg.diarize.pyannote,
+        voiceid_cfg=cfg.diarize.voiceid,
     )
     set_asr_context(diarizer, cfg)
 

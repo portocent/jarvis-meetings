@@ -560,8 +560,19 @@ them without any extra step.
 
 Tuning lives under `[diarize.voiceid]` in `config.toml` (`enabled`,
 `model`, `device`, `threshold`, `suggest_threshold`, `hf_token_env`,
-`min_speaker_seconds`, `store_dir`) — see `config.example.toml` for the
-fully commented block.
+`min_speaker_seconds`, `store_dir`, `merge_small_share`,
+`merge_min_similarity`) — see `config.example.toml` for the fully
+commented block.
+
+**Echo groups.** The diarizer sometimes gives one person a second, small
+group, made mostly of overlapped speech, so the same person shows up twice
+to label. Right after diarization, a group with under 10 % of the others'
+speech joins its most similar larger group when their voice prints (the
+voice-id model, over the transcript's segments) reach cosine 0.60; the log
+shows `🔗 small speaker groups joined …`. The diarizer's own centroids cannot
+do this: two echoes look more like each other than like their owners. On
+AMI validation it took DER from 13.5 % to 12.0 % and WDER from 10.1 % to
+8.5 % (`docs/bench/results.tsv`). `merge_min_similarity = 0` turns it off.
 
 ### Full reprocess with WhisperX (`--reprocess-whisperx`)
 

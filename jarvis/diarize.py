@@ -184,6 +184,7 @@ def make_diarizer(
     pyannote_cfg: PyannoteConfig | None = None,
     whisperx_cfg: WhisperXConfig | None = None,
     whisper_cfg: WhisperConfig | None = None,
+    voiceid_cfg: VoiceIdConfig | None = None,
 ) -> Diarizer:
     """Factory that selects the backend.
 
@@ -212,10 +213,11 @@ def make_diarizer(
         from .diarize_whisperx import WhisperXDiarizer  # type: ignore
         return WhisperXDiarizer(
             cfg=whisperx_cfg, whisper_cfg=whisper_cfg, pyannote_cfg=pyannote_cfg,
+            voiceid_cfg=voiceid_cfg,
         )
     raise ValueError(f"Unknown diarization backend: {backend}")
 
 
 # Forward reference for type hints without a circular import at runtime.
 if TYPE_CHECKING:
-    from .config import PyannoteConfig, WhisperConfig, WhisperXConfig  # noqa: F401
+    from .config import PyannoteConfig, VoiceIdConfig, WhisperConfig, WhisperXConfig  # noqa: F401

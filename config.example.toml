@@ -518,6 +518,15 @@ proper_nouns = [
 # Default: 3.0
 # min_speaker_seconds = 3.0
 
+# Echo groups. The diarizer sometimes gives one person a second, small group,
+# made mostly of overlapped speech, so you label the same person twice. Right
+# after diarization, a group with under `merge_small_share` of the others'
+# speech joins its most similar larger group when their voice prints (this
+# model) are at least `merge_min_similarity` alike. 0 turns it off.
+# Default: 0.10 / 0.60
+# merge_small_share = 0.10
+# merge_min_similarity = 0.60
+
 # Override the store location. Default: ~/.config/jarvis/voices/
 # store_dir = "~/.config/jarvis/voices"
 

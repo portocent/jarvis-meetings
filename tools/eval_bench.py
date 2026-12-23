@@ -306,11 +306,27 @@ def _meetings(args: argparse.Namespace) -> tuple[Path, list[Path]]:
     return data, meetings
 
 
-def _jarvis_segments(mdir: Path):
+def _jarvis_segments(mdir: Path, hyp: str = "hyp.json", merge_echo: bool = True):
+    """The runner's payload, Jarvis's segments, and the diarizer's turns, as production sees them.
+
+    With `merge_echo`, small echo groups join the voice they match
+    (`jarvis.voiceid.merge_echo_groups`, default settings), in the segments
+    and in the turns, as `WhisperXDiarizer.run_on_wav` does.
+    """
     from jarvis.diarize_whisperx import WhisperXDiarizer
 
-    payload = json.loads((mdir / "hyp.json").read_text())
-    return payload, WhisperXDiarizer._segments_from_payload(payload, "others")
+    payload = json.loads((mdir / hyp).read_text())
+    segments = WhisperXDiarizer._segments_from_payload(payload, "others")
+    merged: dict[str, str] = {}
+    if merge_echo:
+        from jarvis.config import VoiceIdConfig
+        from jarvis.voiceid import merge_echo_groups
+
+        merged = merge_echo_groups(segments, mdir / "others.wav", VoiceIdConfig())
+        if merged:
+            print(f"{mdir.name}: joined " + ", ".join(f"{a} → {b}" for a, b in sorted(merged.items())), flush=True)
+    turns = [(s, e, merged.get(g, g)) for s, e, g in payload["diarization"]]
+    return payload, segments, turns
 
 
 class _Score:
@@ -380,13 +396,12 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
                 cmd += ["--asr-python", str(venv_py)]
         subprocess.run(cmd, check=True)
         runner_s += time.monotonic() - t0
-        payload, segments = _jarvis_segments(mdir)
+        payload, segments, turns = _jarvis_segments(mdir, merge_echo=not args.no_merge_echo)
         if args.asr != "whisper" and not str(payload.get("asr", "")).startswith(args.asr):
             raise SystemExit(f"{mdir.name}: the runner fell back to Whisper; see its log")
         audio_s += float(payload.get("audio_duration_s") or 0.0)
         # DER on the diarizer's own turns (overlap included), like anarlog's;
         # the transcript's segments only cover words and never overlap.
-        turns = [tuple(t) for t in payload["diarization"]]
         score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,
                   hyp_words(segments))
     score.write(args.label, data.name, audio_s, runner_s,
@@ -395,18 +410,16 @@ def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
 
 def cmd_score(args: argparse.Namespace) -> None:
     """Score each meeting's saved hyp.<name>.json without transcribing again."""
-    from jarvis.diarize_whisperx import WhisperXDiarizer
-
     data, meetings = _meetings(args)
     score = _Score()
     audio_s = 0.0
     for mdir in meetings:
-        payload = json.loads((mdir / f"hyp.{args.hyp_name}.json").read_text())
+        payload, segments, turns = _jarvis_segments(mdir, f"hyp.{args.hyp_name}.json",
+                                                    merge_echo=not args.no_merge_echo)
         audio_s += float(payload.get("audio_duration_s") or 0.0)
-        segments = WhisperXDiarizer._segments_from_payload(payload, "others")
-        score.add(mdir.name, json.loads((mdir / "ref.json").read_text()),
-                  [tuple(t) for t in payload["diarization"]], hyp_words(segments))
-    score.write(args.label, data.name, audio_s, 0.0, f"score: hyp.{args.hyp_name}.json")
+        score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns, hyp_words(segments))
+    score.write(args.label, data.name, audio_s, 0.0, f"score: hyp.{args.hyp_name}.json"
+                + (" --no-merge-echo" if args.no_merge_echo else ""))
 
 
 def cmd_export(args: argparse.Namespace) -> None:
@@ -438,7 +451,7 @@ def cmd_rttm(args: argparse.Namespace) -> None:
     score = _Score()
     for mdir in meetings:
         turns = read_rttm(args.rttm_dir / f"{mdir.name}.rttm")
-        _, segments = _jarvis_segments(mdir)
+        _, segments, _ = _jarvis_segments(mdir, merge_echo=False)  # the other system's turns label them
         score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,
                   assign_words(hyp_words(segments), turns))
     score.write(args.label, data.name, 0.0, 0.0, f"rttm: {args.rttm_dir}", wer_is_own=False)
@@ -465,14 +478,13 @@ def cmd_correct(args: argparse.Namespace) -> None:
     t0 = time.monotonic()
     changed = total = 0
     for mdir in meetings:
-        payload, segments = _jarvis_segments(mdir)
+        payload, segments, turns = _jarvis_segments(mdir)
         slots = [w for s in segments for w in (s.words or [])]
         fixed, n = correct_words(client, [w["word"] for w in slots], language="English", workers=16,
                                  printer=lambda m: print(m, flush=True))
         changed, total = changed + n, total + len(slots)
         for w, text in zip(slots, fixed, strict=True):
             w["word"] = text
-        turns = [tuple(t) for t in payload["diarization"]]
         score.add(mdir.name, json.loads((mdir / "ref.json").read_text()), turns,
                   hyp_words(segments))
     print(f"{changed}/{total} words changed")
@@ -498,6 +510,9 @@ def main() -> None:
             sp.add_argument("--model", default="", help="model id, overrides the preset's")
         if name == "score":
             sp.add_argument("--hyp-name", required=True, help="scores hyp.<name>.json")
+        if name in ("run", "score"):
+            sp.add_argument("--no-merge-echo", action="store_true",
+                            help="keep small echo speaker groups apart (production joins them)")
         if name in ("run", "rttm", "correct", "score"):
             sp.add_argument("--label", required=True, help="What this run changes.")
         if name == "run":

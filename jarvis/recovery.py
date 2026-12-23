@@ -169,6 +169,7 @@ def retranscribe_session(
             pyannote_cfg=cfg.diarize.pyannote,
             whisperx_cfg=cfg.diarize.whisperx,
             whisper_cfg=cfg.whisper,
+            voiceid_cfg=cfg.diarize.voiceid,
         )
         if diarizer.enabled and others_path is not None:
             freed = transcriber.unload()

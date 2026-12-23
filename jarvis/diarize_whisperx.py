@@ -48,7 +48,7 @@ from .diarize import (
 )
 
 if TYPE_CHECKING:
-    from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
+    from .config import PyannoteConfig, VoiceIdConfig, WhisperConfig, WhisperXConfig
     from .transcribe import TranscribedSegment
 
 
@@ -89,10 +89,12 @@ class WhisperXDiarizer(Diarizer):
         cfg: WhisperXConfig | None = None,
         whisper_cfg: WhisperConfig | None = None,
         pyannote_cfg: PyannoteConfig | None = None,
+        voiceid_cfg: VoiceIdConfig | None = None,
     ) -> None:
         from .config import PyannoteConfig, WhisperConfig, WhisperXConfig
 
         self.cfg = cfg or WhisperXConfig()
+        self.voiceid_cfg = voiceid_cfg  # None: no echo-group merging
         self.last_asr: str | None = None  # what wrote the text of the last run
         # Names for Qwen3-ASR's context (the people catalog). Whisper does not
         # get them: its hotwords prompt holds ~300 chars and extra names distract it.
@@ -203,6 +205,16 @@ class WhisperXDiarizer(Diarizer):
         self._log_timings(payload, audio_path)
         self.timings[_stream_label(audio_path)] = _timing_record(payload)
         new_segments = self._segments_from_payload(payload, speaker_role)
+        if speaker_role == "others" and self.voiceid_cfg is not None:
+            try:
+                from .voiceid import merge_echo_groups
+
+                merged = merge_echo_groups(new_segments, audio_path, self.voiceid_cfg)
+                if merged:
+                    print("🔗 small speaker groups joined to the voice they match: "
+                          + ", ".join(f"{a} → {b}" for a, b in sorted(merged.items())), file=sys.stderr)
+            except Exception as e:  # never lose the transcript over it
+                print(f"⚠️  echo-group merge skipped: {e}", file=sys.stderr)
         profiles = self._build_profiles(new_segments, speaker_role)
         return new_segments, profiles
 

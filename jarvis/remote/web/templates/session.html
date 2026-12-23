@@ -69,11 +69,11 @@
 
 {% if share %}
 <h2>Compartir</h2>
-<p class="muted">Revisa y corrige el texto antes de mandarlo. No sale nada de aquí hasta que lo pegues o envíes tú.</p>
-<textarea id="share-text" class="share" rows="14">{{ share.text }}</textarea>
-{% if share.transcript %}<textarea id="share-transcript" hidden>{{ share.transcript }}</textarea>
-<label class="hint"><input type="checkbox" id="share-with-transcript" data-heading="{{ share.transcript_heading }}"> Añadir la transcripción</label>{% endif %}
-<div><button type="button" id="share-copy">Copiar</button> <button type="button" id="share-mail" data-subject="{{ s.title or s.id }}">Correo</button> <span class="muted" id="share-msg"></span></div>
+<p class="muted">Así se verá. Puedes corregirlo aquí mismo. «Copiar» lo copia con formato; «Correo» lo copia y abre un correo nuevo: pégalo con Ctrl+V (⌘V en el Mac). No sale nada de aquí hasta que lo pegues tú.</p>
+<div id="share-doc" class="share-doc" contenteditable="true">{{ share.html|safe }}</div>
+{% if share.transcript_html %}<template id="share-transcript">{{ share.transcript_html|safe }}</template>
+<label class="hint"><input type="checkbox" id="share-with-transcript"> Añadir la transcripción</label>{% endif %}
+<div><button type="button" id="share-copy">Copiar</button> <a class="button" id="share-mail" href="{{ share.mailto }}">Correo</a> <span class="muted" id="share-msg"></span></div>
 {% endif %}
 
 <h2>Historial de trabajos</h2>

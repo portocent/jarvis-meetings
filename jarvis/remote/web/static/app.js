@@ -34,37 +34,36 @@
     });
   });
 
-  // Share a meeting (session page): copy the text, or open a mail draft with it.
-  var shareText = document.getElementById("share-text");
-  if (shareText) {
+  // Share a meeting (session page): copy the formatted message as rich text,
+  // alone or before opening a mail draft (a mailto: link carries no HTML).
+  var shareDoc = document.getElementById("share-doc");
+  if (shareDoc) {
     var shareMsg = document.getElementById("share-msg");
     var withTr = document.getElementById("share-with-transcript");
     if (withTr) {
       withTr.addEventListener("change", function () {
-        var sep = "\n\n" + withTr.getAttribute("data-heading") + "\n\n";
-        var i = shareText.value.indexOf(sep);
-        if (i >= 0) shareText.value = shareText.value.slice(0, i);
-        if (withTr.checked) shareText.value += sep + document.getElementById("share-transcript").value;
+        var old = shareDoc.querySelector("[data-share-transcript]");
+        if (old) old.remove();
+        if (withTr.checked) shareDoc.appendChild(document.getElementById("share-transcript").content.cloneNode(true));
       });
     }
+    // Selecting and copying works on the plain-http panel too, where the clipboard API is off.
+    var copyDoc = function () {
+      var sel = window.getSelection(), range = document.createRange();
+      range.selectNodeContents(shareDoc);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      sel.removeAllRanges();
+      return ok;
+    };
     document.getElementById("share-copy").addEventListener("click", function () {
-      function done() { shareMsg.textContent = "Copiado."; }
-      function byHand() {
-        shareText.select();
-        try { if (document.execCommand("copy")) { done(); return; } } catch (e) { /* below */ }
-        shareMsg.textContent = "Selecciónalo y cópialo a mano (Ctrl+C).";
-      }
-      // The clipboard API needs https or localhost; the panel over Tailscale is plain http.
-      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(shareText.value).then(done, byHand);
-      else byHand();
+      shareMsg.textContent = copyDoc() ? "Copiado con formato." : "Selecciónalo y cópialo a mano (Ctrl+C).";
     });
-    var mail = document.getElementById("share-mail");
-    mail.addEventListener("click", function () {
-      var url = "mailto:?subject=" + encodeURIComponent(mail.getAttribute("data-subject")) +
-        "&body=" + encodeURIComponent(shareText.value);
-      // shortcut: a fixed 8000-character limit; some mail apps cut sooner, others take more.
-      if (url.length > 8000) { shareMsg.textContent = "Demasiado largo para un enlace de correo: usa Copiar y pégalo."; return; }
-      window.location.href = url;
+    document.getElementById("share-mail").addEventListener("click", function () {
+      shareMsg.textContent = copyDoc() ? "Copiado: pégalo en el correo con Ctrl+V (⌘V en el Mac)."
+        : "No se pudo copiar: selecciónalo, cópialo y pégalo en el correo.";
     });
   }
 

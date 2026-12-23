@@ -146,10 +146,10 @@ class Renderer:
             summary = (sdir / f"{sid}.summary.md").read_text(encoding="utf-8")[:20000]
         share = None
         if sdir and summary:
-            from .share import share_text
+            from .share import share_message
 
             when = _date_from_id(sid, "%Y-%m-%d %H:%M") + (f" · {_fmt_dur(st['duration_s'])}" if st.get("duration_s") else "")
-            share = share_text(sdir, sid, st.get("title", ""), when, summary, st.get("language") or "")
+            share = share_message(sdir, sid, st.get("title", ""), when, summary, st.get("language") or "")
         notes_path = sdir / f"{sid}.notes.md" if sdir else None
         notes = notes_path.read_text(encoding="utf-8") if notes_path and notes_path.exists() else ""
         return self._page("session.html", s=st, jobs=jobs, audio=audio, summary=summary, share=share,

@@ -121,7 +121,6 @@ form.wsform label.check { display: flex; gap: .5rem; align-items: baseline; font
   align-items: center; padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--line); }
 .player label { display: flex; align-items: center; gap: 6px; }
 a.ts { text-decoration: none; }
-textarea.share { width: 100%; box-sizing: border-box; font: inherit; }
 ol.lines { list-style: none; padding: 0; }
 ol.lines li { padding: 4px 0; border-bottom: 1px solid var(--line); }
 ol.lines li.edited { border-left: 3px solid var(--muted); padding-left: 6px; }
@@ -132,3 +131,9 @@ ol.lines summary { display: inline; cursor: pointer; color: var(--muted); }
 .lineform { display: grid; gap: 6px; margin: 6px 0; }
 .lineform textarea { width: 100%; box-sizing: border-box; font: inherit; }
 form.pending { margin: 8px 0; }
+/* The share preview looks like the mail it becomes: dark on white in both themes,
+   because copying keeps these colors. */
+.share-doc { background: #fff; color: #1d1f21; border: 1px solid var(--line); border-radius: 8px;
+  padding: 4px 16px; max-height: 60vh; overflow: auto; }
+.share-doc * { color: #1d1f21; }
+.share-doc .ts { color: #6b7075; }

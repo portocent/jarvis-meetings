@@ -24,6 +24,7 @@ from jarvis.config import (
     OpenAICompatibleConfig,
     PyannoteConfig,
     SummarizeConfig,
+    TopicSynthesisConfig,
     UIConfig,
     VoiceIdConfig,
     WhisperConfig,
@@ -45,6 +46,7 @@ SECTIONS = {
     "llm.openai_compat": (CF._OPENAI_COMPAT_KEYS, "llm.openai_compat"),
     "summarize": (CF._SUMMARIZE_KEYS, "summarize"),
     "summarize.architecture": (CF._SUMMARIZE_ARCHITECTURE_KEYS, "summarize.architecture"),
+    "summarize.topic_synthesis": (CF._SUMMARIZE_TOPIC_SYNTHESIS_KEYS, "summarize.topic_synthesis"),
     "ui": (CF._UI_KEYS, "ui"),
     "export.obsidian": (CF._EXPORT_OBSIDIAN_KEYS, "export.obsidian"),
 }
@@ -147,6 +149,7 @@ def test_no_schema_key_dropped_from_configfile():
         "llm.openai_compat": OpenAICompatibleConfig,
         "summarize": SummarizeConfig,
         "summarize.architecture": ArchitectureSummarizeConfig,
+        "summarize.topic_synthesis": TopicSynthesisConfig,
         "ui": UIConfig,
         "export.obsidian": ObsidianExportConfig,
     }
@@ -157,3 +160,16 @@ def test_no_schema_key_dropped_from_configfile():
         field_names = {f.name for f in dataclasses.fields(cls)}
         bad = [k for k in schema if k not in field_names]
         assert not bad, f"[{section}] schema keys missing on {cls.__name__}: {bad}"
+
+
+def test_topic_synthesis_and_project_map_load_from_toml():
+    """Both were documented but ignored as unknown keys until 2026-12-22."""
+    cfg = Config()
+    warnings = CF.apply_config_data(cfg, {
+        "summarize": {"topic_synthesis": {"default_project": "Ops", "enabled": False}},
+        "export": {"obsidian": {"project_map": {"Billing API": "Billing"}}},
+    })
+    assert warnings == []
+    assert cfg.summarize.topic_synthesis.default_project == "Ops"
+    assert cfg.summarize.topic_synthesis.enabled is False
+    assert cfg.export.obsidian.project_map == {"Billing API": "Billing"}

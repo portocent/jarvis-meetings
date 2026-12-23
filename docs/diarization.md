@@ -571,8 +571,10 @@ speech joins its most similar larger group when their voice prints (the
 voice-id model, over the transcript's segments) reach cosine 0.65; the log
 shows `🔗 small speaker groups joined …`. The diarizer's own centroids cannot
 do this: two echoes look more like each other than like their owners. On
-AMI validation it took DER from 13.5 % to 12.0 % and WDER from 10.1 % to
-8.5 % (`docs/bench/results.tsv`). `merge_min_similarity = 0` turns it off.
+AMI it took DER from 13.5 % to 12.2 % (validation) and from 15.7 % to
+14.6 % (test), and WDER from 10.1 % to 8.8 % and from 10.9 % to 10.0 %
+(`docs/bench/results.tsv`), with no merge of two different people there
+or in 27 real labeled sessions. `merge_min_similarity = 0` turns it off.
 
 ### Full reprocess with WhisperX (`--reprocess-whisperx`)
 

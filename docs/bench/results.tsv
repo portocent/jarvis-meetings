@@ -63,3 +63,5 @@ date	commit	label	data	meetings	ref_words	WER	DER	WDER	audio_min	runner_s	rtfx	r
 2026-12-23	998579d	voxtype 1.3.2 meeting import: parakeet-ultra Q8 (GGUF, Vulkan) + ml diarization (ECAPA), defaults; 4 meetings in 207 s wall	ami-validation-0	4	17789	0.1949	0.3429	0.1812	107.9	0	-	score: hyp.voxtype-parakeet.json	0.2060
 2026-12-23	321f1ff	V7 echo groups joined (voice-id cos >= 0.60, < 10 % of speech) on the baseline-1 hypothesis (4593434)	ami-validation-0	4	17789	0.1825	0.1196	0.0853	107.9	0	-	score: hyp.baseline-1.json	0.1923
 2026-12-23	321f1ff-dirty	FINAL V7 echo groups joined (voice-id cos >= 0.60, < 10 % of speech), qwen3 hypothesis, AMI test (13 meetings)	ami-test-all	13	63646	0.2107	0.1439	0.0973	414.7	0	-	score: hyp.qwen3.json	0.2086
+2026-12-23	0e40552	V7 echo merge at cos >= 0.65 (chosen after seeing test + the author's sessions)	ami-validation-0	4	17789	0.1825	0.1222	0.0881	107.9	0	-	score: hyp.baseline-1.json	0.1923
+2026-12-23	0e40552-dirty	V7 echo merge at cos >= 0.65 (chosen after seeing test + the author's sessions)	ami-test-all	13	63646	0.2107	0.1460	0.0995	414.7	0	-	score: hyp.qwen3.json	0.2086

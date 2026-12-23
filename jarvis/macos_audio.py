@@ -17,7 +17,7 @@ How it works:
   recording — it warns and continues.
 
 Everything here is macOS-only; on other platforms callers should treat the
-module as absent. See JARVIS_ROADMAP.md for the future Core Audio Taps
+module as absent. See docs/ROADMAP.md for the future Core Audio Taps
 alternative (no BlackHole needed on macOS 14.4+).
 """
 

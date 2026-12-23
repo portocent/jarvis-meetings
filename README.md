@@ -168,7 +168,7 @@ jarvis/
 │   ├── setup-macos.sh        # macOS extras: brew stack + hotkey launcher
 │   └── jarvis-record-macos   # global-hotkey recorder (skhd/Raycast)
 ├── config.example.toml       # exhaustive reference for every field
-├── JARVIS_ROADMAP.md         # improvements checklist
+├── docs/ROADMAP.md           # improvements checklist
 └── README.md
 ```
 
@@ -573,7 +573,7 @@ Device is the active output (adjust volume in the app you're using, or in
 Audio MIDI Setup). `tools/doctor.py` reports the whole chain (loopback,
 Multi-Output, current output) and warns if your output is routed directly
 to BlackHole. A driver-free future alternative (Core Audio Taps, macOS
-14.4+) is researched in `JARVIS_ROADMAP.md §8`.
+14.4+) is researched in `docs/ROADMAP.md` §8.
 
 ### Disable one of the streams (`--no-mic` / `--no-system`)
 
@@ -2662,7 +2662,7 @@ sessions or vault, so they're safe to run anytime.
 
 ## Roadmap
 
-See [`JARVIS_ROADMAP.md`](./JARVIS_ROADMAP.md) for the full plan. The
+See [`docs/ROADMAP.md`](docs/ROADMAP.md) for the full plan. The
 big AI items — LLM summaries (`§5.18`), Obsidian knowledge-graph export
 (`§5.20`) with workstreams, and the MLX
 backend on Apple Silicon (`§7.4`) — are already shipped. The roadmap

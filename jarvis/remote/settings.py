@@ -49,6 +49,7 @@ class ClientSettings:
     keep_days: int = 7
     poll_minutes: int = 5
     ask_to_record: bool = True  # the agent asks when another program opens the mic
+    meeting_windows: list[str] = field(default_factory=list)  # more meeting windows (title or class)
 
 
 def _section(name: str, config_path: Path | None) -> dict[str, Any]:
@@ -112,6 +113,9 @@ def load_client_settings(config_path: Path | None = None) -> ClientSettings:
             setattr(c, key, int(sec[key]))
     if "ask_to_record" in sec:
         c.ask_to_record = bool(sec["ask_to_record"])
+    if "meeting_windows" in sec:
+        w = sec["meeting_windows"]
+        c.meeting_windows = [str(x) for x in (w if isinstance(w, list) else [w])]
     env = os.environ
     if env.get("JARVIS_SERVER_URL"):
         c.server_url = env["JARVIS_SERVER_URL"].rstrip("/")

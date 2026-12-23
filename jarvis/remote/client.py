@@ -338,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "agent":
         if s.ask_to_record and not a.once:
             from .. import mic_watch
-            mic_watch.start()
+            mic_watch.start(tuple(s.meeting_windows))
         while True:
             try:
                 agent_tick(s)

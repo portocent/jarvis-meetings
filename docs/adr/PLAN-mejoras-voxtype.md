@@ -2,7 +2,7 @@
 
 # Plan de mejora: ideas de voxtype
 
-**Versión 1 — borrador para elegir.** Fecha: 2026-12-23.
+**Versión 2 — orden y decisiones del autor.** Fecha: 2026-12-23.
 **Referencia:** voxtype 1.3.2, el paquete `voxtype-bin` que trae Omarchy ([voxtype.io](https://voxtype.io), [peteonrails/voxtype](https://github.com/peteonrails/voxtype), `docs/MEETING_MODE.md`). Las ideas de anarlog siguen en [PLAN-mejoras-anarlog.md](PLAN-mejoras-anarlog.md).
 
 ## 1. Qué es voxtype
@@ -91,9 +91,19 @@ Coste: S = horas, M = un día, L = varios días.
 4.  **V7,** que se mide en el bench.
 5.  **Después V2, V6 y V8,** según se usen. **V9 y V10** las decide el autor.
 
-## 5. Preguntas para el autor
+## 5. Decisiones del autor (2026-12-23)
 
-1.  ¿Este orden, u otro?
-2.  V9: ¿un recordatorio, el anuncio por audio, o nada?
-3.  V10: ¿usas Todoist o los recordatorios de Omarchy?
-4.  V2: ¿lo hacemos aunque tú ya tengas el widget? Sirve para quien instale Jarvis de cero.
+1.  **Orden:** el de la sección 4.
+2.  **V9:** no se hace.
+3.  **V10:** Todoist. El autor usa Jarvis en Linux y en el Mac, y Todoist es el único de los tres que llega a los dos y al móvil.
+    *   Los recordatorios de Omarchy solo existen en el escritorio Linux.
+    *   Los de Apple, solo en el Mac y el iPhone.
+    *   Las tareas siguen yendo a Obsidian, que es la fuente. Todoist recibe una copia al pulsar el botón.
+    *   El token de Todoist va en el archivo de secretos del servidor.
+4.  **V2:** más adelante, y mejor con el calendario conectado directamente (Google Calendar o Microsoft Graph con OAuth) que con un enlace iCal. Es lo mismo que pide el 3.3 del plan de anarlog, porque el iCal de Outlook no trae asistentes.
+
+## 6. Estado
+
+| # | Estado |
+|---|---|
+| V1 | Hecho en Linux (Hyprland). El agente ya no pregunta por voxtype, grabadores, ni un navegador sin ventana de reunión, y lo deja en su registro («🔇 … not asking»). Con ventana de reunión, su título pasa a `JARVIS_TITLE`. `[client] meeting_windows` añade plataformas. En el Mac no hay títulos de ventana: pregunta como antes. Pendiente: saber el programa en el Mac (CoreAudio, macOS 14.4) |

@@ -11,7 +11,8 @@ def test_mic_apps_skips_level_meters():
     outs = [_out("Google Chrome", "chrome"), _out("pavucontrol", "pavucontrol"),
             _out("x", "foo", media="Peak detect"),
             {"properties": {"media.name": "Remapped mic source input", "pulse.module.id": "536870918"}}]
-    assert mic_apps(outs) == {"Google Chrome"}
+    assert mic_apps(outs) == {"Google Chrome": "chrome"}
+    assert mic_apps([_out("Voxtype", "voxtype-avx2"), _out("ffmpeg", "ffmpeg")]) == {}  # dictation, recorders
 
 
 def test_watcher_asks_once_after_the_mic_stays_open():
@@ -58,3 +59,48 @@ def test_ask_to_record_setting(tmp_path):
     assert load_client_settings(cfg).ask_to_record is True
     cfg.write_text("[client]\ntoken = 't'\nask_to_record = false\n")
     assert load_client_settings(cfg).ask_to_record is False
+
+
+def _win(title, cls="google-chrome", focus=0):
+    return {"title": title, "class": cls, "focusHistoryID": focus}
+
+
+def test_a_browser_counts_only_with_a_meeting_window():
+    from jarvis.mic_watch import classify
+    chrome = {"Google Chrome": "chrome"}
+    assert classify(chrome, None) == ({"Google Chrome"}, "")        # no window titles: ask, as before
+    assert classify(chrome, [_win("Inbox - Google Chrome")]) == (set(), "")   # voice search, dictation
+    assert classify(chrome, [_win("Inbox", focus=0), _win("Meet – Weekly sync - Google Chrome", focus=3)]) \
+        == ({"Google Chrome"}, "Weekly sync")
+    assert classify({"Zoom": "zoom"}, [_win("Inbox")]) == ({"Zoom"}, "")       # a native app always counts
+    web_app = [_win("Room 12", cls="chrome-meet.example.com__-Default")]
+    assert classify(chrome, web_app) == (set(), "")
+    assert classify(chrome, web_app, ("meet.example.com",)) == ({"Google Chrome"}, "Room 12")
+
+
+def test_clean_title():
+    from jarvis.mic_watch import clean_title
+    assert clean_title("(2) Planning | Microsoft Teams") == "Planning"
+    assert clean_title("Meet - abc-defg-hij - Google Chrome") == ""            # a Meet code is no title
+    assert clean_title("Zoom Meeting") == ""
+    assert clean_title("Calendar | Microsoft Teams") == ""
+    assert clean_title("Design review — Mozilla Firefox") == "Design review"
+
+
+def test_grabar_passes_the_title(monkeypatch):
+    import jarvis.mic_watch as mw
+    envs = []
+    monkeypatch.setattr(mw, "IS_MAC", False)
+    monkeypatch.setattr(mw, "_ask_linux", lambda body, button: True)
+    monkeypatch.setattr(mw, "jarvis_is_recording", lambda: False)
+    monkeypatch.setattr(mw.subprocess, "Popen", lambda cmd, env=None, **kw: envs.append(env))
+    mw._ask({"Google Chrome"}, "/bin/rec", "Weekly sync")
+    mw._ask({"Google Chrome"}, "/bin/rec")
+    assert envs[0]["JARVIS_TITLE"] == "Weekly sync" and envs[1] is None
+
+
+def test_meeting_windows_setting(tmp_path):
+    from jarvis.remote.settings import load_client_settings
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[client]\ntoken = 't'\nmeeting_windows = ['meet.example.com', 'Sala']\n")
+    assert load_client_settings(cfg).meeting_windows == ["meet.example.com", "Sala"]

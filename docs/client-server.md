@@ -102,7 +102,12 @@ ln -sf "$PWD/scripts/jarvis-record-linux" ~/.local/bin/jarvis-record
   It also asks «¿Grabar esta reunión?» when another program keeps the
   microphone open for 3 s and Jarvis is not recording, with a «Grabar»
   button that runs `jarvis-record`. It asks once per call, and never records
-  by itself.
+  by itself. Dictation tools (voxtype) and recorders do not count. A
+  browser counts only while a meeting window is open (Meet, Teams, Zoom,
+  Webex, Jitsi, Whereby, a Slack huddle); the window's title, without the
+  browser's name, becomes the meeting's title, so Jarvis does not ask for one
+  at the end. For another platform, add a word of its window title or its
+  web app's address to `[client] meeting_windows = ["meet.example.com"]`.
 
 ### Another Linux machine (a laptop)
 

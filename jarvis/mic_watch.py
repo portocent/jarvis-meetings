@@ -7,7 +7,10 @@ recording, it asks, with a "Grabar" button that runs the recording launcher
 (`jarvis-record`). It never records by itself.
 
 - Linux: polls the PipeWire/Pulse capture streams (`pactl`), which name the
-  program. The question is a notification (`notify-send`).
+  program. Dictation and recording tools do not count. On Hyprland, a browser
+  counts only while a meeting window is open (Meet, Teams, Zoom, ... or
+  `[client] meeting_windows`), and that window's title becomes the
+  recording's provisional title. The question is a notification (`notify-send`).
 - macOS: asks CoreAudio whether the default input device is running for any
   process, which does not name the program. The question is a dialog
   (`osascript`).
@@ -22,6 +25,7 @@ import ctypes
 import ctypes.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -33,25 +37,89 @@ from .recording_state import _read
 
 IS_MAC = sys.platform == "darwin"
 
-# Level meters, audio tools and the sound server's own streams capture too; they are not meetings.
+# Level meters, audio tools, the sound server's own streams, and dictation and recording
+# tools capture too; they are not meetings.
 IGNORED_BINARIES = {"pavucontrol", "pwvucontrol", "wiremix", "easyeffects", "helvum", "qpwgraph",
-                    "pipewire", "pipewire-pulse", "wireplumber"}
+                    "pipewire", "pipewire-pulse", "wireplumber", "ffmpeg", "obs", "audacity",
+                    "gnome-sound-recorder", "kooha", "wf-recorder", "gpu-screen-recorder"}
+IGNORED_PREFIXES = ("voxtype",)  # voxtype-avx2, voxtype-vulkan, ...: dictation
+
+BROWSERS = {"chrome", "chromium", "chromium-browser", "google-chrome", "brave", "brave-browser",
+            "firefox", "firefox-bin", "librewolf", "zen", "zen-bin", "vivaldi", "vivaldi-bin",
+            "msedge", "microsoft-edge", "opera", "epiphany", "falkon"}
+# Matched, without case, against each window's title and class (an installed web app's class
+# holds its host, e.g. chrome-meet.example.com__-Default).
+MEETING_WINDOWS = ("google meet", "meet.google.com", "meet - ", "meet \u2013 ", "microsoft teams",
+                   "teams.microsoft.com", "teams.live.com", "zoom meeting", "zoom workplace",
+                   "zoom.us", "webex", "jitsi", "meet.jit.si", "whereby", "huddle")
 
 TITLE = "¿Grabar esta reunión?"
 
 
-def mic_apps(outputs: list[dict]) -> set[str]:
-    """Names of the programs with a capture stream open, tools excluded."""
-    apps = set()
+def mic_apps(outputs: list[dict]) -> dict[str, str]:
+    """`{program name: binary}` for the programs with a capture stream open, tools excluded."""
+    apps = {}
     for o in outputs:
         p = o.get("properties") or {}
         binary = str(p.get("application.process.binary") or "")
-        if binary in IGNORED_BINARIES or p.get("media.name") == "Peak detect":
+        if binary in IGNORED_BINARIES or binary.startswith(IGNORED_PREFIXES):
             continue
-        if p.get("pulse.module.id"):  # a module's stream (remap, loopback, echo cancel)
-            continue
-        apps.add(str(p.get("application.name") or binary or "Un programa"))
+        if p.get("media.name") == "Peak detect" or p.get("pulse.module.id"):
+            continue  # a level meter, or a module's stream (remap, loopback, echo cancel)
+        apps[str(p.get("application.name") or binary or "Un programa")] = binary
     return apps
+
+
+def _windows() -> list[dict] | None:
+    """Hyprland's windows (`class`, `title`, ...), or None where window titles are unknown."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
+        return None
+    try:
+        return json.loads(subprocess.check_output(["hyprctl", "clients", "-j"], text=True,
+                                                  stderr=subprocess.DEVNULL, timeout=5))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def meeting_window(windows: list[dict], extra: tuple[str, ...] = ()) -> str | None:
+    """Title of the most recently focused meeting window, or None."""
+    pats = [x.lower() for x in (*MEETING_WINDOWS, *extra) if x]
+    hits = [w for w in windows
+            if any(x in f"{w.get('title', '')}\n{w.get('class', '')}".lower() for x in pats)]
+    hits.sort(key=lambda w: w.get("focusHistoryID", 99))
+    return str(hits[0].get("title") or "") if hits else None
+
+
+_BROWSER_SUFFIX = re.compile(r"\s+[-\u2013\u2014]\s+(Google Chrome|Chromium|Mozilla Firefox|Firefox|Brave"
+                             r"|Vivaldi|Microsoft\u200b? Edge|Opera|Zen Browser|LibreWolf)$")
+_NOT_A_TITLE = {"", "google meet", "meet", "microsoft teams", "teams", "zoom", "zoom meeting",
+                "zoom workplace", "webex", "jitsi meet", "whereby", "huddle",
+                "activity", "calendar", "calls", "chat", "files", "apps", "people"}  # Teams' own pages
+
+
+def clean_title(title: str) -> str:
+    """A meeting window's title without the browser and the platform; '' if nothing is left."""
+    t = re.sub(r"^\(\d+\)\s*", "", title.strip())  # "(2) " unread counter
+    t = _BROWSER_SUFFIX.sub("", t)
+    t = re.sub(r"\s*[|\-\u2013]\s*Microsoft Teams$", "", t)
+    t = re.sub(r"^(Google )?Meet\s*[-\u2013\u2014]\s*", "", t).strip()
+    if t.lower() in _NOT_A_TITLE or re.fullmatch(r"[a-z]{3}-[a-z]{4}-[a-z]{3}", t):  # a Meet code
+        return ""
+    return t[:120]
+
+
+def classify(apps: dict[str, str], windows: list[dict] | None,
+             extra: tuple[str, ...] = ()) -> tuple[set[str], str]:
+    """The programs worth asking about, and a provisional title.
+
+    A browser opens the mic for voice search, dictation and voice notes too, so it
+    counts only while a meeting window is open. Without window titles (not
+    Hyprland, or macOS) every program counts, as before.
+    """
+    win = meeting_window(windows, extra) if windows is not None else None
+    calls = {a for a, b in apps.items()
+             if windows is None or win is not None or b not in BROWSERS}
+    return calls, clean_title(win) if win else ""
 
 
 def jarvis_is_recording() -> bool:
@@ -134,9 +202,9 @@ def mac_mic_in_use(get=_mac_get_u32) -> bool:
     return bool(device) and bool(get(device, "gone"))  # kAudioDevicePropertyDeviceIsRunningSomewhere
 
 
-def current_apps() -> set[str]:
+def current_apps() -> dict[str, str]:
     if IS_MAC:
-        return {"Un programa"} if mac_mic_in_use() else set()
+        return {"Un programa": ""} if mac_mic_in_use() else {}
     return mic_apps(_list_outputs())
 
 
@@ -169,29 +237,38 @@ def _ask_mac(body: str, button: bool) -> bool:
     return "button returned:Grabar" in r.stdout
 
 
-def _ask(apps: set[str], record_cmd: str) -> None:
+def _ask(apps: set[str], record_cmd: str, title: str = "") -> None:
     """Ask; run `record_cmd` if "Grabar" is pressed and Jarvis is still not recording."""
     who = ", ".join(sorted(apps))
-    print(f"🎙️  {who}: mic in use, asking whether to record", flush=True)
-    body = f"{who} está usando el micrófono." + ("" if record_cmd else " Empieza a grabar con tu atajo.")
+    print(f"🎙️  {who}: mic in use, asking whether to record"
+          + (" (title from the meeting window)" if title else ""), flush=True)
+    body = (f"{who} está usando el micrófono." + (f" Reunión: «{title}»." if title else "")
+            + ("" if record_cmd else " Empieza a grabar con tu atajo."))
     try:
         pressed = (_ask_mac if IS_MAC else _ask_linux)(body, bool(record_cmd))
     except (OSError, subprocess.SubprocessError):
         return
     # The question can stay open for minutes: the launchers do not check for a running recording.
     if pressed and record_cmd and not jarvis_is_recording():
-        subprocess.Popen([record_cmd], start_new_session=True,
+        env = {**os.environ, "JARVIS_TITLE": title} if title else None
+        subprocess.Popen([record_cmd], start_new_session=True, env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def watch(record_cmd: str, interval: float = 2.0) -> None:
+def watch(record_cmd: str, interval: float = 2.0, extra: tuple[str, ...] = ()) -> None:
     """Poll forever; each question runs in its own thread, so polling goes on."""
     w, last_error = Watcher(), ""
     while True:
         try:
-            ask = w.update(current_apps(), time.monotonic(), jarvis_is_recording())
+            apps = current_apps()
+            ask = w.update(set(apps), time.monotonic(), jarvis_is_recording())
             if ask:
-                threading.Thread(target=_ask, args=(ask, record_cmd), daemon=True).start()
+                calls, title = classify({a: apps[a] for a in ask}, _windows(), extra)
+                if calls:
+                    threading.Thread(target=_ask, args=(calls, record_cmd, title), daemon=True).start()
+                else:  # logged, so a missed call shows up in the agent's log
+                    print(f"🔇 {', '.join(sorted(ask))}: mic in use, no meeting window, not asking",
+                          flush=True)
         except Exception as e:  # keep watching; log each new error once
             if str(e) != last_error:
                 print(f"⚠️  mic watch: {e}", flush=True)
@@ -199,14 +276,15 @@ def watch(record_cmd: str, interval: float = 2.0) -> None:
         time.sleep(interval)
 
 
-def start() -> bool:
+def start(meeting_windows: tuple[str, ...] = ()) -> bool:
     """Run the watcher in a background thread (the client agent). False if it cannot run here."""
     why = missing()
     if why:
         print(f"ℹ️  no meeting question: {why}", flush=True)
         return False
     cmd = _default_record_cmd()
-    threading.Thread(target=watch, args=(cmd,), daemon=True, name="mic-watch").start()
+    threading.Thread(target=watch, args=(cmd, 2.0, tuple(meeting_windows)), daemon=True,
+                     name="mic-watch").start()
     print(f"🎙️  asking to record when another program opens the mic ({cmd or 'no jarvis-record'})", flush=True)
     return True
 

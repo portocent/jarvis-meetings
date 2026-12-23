@@ -65,3 +65,8 @@ date	commit	label	data	meetings	ref_words	WER	DER	WDER	audio_min	runner_s	rtfx	r
 2026-12-23	321f1ff-dirty	FINAL V7 echo groups joined (voice-id cos >= 0.60, < 10 % of speech), qwen3 hypothesis, AMI test (13 meetings)	ami-test-all	13	63646	0.2107	0.1439	0.0973	414.7	0	-	score: hyp.qwen3.json	0.2086
 2026-12-23	0e40552	V7 echo merge at cos >= 0.65 (chosen after seeing test + the author's sessions)	ami-validation-0	4	17789	0.1825	0.1222	0.0881	107.9	0	-	score: hyp.baseline-1.json	0.1923
 2026-12-23	0e40552-dirty	V7 echo merge at cos >= 0.65 (chosen after seeing test + the author's sessions)	ami-test-all	13	63646	0.2107	0.1460	0.0995	414.7	0	-	score: hyp.qwen3.json	0.2086
+2026-12-23	8a6112d-dirty	check: bench edit keeps AMI scores (baseline-1, no merge)	ami-validation-0	4	17789	0.1825	0.1350	0.1010	107.9	0	-	score: hyp.baseline-1.json --no-merge-echo	0.1923
+2026-12-23	8a6112d-dirty	VoxConverse dev, Jarvis default (qwen3 + community-1), no echo merge	voxconverse-dev	216	0	-	0.0500	-	1217.8	0	-	score: hyp.qwen3.json --no-merge-echo	-
+2026-12-23	8a6112d-dirty	VoxConverse dev, V7 echo merge (cos >= 0.65, < 10 % of speech)	voxconverse-dev	216	0	-	0.0500	-	1217.8	0	-	score: hyp.qwen3.json	-
+2026-12-23	8a6112d-dirty	FINAL VoxConverse test, Jarvis default (qwen3 + community-1), no echo merge	voxconverse-test	232	0	-	0.0841	-	2612.2	0	-	score: hyp.qwen3.json --no-merge-echo	-
+2026-12-23	8a6112d-dirty	FINAL VoxConverse test, V7 echo merge (cos >= 0.65, < 10 % of speech)	voxconverse-test	232	0	-	0.0843	-	2612.2	0	-	score: hyp.qwen3.json	-

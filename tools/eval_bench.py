@@ -22,6 +22,12 @@ through the same conversion Jarvis uses (`_segments_from_payload`).
 Gaps between clips are pure silence (no room noise, no crosstalk), so the
 numbers are optimistic: use them to compare runs, not as absolute figures.
 
+VoxConverse (`--dataset voxconverse`, CC BY 4.0): TV debates and news,
+1-20+ speakers, real noise and overlap. Audio from the Hugging Face
+mirror `diarizers-community/voxconverse`, labels from the official v0.3
+RTTMs (github.com/joonson/voxconverse). `validation` is its dev set, `test`
+its test set, with no shards. It has no transcript, so only DER is scored.
+
 Usage:
     python tools/eval_bench.py prepare --split validation --shard 0
     python tools/eval_bench.py run --split validation --shard 0 --label baseline
@@ -55,6 +61,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from eval_ami import normalize_tokens  # noqa: E402
 
 DATASET = "edinburghcstr/ami"
+VOX_AUDIO = "diarizers-community/voxconverse"
+VOX_LABELS = "https://github.com/joonson/voxconverse"
 BENCH_DIR = Path.home() / ".cache" / "jarvis-bench"
 RESULTS = ROOT / "docs" / "bench" / "results.tsv"
 RESULTS_HEADER = (
@@ -128,8 +136,56 @@ for m, idx in by_meeting.items():
 """
 
 
-def _data_dir(split: str, shard: int) -> Path:
+def _data_dir(split: str, shard: int, dataset: str = "ami") -> Path:
+    if dataset == "voxconverse":
+        return BENCH_DIR / f"voxconverse-{'dev' if split == 'validation' else 'test'}"
     return BENCH_DIR / f"ami-{split}-{shard}"
+
+
+# Writes <file>/others.wav from the mirror's parquet shards (audio only).
+_VOX_REBUILD = r"""
+import io, sys
+from pathlib import Path
+import soundfile as sf, pyarrow.parquet as pq
+out = Path(sys.argv[1])
+for shard in sys.argv[2:]:
+    for row in pq.read_table(shard, columns=["audio"]).to_pylist():
+        name = Path(row["audio"]["path"]).stem
+        audio, sr = sf.read(io.BytesIO(row["audio"]["bytes"]), dtype="float32")
+        if sr != 16000:
+            raise SystemExit(f"{name}: {sr} Hz, expected 16000")
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+        (out / name).mkdir(parents=True, exist_ok=True)
+        sf.write(out / name / "others.wav", audio, sr, subtype="PCM_16")
+        print(f"{name}: {len(audio) / sr / 60:.1f} min", flush=True)
+"""
+
+
+def _prepare_voxconverse(args: argparse.Namespace) -> None:
+    from huggingface_hub import hf_hub_download, list_repo_files
+
+    vsplit = "dev" if args.split == "validation" else "test"
+    labels = BENCH_DIR / "voxconverse-labels"
+    if not labels.exists():
+        subprocess.run(["git", "clone", "--quiet", "--depth", "1", VOX_LABELS, str(labels)], check=True)
+    shards = sorted(f for f in list_repo_files(VOX_AUDIO, repo_type="dataset")
+                    if f.startswith(f"data/{vsplit}-"))
+    print(f"downloading {len(shards)} shards of {VOX_AUDIO} ({vsplit}, one-off)...", flush=True)
+    paths = [hf_hub_download(VOX_AUDIO, f, repo_type="dataset") for f in shards]
+    out = _data_dir(args.split, 0, "voxconverse")
+    out.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["uv", "run", "--quiet", "--no-project", "--with", "pyarrow", "--with", "soundfile",
+                    "python", "-c", _VOX_REBUILD, str(out), *paths], check=True)
+    missing = 0
+    for mdir in sorted(p for p in out.iterdir() if (p / "others.wav").exists()):
+        rttm = labels / vsplit / f"{mdir.name}.rttm"
+        if not rttm.exists():
+            missing += 1
+            continue
+        ref = [{"speaker": spk, "start": s, "end": e, "text": ""} for s, e, spk in read_rttm(rttm)]
+        (mdir / "ref.json").write_text(json.dumps(sorted(ref, key=lambda r: r["start"])))
+    print(f"ready: {out}" + (f" ({missing} files without v0.3 labels, left out)" if missing else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +329,8 @@ def assign_words(words: list[tuple], turns: list[tuple[float, float, str]]) -> l
 def cmd_prepare(args: argparse.Namespace) -> None:
     from huggingface_hub import hf_hub_download, list_repo_files
 
+    if args.dataset == "voxconverse":
+        return _prepare_voxconverse(args)
     names = sorted(
         f for f in list_repo_files(DATASET, repo_type="dataset")
         if f.startswith(f"ihm/{args.split}-")
@@ -294,7 +352,10 @@ def cmd_prepare(args: argparse.Namespace) -> None:
 
 
 def _meetings(args: argparse.Namespace) -> tuple[Path, list[Path]]:
-    if args.shard == -1:  # every prepared shard of the split, scored as one set
+    if args.dataset == "voxconverse":
+        data = _data_dir(args.split, 0, "voxconverse")
+        dirs = [data]
+    elif args.shard == -1:  # every prepared shard of the split, scored as one set
         data = BENCH_DIR / f"ami-{args.split}-all"
         dirs = sorted(BENCH_DIR.glob(f"ami-{args.split}-[0-9]*"))
     else:
@@ -348,6 +409,9 @@ class _Score:
         for k in self.totals:
             self.totals[k] += s[k]
         self.meetings += 1
+        if not s["ref_words"]:  # no reference transcript (VoxConverse): DER only
+            print(f"{name}: DER {meeting_der:.3f}", flush=True)
+            return
         print(f"{name}: WER {s['errors'] / max(1, s['ref_words']):.3f}  "
               f"DER {meeting_der:.3f}  WDER {s['wrong_speaker'] / max(1, s['aligned']):.3f}  "
               f"cWER {s['content_errors'] / max(1, s['content_ref']):.3f}",
@@ -356,15 +420,16 @@ class _Score:
     def write(self, label: str, data: str, audio_s: float, runner_s: float,
               runner_args: str, wer_is_own: bool = True) -> None:
         t = self.totals
+        wer_is_own = wer_is_own and t["ref_words"] > 0
         wer = f"{t['errors'] / max(1, t['ref_words']):.4f}" if wer_is_own else "-"
-        wder = t["wrong_speaker"] / max(1, t["aligned"])
+        wder = f"{t['wrong_speaker'] / max(1, t['aligned']):.4f}" if t["ref_words"] else "-"
         commit = subprocess.run(["git", "describe", "--always", "--dirty"], cwd=ROOT,
                                 capture_output=True, text=True).stdout.strip()
         rtfx = f"{audio_s / runner_s:.1f}" if runner_s else "-"
         cwer = f"{t['content_errors'] / max(1, t['content_ref']):.4f}" if wer_is_own else "-"
         row = [
             datetime.date.today().isoformat(), commit, label, data, str(self.meetings),
-            str(t["ref_words"]), wer, f"{abs(self.der):.4f}", f"{wder:.4f}",
+            str(t["ref_words"]), wer, f"{abs(self.der):.4f}", wder,
             f"{audio_s / 60:.1f}", f"{runner_s:.0f}", rtfx, runner_args, cwer,
         ]
         RESULTS.parent.mkdir(parents=True, exist_ok=True)
@@ -375,7 +440,7 @@ class _Score:
             RESULTS.write_text(RESULTS_HEADER + "".join(lines[1:]))
         with RESULTS.open("a") as f:
             f.write("\t".join(row) + "\n")
-        print(f"\nWER {wer}  DER {abs(self.der):.4f}  WDER {wder:.4f}  cWER {cwer}  → {RESULTS}")
+        print(f"\nWER {wer}  DER {abs(self.der):.4f}  WDER {wder}  cWER {cwer}  → {RESULTS}")
 
 
 def cmd_run(args: argparse.Namespace, runner_args: list[str]) -> None:
@@ -502,6 +567,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("prepare", "run", "export", "rttm", "correct", "score"):
         sp = sub.add_parser(name)
+        sp.add_argument("--dataset", choices=["ami", "voxconverse"], default="ami")
         sp.add_argument("--split", choices=["validation", "test"], default="validation")
         sp.add_argument("--shard", type=int, default=0,
                         help="-1 = every prepared shard (not for prepare)")

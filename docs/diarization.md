@@ -574,7 +574,10 @@ do this: two echoes look more like each other than like their owners. On
 AMI it took DER from 13.5 % to 12.2 % (validation) and from 15.7 % to
 14.6 % (test), and WDER from 10.1 % to 8.8 % and from 10.9 % to 10.0 %
 (`docs/bench/results.tsv`), with no merge of two different people there
-or in 27 real labeled sessions. `merge_min_similarity = 0` turns it off.
+or in 27 real labeled sessions. On VoxConverse (TV debates and news) it
+almost never fires: no merge in dev (DER 5.00 % either way), and one in
+the 232 test files, of two different people at cosine 0.667 (DER 8.41 →
+8.43 %). `merge_min_similarity = 0` turns it off.
 
 ### Full reprocess with WhisperX (`--reprocess-whisperx`)
 

@@ -88,8 +88,12 @@ def test_shard_minus_one_scores_every_prepared_shard(tmp_path, monkeypatch):
         (tmp_path / f"ami-test-{shard}" / meeting / "ref.json").write_text("[]")
     (tmp_path / "ami-validation-0" / "ES2011a").mkdir(parents=True)
     (tmp_path / "ami-validation-0" / "ES2011a" / "ref.json").write_text("[]")
-    data, meetings = eval_bench._meetings(argparse.Namespace(split="test", shard=-1))
+    data, meetings = eval_bench._meetings(argparse.Namespace(dataset="ami", split="test", shard=-1))
     assert data.name == "ami-test-all"
     assert [m.name for m in meetings] == ["EN2002a", "EN2003a", "EN2004a"]
-    _, one = eval_bench._meetings(argparse.Namespace(split="test", shard=1))
+    _, one = eval_bench._meetings(argparse.Namespace(dataset="ami", split="test", shard=1))
     assert [m.name for m in one] == ["EN2003a", "EN2004a"]
+    (tmp_path / "voxconverse-dev" / "abjxc").mkdir(parents=True)
+    (tmp_path / "voxconverse-dev" / "abjxc" / "ref.json").write_text("[]")
+    data, vox = eval_bench._meetings(argparse.Namespace(dataset="voxconverse", split="validation", shard=0))
+    assert data.name == "voxconverse-dev" and [m.name for m in vox] == ["abjxc"]

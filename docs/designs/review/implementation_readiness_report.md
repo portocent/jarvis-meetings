@@ -70,7 +70,7 @@ Las rutas del informe son relativas a `/home/<usuario>/python/assistant`.
   - el `.env` de prueba (`JARVIS_IMAGE_TAG=tuning`, `JARVIS_PORT=8767`, `JARVIS_HOME=…/jarvis-test`, `JARVIS_AUDIO_ARCHIVE`);
   - crear `~/jarvis-test/`, con una copia de la configuración y del vault, y las cachés copiadas con `cp -al`;
   - comprobar que ninguna ruta de prueba apunta a los datos reales.
-- **Por qué importa.** `docker-compose.yml:16` fija `jarvis-server:latest`, así que un `docker compose build` en el worktree le cambia la etiqueta a la imagen de producción. Con `restart: unless-stopped` (línea 17), el siguiente `up` o reinicio de producción corre el código del worktree, y eso rompe G6. La etiqueta `jarvis-server:main-536eb00` de la línea 948 no lo evita, y ningún otro paso la usa.
+- **Por qué importa.** `docker-compose.yml:16` fija `jarvis-server:latest`, así que un `docker compose build` en el worktree le cambia la etiqueta a la imagen de producción. Con `restart: unless-stopped` (línea 17), el siguiente `up` o reinicio de producción corre el código del worktree, y eso rompe G6. La etiqueta `jarvis-server:main-1a912c1` de la línea 948 no lo evita, y ningún otro paso la usa.
 - **Arreglo.** Añadir a la Fase 0:
   - "`docker-compose.yml` (Modificar)", con esas dos líneas tal cual.
   - Una subsección "Fuera del repo", con el `.env` completo y las órdenes `cp`.
@@ -81,13 +81,13 @@ Las rutas del informe son relativas a `/home/<usuario>/python/assistant`.
   - El plan pide una fila. El diseño pide tres corridas y la mediana, y que cada fila tenga el tiempo de cada fase (con la carga separada del proceso) y los picos de VRAM y RAM.
   - Hoy `tools/eval_bench.py:60-63` solo escribe `runner_s`, y el runner solo da `whisper`, `align`, `diarize` y `total` (`tools/run_whisperx.py:683-688`), sin la carga ni la memoria.
   - Ninguna tarea añade columnas, mide la VRAM ni actualiza `gpu_min_free_gb` (`jarvis/remote/settings.py:34`) y el README con la cifra medida. La línea 1181 da "8 GB" sin haberlo medido.
-  - Si se añade la medición antes de medir, la fila sale como `536eb00-dirty`, porque `eval_bench.py:340` usa `git describe --dirty`.
+  - Si se añade la medición antes de medir, la fila sale como `1a912c1-dirty`, porque `eval_bench.py:340` usa `git describe --dirty`.
 - **Por qué importa.** Sin esto no se puede aplicar G2, que usa la mediana y la dispersión. Y 3e se queda sin su regla para decidir, que es la suma de los picos.
 - **Arreglo.** Una tarea de medición que fije:
   - claves nuevas en `timings`: `*_load` y `*_run` para cada fase;
   - `peak_vram_gb` y `peak_rss_gb` para cada fase, con un método fijo que incluya el subproceso del ASR externo;
   - las columnas nuevas de `RESULTS_HEADER`, con sus pruebas en `tests/test_eval_bench.py`;
-  - el commit sobre `536eb00` que etiqueta las filas;
+  - el commit sobre `1a912c1` que etiqueta las filas;
   - las tres corridas, y la tarea de actualizar `gpu_min_free_gb` y el README.
 
 **B3. Falta el compose para otra máquina de la Fase 1 (diseño 434-451).**
@@ -250,7 +250,7 @@ Las rutas del informe son relativas a `/home/<usuario>/python/assistant`.
 - **Nombres.** No dice qué NAMES_FILE ni qué carpetas usar, ni cómo generar los `hyp.*.json` con contexto (`names_check.py:10,42`).
 - **Bench.** Falta `--asr qwen3`. Por defecto usa `whisper`, y se compararía con una línea base de Qwen3.
 - **G2.** Se queda en "5 %". Faltan la mediana de 3 corridas con la cola en pausa y la regla de la dispersión.
-- **Modo CPU.** Faltan la referencia `10813fb-dirty`, el margen del 20 % y que el log muestre CPU.
+- **Modo CPU.** Faltan la referencia `fad176d-dirty`, el margen del 20 % y que el log muestre CPU.
 - **Otras comprobaciones.** Faltan la salida idéntica, el arranque sin Tailscale y que `--help` salga igual.
 
 **M16. Idioma, README y docs (1176-1219).**
@@ -282,13 +282,13 @@ Las rutas del informe son relativas a `/home/<usuario>/python/assistant`.
 - **N1 — 1245-1249 sobra.** `eval_bench.py run … -- --diarize-precision fp16` ya pasa la opción al runner (`eval_bench.py:30, 366-369`) y la guarda en `runner_args` (388).
 - **N2 — `JARVIS_TERMINAL` (1072-1078).** No dice el formato: si es una cadena o palabras separadas, ni cómo se pone entre comillas un título con espacios (`scripts/jarvis-record-linux:248`).
 - **N3 — `zip` (1136-1139).** Listar los 9 avisos y el `strict` que se elige en cada sitio, por ejemplo `correct.py:117`, `asr_qwen3.py:89`, `eval_bench.py:468` y `silver_reference.py:125,147`.
-- **N4 — gitleaks en el CI (1094-1099).** Decir si hace falta un `.gitleaksignore` para `b9d56b2` y `f428047` mientras la clave siga en el historial.
+- **N4 — gitleaks en el CI (1094-1099).** Decir si hace falta un `.gitleaksignore` para `6ce1f5e` y `f1a27f2` mientras la clave siga en el historial.
 - **N5 — `docs/ARCHITECTURE.md` (1202).** G4 pide describir los ocho archivos de más de 800 líneas que no se parten, y el plan no los nombra.
 - **N6 — 1373.** "La memoria del proyecto" no dice qué se actualiza ni dónde.
 - **N7 — 1293.** Fija la CPU antes de medir. Escribir "la CPU y los hilos donde se midió".
 - **N8 — 1208-1213.** Los enlaces desde `docs/adr/` a los docs que se mueven se rompen. Hay que aceptarlo por escrito, o arreglar solo los enlaces.
 - **N9 — Cifras viejas.** `.github/workflows/tests.yml:3` dice "223 tests", y el README dice 197.
-- **N10 — 948.** Ningún paso de vuelta atrás usa la etiqueta `main-536eb00`.
+- **N10 — 948.** Ningún paso de vuelta atrás usa la etiqueta `main-1a912c1`.
 
 ### Lo que no pudo verificar
 
@@ -555,7 +555,7 @@ El revisor leyó completos la persona, el estándar, la parte de diseño (1-935)
   - qué efecto tiene `autocast` en pyannote;
   - si la versión de Compose instalada admite `!reset`;
   - las licencias.
-- **No ejecutó git.** No comprobó `b9d56b2`, `f428047` ni los 138 commits. Sí vio que `main` está en `536eb00`.
+- **No ejecutó git.** No comprobó `6ce1f5e`, `f1a27f2` ni los 138 commits. Sí vio que `main` está en `1a912c1`.
 - **Una línea que no usó.** Una búsqueda devolvió de pasada una línea de `docs/designs/review/`.
 
 No revisó la parte operativa de las Fases 5 y 6 (pasar cada máquina al repo nuevo) ni la parte de anarlog, que no entra en 936-1418.
@@ -586,13 +586,13 @@ No revisó la parte operativa de las Fases 5 y 6 (pasar cada máquina al repo nu
 - **(a) La etiqueta de la imagen y la carpeta de la cola.**
   - El diseño (379-383) hace que `docker-compose.yml` lea las dos de variables: `${JARVIS_IMAGE_TAG:-latest}` y `JARVIS_QUEUE_DIR`. El plan no lo incluye.
   - Hoy la línea 16 del compose fija `image: jarvis-server:latest`. Un `docker compose build` en el worktree (línea 1389) cambia la etiqueta de producción.
-  - La copia de la etiqueta de la línea 948 no evita eso. Además da por hecho, sin comprobarlo, que la imagen que corre se construyó desde `536eb00`.
+  - La copia de la etiqueta de la línea 948 no evita eso. Además da por hecho, sin comprobarlo, que la imagen que corre se construyó desde `1a912c1`.
   - El paso 3 de la Fase 5 (624) construye `jarvis-server:tuning`, y eso necesita la variable.
 - **(b) El número de filas del bench.** La línea 952 pide "una fila nueva". G2 (157-162) y la Fase 0 (399-402) piden tres corridas y la mediana. Con una sola fila no se puede aplicar la condición de G2 sobre la dispersión, que es la diferencia entre la corrida más rápida y la más lenta.
 - **Por qué importa:** G6 promete que producción no cambia, y sin esto G2 no se puede evaluar.
 - **Arreglo:**
   - Añadir "`docker-compose.yml` (Modificar)" en la Fase 0, con las dos variables.
-  - Cambiar la línea 952 por "tres filas `536eb00`, con la cola en pausa".
+  - Cambiar la línea 952 por "tres filas `1a912c1`, con la cola en pausa".
   - Comprobar de qué commit es la imagen antes de etiquetarla.
 
 ### Major

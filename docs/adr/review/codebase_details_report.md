@@ -3,7 +3,7 @@
 # Codebase Details Review — PLAN-cliente-servidor.md (v3)
 
 Reviewer: Codebase Details Goldfish (Mode: REVIEW). Standard: Implementation Readiness.
-Code baseline: `HEAD` (66fd923). Line numbers refer to `HEAD`. While this review ran, the working tree changed (`pyproject.toml`, `jarvis/configfile.py`, new `jarvis/remote/`, `docker/Dockerfile.server`, `tests/remote/`). This review does not cover that new code. Two divergences from the plan are noted in §6.
+Code baseline: `HEAD` (fda6e1b). Line numbers refer to `HEAD`. While this review ran, the working tree changed (`pyproject.toml`, `jarvis/configfile.py`, new `jarvis/remote/`, `docker/Dockerfile.server`, `tests/remote/`). This review does not cover that new code. Two divergences from the plan are noted in §6.
 
 Severity key: **Blocker** = the plan says something false about current code, or the work cannot run as written. **Major** = the implementer would have to make a design decision, or a needed file/step is missing. **Nit** = precision or wording.
 

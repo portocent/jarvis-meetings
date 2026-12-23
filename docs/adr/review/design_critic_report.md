@@ -5,7 +5,7 @@
 **Reviewer:** Design Critic Goldfish (no prior context)
 **Mode:** REVIEW
 **Target:** `docs/adr/PLAN-cliente-servidor.md` §1–11 (feature spec), §12 (work plan), §13–14 (decisions)
-**Baseline:** `docs/adr/ADR-001-cliente-servidor.md`, code at `jarvis/` (HEAD `66fd923` plus uncommitted `pyproject.toml` / `configfile.py` and the started `jarvis/remote/`, `docker/Dockerfile.server`)
+**Baseline:** `docs/adr/ADR-001-cliente-servidor.md`, code at `jarvis/` (HEAD `fda6e1b` plus uncommitted `pyproject.toml` / `configfile.py` and the started `jarvis/remote/`, `docker/Dockerfile.server`)
 **Standard:** Feature Specification Standard (problem, goals/non-goals, architecture, mandatory alternatives, risks and mitigations)
 
 ## Verdict

@@ -74,13 +74,13 @@ Identificadores de los hallazgos: `design-1-*`, `structural-1-*` y `style-1-*`.
 
 **M1. La fila de línea base citada no existe, y la justificación del margen está mal.**
 *Líneas: 119–131, 170–171, 296–297, 686–687.*
-- **La fila.** `docs/bench/results.tsv` no tiene ninguna fila de `536eb00`. Las cifras de G1 (18,25 / 19,23 / 13,50 / 10,10) son las de la fila 16, `dc788ff-dirty`, medida con cambios sin commit. La Fase 0 repite la medida de velocidad, pero no la de calidad.
+- **La fila.** `docs/bench/results.tsv` no tiene ninguna fila de `1a912c1`. Las cifras de G1 (18,25 / 19,23 / 13,50 / 10,10) son las de la fila 16, `d1def1a-dirty`, medida con cambios sin commit. La Fase 0 repite la medida de velocidad, pero no la de calidad.
 - **El margen.** "Cuatro veces la diferencia entre dos corridas iguales (0,03–0,05)" no se sostiene:
   - La única pareja con diferencia es la de las filas 12 y 16, y son entornos distintos (un venv aparte frente al venv principal con torch 2.8).
   - Las repeticiones idénticas (filas 3 y 9, 4 y 11, 8 y 10) dan 0,00 de diferencia.
 - **La base se mueve.** Los arreglos de `main` que se traen antes de cada validación (170–171) cambian la línea base.
 - **Qué hacer.**
-  1. Repetir también la medida de calidad en `536eb00` limpio y guardar la fila con ese identificador.
+  1. Repetir también la medida de calidad en `1a912c1` limpio y guardar la fila con ese identificador.
   2. En cada validación, comparar contra el bench de la base común con `main`.
 
 **M2. El umbral del 5 % de G2 es menor que la variación medida entre corridas, y no está claro de qué "total" se habla.**
@@ -312,8 +312,8 @@ La jerarquía H1, H2, H3 no se salta niveles. El bloque de código de 272-288 es
 - El CUJ 4 usa justo el caso de asignar nombres a los hablantes, que probablemente vive en `label_speakers.py`. Esto no lo verificó en el código.
 
 **M7. Las referencias a commits están rotas hoy y se romperán al reescribir el historial (119, 261, 294, 296-299, 451, 674, 686-687; 85).**
-- La fila "de `536eb00`" no existe en `docs/bench/results.tsv`. Los valores de G1 (18,25 / 19,23 / 13,50 / 10,10) y los 306 s están en la fila etiquetada `dc788ff-dirty` (línea 16 del TSV).
-- La Fase 6, paso 4 (478-481), solo traduce identificadores en `results.tsv` y `docs/adr/`. Este documento está en `docs/designs/` y se publica (381-383), así que `536eb00`, `b9d56b2`, `f428047` y la etiqueta `main-536eb00` quedarán apuntando a commits que ya no existen.
+- La fila "de `1a912c1`" no existe en `docs/bench/results.tsv`. Los valores de G1 (18,25 / 19,23 / 13,50 / 10,10) y los 306 s están en la fila etiquetada `d1def1a-dirty` (línea 16 del TSV).
+- La Fase 6, paso 4 (478-481), solo traduce identificadores en `results.tsv` y `docs/adr/`. Este documento está en `docs/designs/` y se publica (381-383), así que `1a912c1`, `6ce1f5e`, `f1a27f2` y la etiqueta `main-1a912c1` quedarán apuntando a commits que ya no existen.
 
 **M8. Falta el audio de ejemplo publicable (159, 236).**
 - G5 y el CUJ 2 dependen de ese audio. Ninguna fase lo elige, lo crea ni le busca licencia, y el contenido del README nuevo (371-372) tampoco lo menciona.
@@ -398,10 +398,10 @@ El revisor leyó la persona y las líneas 1–702 del documento. No recibió nin
 
 ### 🟡 Mayores
 
-**M1. La fila de línea base "536eb00" no existe (líneas 119, 296–297, 686–687). CALIBRATE.**
-- `results.tsv` no tiene ninguna fila con el commit `536eb00`.
-- Los valores citados (WER 0,1825, cWER 0,1923, DER 0,1350, WDER 0,1010, 306 s) están en la fila `dc788ff-dirty`, la línea 16 del TSV.
-- Hay que citar el identificador real, o explicar en una frase cómo se relaciona con `536eb00`.
+**M1. La fila de línea base "1a912c1" no existe (líneas 119, 296–297, 686–687). CALIBRATE.**
+- `results.tsv` no tiene ninguna fila con el commit `1a912c1`.
+- Los valores citados (WER 0,1825, cWER 0,1923, DER 0,1350, WDER 0,1010, 306 s) están en la fila `d1def1a-dirty`, la línea 16 del TSV.
+- Hay que citar el identificador real, o explicar en una frase cómo se relaciona con `1a912c1`.
 
 **M2. Dos listas distintas de criterios para mezclar (líneas 164–167 contra 448–460).**
 - G6 tiene tres criterios. La Fase 5 añade un cuarto: el paso 5, una reunión de AMI en modo CPU (455–458).
@@ -409,7 +409,7 @@ El revisor leyó la persona y las líneas 1–702 del documento. No recibió nin
 - Las dos listas tienen que coincidir. Lo más simple es que G6 remita a la Fase 5.
 
 **M3. La vuelta atrás "con un `docker compose up -d`" no cuadra con el `docker-compose.yml` actual (líneas 169–171, 450–452, 674–676). CALIBRATE.**
-- `docker-compose.yml` fija `image: jarvis-server:latest` junto a `build:`. Las etiquetas `jarvis-server:main-536eb00` y `jarvis-server:tuning` (293–295) no aparecen en ningún sitio del compose.
+- `docker-compose.yml` fija `image: jarvis-server:latest` junto a `build:`. Las etiquetas `jarvis-server:main-1a912c1` y `jarvis-server:tuning` (293–295) no aparecen en ningún sitio del compose.
 - Por eso `docker compose up -d` solo no vuelve a la imagen de `main`.
 - Hay que escribir el comando real, por ejemplo reetiquetar a `latest` o leer la imagen de una variable, y escribirlo una sola vez.
 

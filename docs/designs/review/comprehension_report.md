@@ -19,7 +19,7 @@ El documento propone mejorar Jarvis en una rama y un worktree aparte (`feat/tuni
 - **Ordenado:** una sola fuente de dependencias, `tools/` clasificado, ruff sin avisos, y un README corto en inglés con el detalle repartido en `docs/`.
 - **Optimizado, solo con cambios medidos:** el tamaño de descarga, los embeddings de pyannote en fp16, una medición de Qwen3 en ONNX y un modo CPU.
 
-Al final se parten `cli.py` y `export_obsidian.py`. Luego se valida: pruebas, bench de AMI contra la línea base `536eb00`, chequeo de nombres y 3 reuniones reales con el servidor del worktree. Si todo pasa, se mezcla en `main` con un merge commit. Por último, se reescribe el historial con `git filter-repo` en un clon aparte, se comprueba y se publica en un repo público nuevo. El repo privado queda como archivo.
+Al final se parten `cli.py` y `export_obsidian.py`. Luego se valida: pruebas, bench de AMI contra la línea base `1a912c1`, chequeo de nombres y 3 reuniones reales con el servidor del worktree. Si todo pasa, se mezcla en `main` con un merge commit. Por último, se reescribe el historial con `git filter-repo` en un clon aparte, se comprueba y se publica en un repo público nuevo. El repo privado queda como archivo.
 
 ### How the existing system works, per this document (Cómo funciona hoy, según el documento)
 
@@ -81,7 +81,7 @@ No hay Blockers: pude parafrasear todas las secciones. Hay 13 Major y 12 Nit.
 - 381-383 dice que "este diseño" se queda en español con una línea de aviso. El archivo vive en `docs/designs/`, y ningún paso lo cubre:
   - el aviso del paso 12 (982-986) solo se pone en `docs/adr/`;
   - no está en la lista de archivos con datos personales (782-833);
-  - no está en la traducción de identificadores de commit (1144-1146), aunque cita `536eb00`, `b9d56b2` y `f428047`.
+  - no está en la traducción de identificadores de commit (1144-1146), aunque cita `1a912c1`, `6ce1f5e` y `f1a27f2`.
 - El texto contiene la ruta personal (91, 310, 468, 739) y el nombre del repo privado (486). También contiene dos grafías del nombre de un colega (470, 737), presentadas como una errata real.
 - No se sabe si este archivo se publica, se limpia o se queda fuera.
 
@@ -100,9 +100,9 @@ No hay Blockers: pude parafrasear todas las secciones. Hay 13 Major y 12 Nit.
 
 **M9. La vuelta atrás está descrita a medias.**
 - Alcance: 113-115, 169-171, 293-295, 450-452, 674-675.
-- No se explica cómo `docker compose up -d` elige la etiqueta `main-536eb00` en vez de `tuning`: ¿se cambia el compose, una variable o el directorio?
+- No se explica cómo `docker compose up -d` elige la etiqueta `main-1a912c1` en vez de `tuning`: ¿se cambia el compose, una variable o el directorio?
 - "El servidor pasa a correr desde el worktree" (114, 450) no dice qué cambia: directorio, volúmenes, configuración o estado de la cola.
-- Si `main` recibe arreglos mientras dura el trabajo (170-171), la imagen `main-536eb00` ya no los tiene. No se dice si se reconstruye.
+- Si `main` recibe arreglos mientras dura el trabajo (170-171), la imagen `main-1a912c1` ya no los tiene. No se dice si se reconstruye.
 - Tampoco se dice cómo se traen esos arreglos al worktree (merge o rebase).
 - Es la red de seguridad de la grabación diaria, así que hacen falta pasos concretos.
 

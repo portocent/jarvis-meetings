@@ -36,7 +36,7 @@ Identificadores: `zoomout8-1-*`.
 | # | Parte de diseño | Plan detallado |
 |---|---|---|
 | 1 | La clave de mayo se revoca en la Fase 0 (373-375), y en la Fase 6 solo se comprueba (654). | "Revocar la clave" sigue en la Fase 6 (1381). |
-| 2 | Servidor de prueba: el compose lee `JARVIS_IMAGE_TAG` y `JARVIS_QUEUE_DIR`, con su propio `.env` y `~/jarvis-test` (377-398). | No aparece. Sigue la línea "Etiquetar … `jarvis-server:main-536eb00`" (948), que viene de la vuelta atrás que ya se quitó. |
+| 2 | Servidor de prueba: el compose lee `JARVIS_IMAGE_TAG` y `JARVIS_QUEUE_DIR`, con su propio `.env` y `~/jarvis-test` (377-398). | No aparece. Sigue la línea "Etiquetar … `jarvis-server:main-1a912c1`" (948), que viene de la vuelta atrás que ya se quitó. |
 | 3 | Línea base: 3 corridas, tiempo por fase separando la carga, y picos de VRAM y RAM (399-405). | Una sola fila "clean timing", sin medir nada más (950-955). |
 | 4 | Compose para otra máquina: cinco cambios y `docker-compose.tailscale.yml` (434-451). | No hay entrada para `docker-compose.yml`, para el archivo de Tailscale ni para `.env.example`. Solo dice "se aplica el mapa" (1052). |
 | 5 | El mapa de reemplazos se arma en la Fase 6 (655-664), y el guardián lo lee "si existe" (461-462). | Se crea en la Fase 1 y se aplica a los archivos (961-977). |
@@ -127,16 +127,16 @@ Identificadores: `zoomout8-1-*`.
 - Poner el modo (en serie o en paralelo) en la etiqueta de la fila del bench. En CPU, siempre en serie.
 - Añadir al plan detallado los archivos, la prueba y la fila.
 
-### M5. La Fase 0 pide medidas que el código no da y que no se pueden tomar "en 536eb00"
+### M5. La Fase 0 pide medidas que el código no da y que no se pueden tomar "en 1a912c1"
 **Alcance:** 399-405, 950-955, 904-906.
 
 **Qué está mal:**
 - **El código no las da.** El runner solo guarda los tiempos de `whisper`, `align`, `diarize` y `total` (`run_whisperx.py:683-688`), y `results.tsv` no tiene columnas de VRAM ni de RAM.
-- **Medirlas es código nuevo.** Separar la carga del proceso, y medir el pico de cada fase, también el de Qwen3, que corre en un subproceso, pide cambios en el runner, en `asr_qwen3.py` y en el bench. Ese código no existe en `536eb00`.
+- **Medirlas es código nuevo.** Separar la carga del proceso, y medir el pico de cada fase, también el de Qwen3, que corre en un subproceso, pide cambios en el runner, en `asr_qwen3.py` y en el bench. Ese código no existe en `1a912c1`.
 - **Una de ellas no se usa.** Ninguna decisión depende de separar la carga del proceso: 590-592 deja fuera la carga de librerías.
 
 **Arreglo:**
-- La línea base son 3 corridas del bench actual en `536eb00`, sin tocar código. Los segundos de cada fase ya están en `timings`, dentro de cada `hyp.json`.
+- La línea base son 3 corridas del bench actual en `1a912c1`, sin tocar código. Los segundos de cada fase ya están en `timings`, dentro de cada `hyp.json`.
 - La VRAM se mide desde fuera con `nvidia-smi --query-gpu=memory.used --format=csv -lms 500` mientras corre el bench, y se cruza con las horas del log.
 - La RAM se mide con `/usr/bin/time -v`.
 - Se quita la separación entre carga y proceso.
@@ -275,7 +275,7 @@ Identificadores: `zoomout8-1-*`.
 
 | Etapa 5 | Ahora |
 |---|---|
-| M1: cliente, vuelta atrás y clones | A medias. La vuelta atrás y los clones están resueltos. La grabación con el cliente del worktree tiene huecos (M3), y queda suelta la etiqueta `main-536eb00` (948). |
+| M1: cliente, vuelta atrás y clones | A medias. La vuelta atrás y los clones están resueltos. La grabación con el cliente del worktree tiene huecos (M3), y queda suelta la etiqueta `main-1a912c1` (948). |
 | M2: publicar queda detrás de todo | Cerrado con una decisión (Alternativa L). La condición para mezclar creció (M7). |
 | M3: qué modos se publican | Abierto (M10). |
 | M4: compose atado a la máquina | Resuelto en la parte de diseño. Falta en el plan detallado (B1), falta cambiar el `.env` (M1) y el casco sigue (N3). |

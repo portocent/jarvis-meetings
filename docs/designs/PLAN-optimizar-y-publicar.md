@@ -88,7 +88,7 @@ detrás de otra.
 **Lo que impide publicarlo hoy:**
 
 *   **Una clave en el historial.** Hay una clave de Hugging Face en dos commits
-    de mayo de 2026 (`b9d56b2`, `f428047`), que ya están en GitHub. El repo es
+    de mayo de 2026 (`6ce1f5e`, `f1a27f2`), que ya están en GitHub. El repo es
     privado y la clave no es la que se usa ahora, pero hacer público el repo la
     expone.
 *   **Datos personales en el repo.** Hay nombres de colegas en 16 archivos
@@ -135,7 +135,7 @@ worktree protege `main`, pero trae dos problemas:
 *   **G1 — La calidad no baja.** Se compara con la línea base que la Fase 0
     mide en `<base>`: el `main` del 2026-12-22, después de mezclar
     `feat/anarlog-fase2`. Hasta entonces, la fila más cercana de
-    `docs/bench/results.tsv` es `dc788ff-dirty`, con la misma configuración
+    `docs/bench/results.tsv` es `d1def1a-dirty`, con la misma configuración
     (Qwen3 en el entorno principal):
 
     | Métrica | Línea base |
@@ -389,7 +389,7 @@ pyproject.toml           dependencias del cliente y de desarrollo
     que no hay motivo para esperar. Se comprueba que
     `https://huggingface.co/api/whoami-v2` la rechaza (401).
 *   **El worktree.** Se crea `~/python/assistant-tuning` desde `<base>`. Este
-    diseño y sus informes ya están commiteados en `main` (`b26dda3`), así que
+    diseño y sus informes ya están commiteados en `main` (`efd3554`), así que
     llegan con él.
 *   **Las mediciones base.** Se corre el bench tres veces en `<base>`, tal
     cual, sin cambiar código, con la cola de producción en pausa (panel,
@@ -618,7 +618,7 @@ velocidad, G2. 3a y 3c solo miden. 3d tiene su propia referencia de calidad.
     *   **Qué se mide.** El tiempo total de las 4 reuniones de AMI, con
         `tools/eval_bench.py --device cpu`, y su WER, DER y WDER. Su
         referencia de calidad es la fila de Whisper turbo en GPU
-        (`10813fb-dirty`, WER 23,18 %), no la línea base de G1. En CPU el bench
+        (`fad176d-dirty`, WER 23,18 %), no la línea base de G1. En CPU el bench
         usa int8, y esa fila usa fp16, así que si el modo CPU sale más de 0,2
         puntos peor, el README lo dice y no bloquea. El README da las cifras
         junto con el modelo de CPU y los hilos de la máquina donde se midió.
@@ -1083,8 +1083,8 @@ digan otra cosa:
 1.  **Revocar la clave de mayo** en Hugging Face (Settings → Access Tokens).
     Se comprueba con
     `curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $CLAVE" https://huggingface.co/api/whoami-v2`,
-    que tiene que dar `401`. La clave se copia de los commits `b9d56b2` y
-    `f428047` y no se escribe en ningún archivo.
+    que tiene que dar `401`. La clave se copia de los commits `6ce1f5e` y
+    `f1a27f2` y no se escribe en ningún archivo.
 2.  **Crear el worktree.**
     *   Primero termina el test final de `docs/adr/PLAN-mejoras-anarlog.md`,
         que usa la GPU, y su rama se mezcla en `main`:
@@ -1093,7 +1093,7 @@ digan otra cosa:
         quedara fuera, chocaría con las Fases 3 y 4 en la mezcla de la Fase 5.
     *   El `main` que resulta es `<base>`. El worktree sale de él:
         `git -C ~/python/assistant worktree add -b feat/tuning ~/python/assistant-tuning main`.
-    *   Este diseño y sus informes ya están commiteados en `main` (`b26dda3`),
+    *   Este diseño y sus informes ya están commiteados en `main` (`efd3554`),
         así que llegan con el worktree. No hay que moverlos.
 3.  **Las mediciones base.** Se hacen antes de cualquier commit en el worktree:
     *   Se pausa la cola de producción (panel, **Cola**). Con `nvidia-smi` se
@@ -1779,7 +1779,7 @@ digan otra cosa:
 *   **Las pruebas tardaban 264 s, y ahora 25 s.** Cada prueba del servidor
     esperaba 20 s a Tailscale, aunque el servidor de prueba no escucha en
     Tailscale. Ahora solo espera si `bind` incluye `tailscale`
-    (`13fdfa9`). La Fase 2 y las siguientes corren la suite entera tras
+    (`84af5c3`). La Fase 2 y las siguientes corren la suite entera tras
     cada cambio.
 *   **Pregunta para el autor:** su nombre de pila sale como ejemplo de
     `speakers.me` en unos 50 sitios (pruebas, docs y la ayuda de
@@ -1963,7 +1963,7 @@ Decide la mediana de las tres filas, como dice G2.
     *   Se corre una vez. G2 no se aplica al modo CPU.
     *   Después, el `hyp.json` de cada reunión se copia como `hyp.cpu.json`.
         La Fase 6 lo usa.
-*   **La referencia es `10813fb-dirty`,** Whisper turbo en GPU (WER 23,18 %).
+*   **La referencia es `fad176d-dirty`,** Whisper turbo en GPU (WER 23,18 %).
     Si la fila de CPU sale más de 0,2 puntos peor, el README lo dice. No
     bloquea, porque en CPU el bench usa int8 y la referencia usa fp16.
 *   **Qué dan el README y `docs/install.md`:** los tiempos, con el modelo de
@@ -2040,7 +2040,7 @@ Decide la mediana de las tres filas, como dice G2.
     entre los modelos necesarios, pero community-1 trae su propia
     segmentación y ese repo nunca se descarga. Cada corrida lo daba por
     faltante y salía a Hugging Face: la política de 30 días sin red no se
-    cumplía nunca. Ahora solo se pide con los pipelines 3.x (`5a21314`).
+    cumplía nunca. Ahora solo se pide con los pipelines 3.x (`83caca4`).
     *   `WHISPER_REPOS` lleva también `medium`, porque el autoajuste puede
         elegirlo.
     *   La descarga usa `faster_whisper.utils.download_model`, que baja los
@@ -2057,7 +2057,7 @@ Decide la mediana de las tres filas, como dice G2.
 
     Además se probó fp16 solo en el modelo de embeddings, con la salida en
     float32: en el audio de ejemplo encuentra 1 hablante en vez de 4. Las
-    dos opciones se borraron (`86e794a`).
+    dos opciones se borraron (`79d0e4a`).
 *   **3c no cumple G1.** El autor aprobó la instalación el 2026-12-23. La
     rama de onnx-asr (`b822e4b`) instala y corre. Qwen3 en ONNX fp32, sin
     contexto como la línea base en AMI:
@@ -2087,7 +2087,7 @@ Decide la mediana de las tres filas, como dice G2.
         las 4 reuniones (108 min) tardaron 4.281 s, 1,5 veces el tiempo
         real: una hora de reunión, unos 40 minutos. Dos tercios son la
         diarización. WER 22,72 %, DER 13,50 %, WDER 10,13 %, frente a
-        23,18 %, 13,50 % y 10,42 % de turbo en la GPU (`10813fb-dirty`):
+        23,18 %, 13,50 % y 10,42 % de turbo en la GPU (`fad176d-dirty`):
         el int8 en CPU no sale peor. Los `hyp.cpu.json` quedan para la
         Fase 6, que prueba el modo CPU dentro de Docker.
 *   **3e se queda: −6,1 %.** Mediana 247 s frente a 263 s, por encima de la
@@ -2415,7 +2415,7 @@ Decide la mediana de las tres filas, como dice G2.
 #### Notas de la implementación de la Fase 5 (2026-12-23)
 
 *   **`main` no tenía commits nuevos,** así que no hubo merge.
-*   **El bench final** (3 corridas, `8ad2abf`, sin opciones) da la misma
+*   **El bench final** (3 corridas, `a7005d7`, sin opciones) da la misma
     calidad que la línea base: WER 18,25 %, DER 13,50 %, WDER 10,10 %,
     cWER 19,23 %. La mediana baja de 265 s a 231 s (−12,8 %, dispersión 1 s).
 *   **Los nombres:** `tuning` escribe 56 nombres del catálogo, como
@@ -2453,7 +2453,7 @@ Decide la mediana de las tres filas, como dice G2.
         que producción en las dos reuniones reenviadas.
     *   Por eso el modo en paralelo se queda. El comentario del umbral lo
         dice.
-*   **El paso 6 se hizo el 2026-12-23** (merge `7a4a50f`). La copia está en
+*   **El paso 6 se hizo el 2026-12-23** (merge `5f3b199`). La copia está en
     `~/jarvis-backup-2026-12-23/` y después se movió, comprobada con sumas
     SHA-256, a `/mnt/media/backups/`. El `.env` de producción ya tenía
     `JARVIS_AUDIO_ARCHIVE`, así que solo ganó `COMPOSE_FILE`.
@@ -2653,7 +2653,7 @@ Decide la mediana de las tres filas, como dice G2.
 *   **El commit después de la reescritura** cambia 24 identificadores de
     commit (144 usos) en 11 archivos. Los de otros repos (anarlog,
     onnx-asr) se quedan. `68a4e95` no era de este historial: era el revert
-    de 3b antes de enmendar su mensaje, y pasa a `86e794a`.
+    de 3b antes de enmendar su mensaje, y pasa a `79d0e4a`.
 *   **Los commits de `main` posteriores a la reescritura** se copian al clon
     con `git format-patch` y `git am`.
 *   **El nombre del repo público es `jarvis-meetings`.** El privado sigue
@@ -2693,7 +2693,7 @@ Decide la mediana de las tres filas, como dice G2.
         97 (Fase 5, paso 3).
     *   **G2.** La mediana de tres corridas, con la cola en pausa, baja al
         menos un 5 %, y esa bajada es mayor que la dispersión de las corridas.
-    *   **3d.** La fila de CPU frente a `10813fb-dirty`. No bloquea.
+    *   **3d.** La fila de CPU frente a `fad176d-dirty`. No bloquea.
 *   **Prueba de salida idéntica:** `diff -r` vacío (Fase 4, entrada 8).
 *   **La ayuda de la CLI:** `--help` y `vars(parse_args([]))` iguales antes y
     después de la Fase 4.

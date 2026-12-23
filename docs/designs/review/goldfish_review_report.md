@@ -102,7 +102,7 @@ Con las dos opciones, la Fase 4 suma la prueba de salida idéntica: se exportan 
     *   Change, con A: "*   **Un solo proyecto de compose.** `docker-compose.yml` gana `name: jarvis` e `image: jarvis-server:${JARVIS_IMAGE_TAG:-latest}`. Es el único cambio que entra en `main` en la Fase 0. El worktree lleva una copia del `.env` con `JARVIS_IMAGE_TAG=tuning`. `main` sigue con `latest`." Con B: "*   **El servidor de prueba.** `docker-compose.yml` lee `JARVIS_QUEUE_DIR` de una variable. El worktree tiene su `.env` con `JARVIS_PORT=8767` y `JARVIS_HOME=~/jarvis-test` (ruta absoluta), donde van las copias de la Decisión 1."
     *   Location: Fase 5, paso 3, y la vuelta atrás de los requisitos no funcionales (674-675).
     *   Change, con A: "Se vuelve con `docker compose up -d` en `~/python/assistant`." Con B: se quita el paso de volver atrás.
-    *   Location: la etiqueta `main-536eb00` (294, 451, 674).
+    *   Location: la etiqueta `main-1a912c1` (294, 451, 674).
     *   Change: se quita; `main` se queda con `latest`.
 
 ### [R3] [`egm-style`, `egm-design`] - Severity: Blocker
@@ -115,7 +115,7 @@ Con las dos opciones, la Fase 4 suma la prueba de salida idéntica: se exportan 
     *   Location: G2 (132-134).
     *   Change: "*   **G2 — Velocidad medida, no supuesta.** La velocidad es el tiempo del runner (`runner_s`) del bench en las 4 reuniones de AMI. Se corre tres veces, con la cola del servidor en pausa, y se toma la mediana. Un cambio de velocidad se queda si la mediana baja al menos un 5 %, si esa bajada es mayor que la diferencia entre su corrida más rápida y la más lenta, y si cumple G1. La reunión propia de 39 minutos se mide aparte para confirmar. No decide nada y no se publica."
     *   Location: Fase 0, "Las mediciones base" (296-302).
-    *   Change: "*   **Las mediciones base.** Se corre el bench tres veces en `536eb00`, con la cola en pausa (panel, **Cola**) y nada más en la GPU. Cada corrida guarda su fila con la etiqueta `536eb00`. De ahí salen la calidad base de G1 y la mediana de tiempo de G2. Cada fila apunta también el tiempo de cada fase (`t_whisper`, `t_align`, diarización), separando cuánto tarda en cargar el modelo y cuánto en procesar, y el pico de VRAM y de RAM de cada fase. La reunión propia de 39 minutos se mide aparte y no se publica."
+    *   Change: "*   **Las mediciones base.** Se corre el bench tres veces en `1a912c1`, con la cola en pausa (panel, **Cola**) y nada más en la GPU. Cada corrida guarda su fila con la etiqueta `1a912c1`. De ahí salen la calidad base de G1 y la mediana de tiempo de G2. Cada fila apunta también el tiempo de cada fase (`t_whisper`, `t_align`, diarización), separando cuánto tarda en cargar el modelo y cuánto en procesar, y el pico de VRAM y de RAM de cada fase. La reunión propia de 39 minutos se mide aparte y no se publica."
     *   Location: La velocidad (52).
     *   Change: "Una reunión propia de 39 minutos tarda unos 96 s:". Usar el nombre "la reunión propia de 39 minutos" en todo el documento.
 
@@ -131,12 +131,12 @@ Con las dos opciones, la Fase 4 suma la prueba de salida idéntica: se exportan 
     *   Location: cabecera de la Fase 3 (389-390).
     *   Change: "Cada punto es un cambio aparte. Los que cambian la salida tienen su fila en `docs/bench/results.tsv` y siguen la regla 1: cumplen G1 y, si buscan velocidad, G2. 3a y 3c solo miden. 3d tiene su propia referencia de calidad."
     *   Location: 3d, "Qué se mide" (410-413).
-    *   Change: añadir "Su referencia de calidad es la fila de Whisper turbo en GPU (`10813fb-dirty`, WER 23,18 %), no la línea base de G1: el modo CPU no puede empeorar más de 0,2 puntos frente a esa fila."
+    *   Change: añadir "Su referencia de calidad es la fila de Whisper turbo en GPU (`fad176d-dirty`, WER 23,18 %), no la línea base de G1: el modo CPU no puede empeorar más de 0,2 puntos frente a esa fila."
 
 ### [R5] [`egm-design`, `egm-style`, `egm-structural`] - Severity: Major
 *   **Affected Scope:** [Lines 119-131](../PLAN-optimizar-y-publicar.md#L119-L131), [296-297](../PLAN-optimizar-y-publicar.md#L296-L297), [686-687](../PLAN-optimizar-y-publicar.md#L686-L687) (G1, Fase 0, Additional Resources)
 *   **Discrepancy Description:**
-    *   **La fila no existe.** `results.tsv` no tiene ninguna fila de `536eb00`. Las cifras citadas son las de la fila `dc788ff-dirty`, que se midió con cambios sin commit.
+    *   **La fila no existe.** `results.tsv` no tiene ninguna fila de `1a912c1`. Las cifras citadas son las de la fila `d1def1a-dirty`, que se midió con cambios sin commit.
     *   **El margen se justifica mal.** Las repeticiones con el mismo entorno dan exactamente 0,00 de diferencia. La diferencia de 0,03–0,05 sale de dos entornos distintos.
     *   **"Al menos 40" no tiene referencia.**
 *   **Rationale:** el documento cita una línea base y un margen que nadie puede comprobar.
@@ -144,7 +144,7 @@ Con las dos opciones, la Fase 4 suma la prueba de salida idéntica: se exportan 
 *   ***Justification:* comprobé que las filas 3 y 9, 4 y 11, y 8 y 10 tienen la misma calidad, y que las 12 y 16 se diferencian en 0,0003 de WER y 0,0005 de WDER. Coincide con M13 de la etapa 6 y con el hallazgo 15 de Zoom Out.
 *   ***Proposed Edit:***
     *   Location: G1 (119-120).
-    *   Change: "Se compara con la línea base que la Fase 0 mide en `536eb00`. Hasta entonces, la fila más cercana es `dc788ff-dirty`, con la misma configuración (Qwen3 en el entorno principal):"
+    *   Change: "Se compara con la línea base que la Fase 0 mide en `1a912c1`. Hasta entonces, la fila más cercana es `d1def1a-dirty`, con la misma configuración (Qwen3 en el entorno principal):"
     *   Location: G1 (129-131).
     *   Change:
         > Ninguna métrica puede empeorar más de 0,2 puntos.
@@ -155,7 +155,7 @@ Con las dos opciones, la Fase 4 suma la prueba de salida idéntica: se exportan 
         >
         > Si un arreglo que se trae de `main` cambia la transcripción, la línea base se vuelve a medir.
     *   Location: Additional Resources (686-687).
-    *   Change: "con la línea base (las filas `536eb00` que añade la Fase 0)".
+    *   Change: "con la línea base (las filas `1a912c1` que añade la Fase 0)".
 
 ### [R6] [`egm-design`, `egm-style`, `egm-structural`] - Severity: Major
 *   **Affected Scope:** [Lines 72-74](../PLAN-optimizar-y-publicar.md#L72-L74), [139-141](../PLAN-optimizar-y-publicar.md#L139-L141), [348-355](../PLAN-optimizar-y-publicar.md#L348-L355)
@@ -931,28 +931,28 @@ La copia supone que el repo público vive en tu misma cuenta de GitHub. Por eso 
 *   **Discrepancy Description:** los tres revisores de la etapa 9 y la etapa 8 coinciden. El plan no implementa lo que añadió la resolución de la etapa 7, y en seis puntos dice lo contrario que el diseño. Las 17 filas de la tabla de la etapa 8 (B1) están todas.
 *   **Rationale:** quien programe tiene que elegir entre dos versiones, o inventar tareas enteras.
 *   ***AI Suggestion:*** PROPOSE FIX
-*   ***Justification:*** comprobé cada fila contra el código, y ninguna es falsa. Parchear entrada por entrada habría dejado restos de la versión anterior, como la etiqueta `main-536eb00` o el `literal==>`, así que el plan se reescribió.
+*   ***Justification:*** comprobé cada fila contra el código, y ninguna es falsa. Parchear entrada por entrada habría dejado restos de la versión anterior, como la etiqueta `main-1a912c1` o el `literal==>`, así que el plan se reescribió.
 *   ***Proposed Edit:***
     *   Location: 936-1418.
     *   Change: se sustituye por el plan de la copia (1036-2394). Cada fase tiene un apartado "Fuera del repo", con pasos numerados y órdenes, y después una entrada por archivo con su motivo. Cada tema de abajo dice qué entrada lo resuelve.
 
 ### [S9-R2] [`egm-implementation-readiness`, `egm-codebase-details`, `egm-style`, `egm-zoom-out`] - Severity: Blocker
 *   **Affected Scope:** Fase 0 (diseño 371-405; plan 942-955).
-*   **Discrepancy Description:** `docker-compose.yml:16` fija `image: jarvis-server:latest`. Un `docker compose build` en el worktree le pone esa etiqueta a la imagen nueva, y con `restart: unless-stopped` producción correría el código del worktree. La etiqueta `main-536eb00` (948) no lo evita, y ningún paso la usa.
+*   **Discrepancy Description:** `docker-compose.yml:16` fija `image: jarvis-server:latest`. Un `docker compose build` en el worktree le pone esa etiqueta a la imagen nueva, y con `restart: unless-stopped` producción correría el código del worktree. La etiqueta `main-1a912c1` (948) no lo evita, y ningún paso la usa.
 *   **Rationale:** rompe G6 en cuanto se construye la primera imagen de prueba.
 *   ***AI Suggestion:*** PROPOSE FIX
 *   ***Justification:*** basta con `JARVIS_IMAGE_TAG`. `JARVIS_QUEUE_DIR` sobra, como dice la etapa 8 en N1: con otro `JARVIS_HOME`, la cola ya es otra, porque el montaje de `docker-compose.yml:36` la sigue. Además, fijar la variable sin cambiar el montaje dejaría la cola dentro del contenedor.
 *   ***Proposed Edit:***
     *   Diseño, Fase 0, "La etiqueta de la imagen" (copia 396-402): se quita `JARVIS_QUEUE_DIR`.
     *   Plan, Fase 0, entrada 2 (copia 1111-1123): `docker-compose.yml`, con la línea exacta y la comprobación `docker compose --env-file … config --images`.
-    *   Se borra la línea de la etiqueta `main-536eb00`.
+    *   Se borra la línea de la etiqueta `main-1a912c1`.
 
 ### [S9-R3] [`egm-implementation-readiness`, `egm-codebase-details`, `egm-style`, `egm-zoom-out`] - Severity: Blocker
 *   **Affected Scope:** diseño 64-67 y 399-405; plan 950-955 y 1181; diseño 904-906.
-*   **Discrepancy Description:** el diseño pide, en `536eb00`, tres corridas, el tiempo de cada fase separando la carga del proceso, y los picos de VRAM y RAM de cada fase. El código no da nada de eso, y el plan pide una sola fila. "8 GB de VRAM" (1181) es una cifra puesta antes de medir.
+*   **Discrepancy Description:** el diseño pide, en `1a912c1`, tres corridas, el tiempo de cada fase separando la carga del proceso, y los picos de VRAM y RAM de cada fase. El código no da nada de eso, y el plan pide una sola fila. "8 GB de VRAM" (1181) es una cifra puesta antes de medir.
 *   **Rationale:** sin las tres corridas no se puede aplicar G2. 3e necesita los picos para decidir, y el README y `gpu_min_free_gb` dependen de ellos.
 *   ***AI Suggestion:*** PROPOSE FIX, con otro arreglo que el que piden readiness B2 y codebase B2.
-*   ***Justification:*** readiness y codebase piden instrumentar el runner y el bench con columnas nuevas. Eso cambia el código antes de medir, y las filas ya no serían de `536eb00`. Se adopta el arreglo de la etapa 8 en M5:
+*   ***Justification:*** readiness y codebase piden instrumentar el runner y el bench con columnas nuevas. Eso cambia el código antes de medir, y las filas ya no serían de `1a912c1`. Se adopta el arreglo de la etapa 8 en M5:
     *   **Sin código nuevo.** Son tres corridas del bench actual.
     *   **Los segundos por fase** ya están en `timings`, dentro de cada `hyp.json`.
     *   **La VRAM** se mide desde fuera, con `nvidia-smi … -lms 500`. Ve también el subproceso de Qwen3, que un contador dentro del runner no vería.

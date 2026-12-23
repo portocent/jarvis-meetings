@@ -45,7 +45,7 @@ Encontré 8 hallazgos mayores y 7 menores (nits).
 
 **Lo más simple:**
 - Durante la validación, apuntar `~/.local/bin/jarvis-record` del PC al lanzador del worktree (un `ln -sf`, y otro para volver).
-- Escribir las órdenes de cambio y de vuelta: `down` en una carpeta, re-etiquetar `main-536eb00` como `latest` (o parametrizar la etiqueta en `docker-compose.yml`), y `up -d` en la otra.
+- Escribir las órdenes de cambio y de vuelta: `down` en una carpeta, re-etiquetar `main-1a912c1` como `latest` (o parametrizar la etiqueta en `docker-compose.yml`), y `up -d` en la otra.
 - Añadir a la Fase 6 un paso "re-clonar los clientes y rehacer el enlace".
 
 #### 2. Major: publicar queda detrás de la optimización y de partir archivos, sin necesidad
@@ -183,7 +183,7 @@ El estándar señala justo esto como antipatrón: configuración de despliegue f
 - El bench sigue entrando en la imagen igual, porque `docker/Dockerfile.server:47` copia `tools` entero.
 
 #### 15. Nit: algunos datos de referencia no se pueden encontrar o no coinciden
-- **No existe una fila `536eb00`** en `docs/bench/results.tsv` (119-120, 296-297, 686-687, 1168-1169). Las cifras de la línea base están en la fila `dc788ff-dirty` (línea 16 del TSV).
+- **No existe una fila `1a912c1`** en `docs/bench/results.tsv` (119-120, 296-297, 686-687, 1168-1169). Las cifras de la línea base están en la fila `d1def1a-dirty` (línea 16 del TSV).
 - **G2 está definido de dos formas.** En 132-134 se mide sobre la reunión de 39 minutos; en 299-302 y en la Alternativa K (657-664), sobre AMI.
 - **El conteo de `tools/` no cuadra.** Hay 18 archivos, no 19 (75).
 - **La "congelación del 2026-12-23"** solo aparece en la Alternativa C (573). No se dice si el plan tiene que respetarla.
@@ -210,7 +210,7 @@ El estándar señala justo esto como antipatrón: configuración de despliegue f
 2. **Alcance:** "Solo hay una GPU y una cola" (113-115), G6 (160-171), Fase 0 (293-295), Fase 5 (450-452) y la vuelta atrás de los requisitos no funcionales (674-678).
 3. **Falso compromiso:** el diseño da por hecho que el servidor del worktree y el de main no pueden correr a la vez porque "comparten el puerto 8766 y la cola". Por eso valida pasando el servidor de producción al worktree, con vuelta atrás por imagen. Pero el puerto y la cola son configuración: `JARVIS_PORT` y `JARVIS_QUEUE_DIR` se leen del entorno (`jarvis/remote/settings.py:85-90`, `docker-compose.yml:26-28`). Lo único que de verdad hay solo uno es la GPU, y la cola ya espera cuando está ocupada (`worker.py:120-141`).
    - **La vuelta atrás no recupera los datos.** El servidor del worktree escribe en el mismo vault, en `~/.config/jarvis` (personas, huellas de voz) y en la misma cola (`docker-compose.yml:35-42`), y Syncthing lo copia a todos los equipos (línea 185). Si una nota de persona o el índice se estropean durante las 3 reuniones, `docker compose up -d` no lo arregla.
-   - **Ese comando tampoco vuelve a `main-536eb00`.** `docker-compose.yml:16` fija `image: jarvis-server:latest`. Construir en el worktree sobrescribe esa etiqueta. Y `jarvis-server:tuning` (294-295) no existe si no se cambia el compose, y ese cambio no está en el plan detallado.
+   - **Ese comando tampoco vuelve a `main-1a912c1`.** `docker-compose.yml:16` fija `image: jarvis-server:latest`. Construir en el worktree sobrescribe esa etiqueta. Y `jarvis-server:tuning` (294-295) no existe si no se cambia el compose, y ese cambio no está en el plan detallado.
 4. **Resolución propuesta:** Cheap Dispensables + Segmentation, es decir, un servidor de prueba desechable que corre al lado del de producción.
    - Es un segundo proyecto de compose desde el worktree, con su propio `.env`: otro puerto, un `JARVIS_HOME` y un vault temporales, una copia de `~/.config/jarvis` y los modelos montados en solo lectura.
    - Main sigue grabando y procesando sin pararse.
@@ -231,7 +231,7 @@ El estándar señala justo esto como antipatrón: configuración de despliegue f
    - Ya existe una exportación por lotes que puede escribir en otro vault: `export_sessions_to_obsidian(cfg, session_ids, *, sessions_root, vault_override, people_path)` (`export_obsidian.py:2252-2259`).
    - El resumen ya está guardado en cada sesión, así que no hace falta llamar al LLM.
 4. **Resolución propuesta:** Preliminary Action, una salida de referencia (golden master).
-   - En `536eb00` se exportan las últimas N sesiones reales a un vault vacío y el resultado se guarda fuera del repo.
+   - En `1a912c1` se exportan las últimas N sesiones reales a un vault vacío y el resultado se guarda fuera del repo.
    - Después de cada fase que no cambia lo que hace Jarvis (1, 2 y 4) se repite la exportación, y `diff -r` tiene que salir vacío.
    - Con esa red, esas fases pueden mezclarse en main una a una en cuanto pasan, y el worktree queda solo para la Fase 3. La separación de ramas (108-112) deja de ser un coste.
 5. **Costes que introduce:**

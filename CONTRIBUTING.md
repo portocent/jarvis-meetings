@@ -29,9 +29,12 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
 ### 3. Run Tests
-The test suite is hermetic, requires no GPU, and completes in < 1 second:
+The suite is hermetic: it needs no GPU, no audio devices and no network, and
+only touches `tmp_path`, never your real sessions or vault.
 ```bash
 .venv/bin/pytest
+.venv/bin/pytest -m e2e          # only the end-to-end exporter tests
+.venv/bin/pytest -m 'not slow'   # skip the slow tests while iterating
 ```
 
 ### 4. Code Formatting and Linting

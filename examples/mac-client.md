@@ -26,7 +26,7 @@ changes, and that is undone in a second.
 ## 1. A separate clone
 
 ```bash
-git clone https://github.com/<owner>/jarvis jarvis-client && cd jarvis-client
+git clone https://github.com/portocent/jarvis-meetings jarvis-client && cd jarvis-client
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -e .
 .venv/bin/python -c "import jarvis.remote.client, httpx, rich; print('ok')"
 ```

@@ -109,7 +109,7 @@ otherwise `[audio] mic_device_name` / `monitor_device_name` from
 `JARVIS_TERMINAL` (see [../examples/omarchy/README.md](../examples/omarchy/README.md)).
 
 ```bash
-git clone https://github.com/<owner>/jarvis && cd jarvis
+git clone https://github.com/portocent/jarvis-meetings jarvis && cd jarvis
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -e .
 # a light environment: numpy + httpx + rich, no torch. Needs ffmpeg and pactl.
 ln -sf "$PWD/scripts/jarvis-record-linux" ~/.local/bin/jarvis-record
@@ -127,7 +127,7 @@ token = "<the same JARVIS_TOKEN>"
 ## 3. A client on a Mac
 
 ```bash
-git clone https://github.com/<owner>/jarvis && cd jarvis
+git clone https://github.com/portocent/jarvis-meetings jarvis && cd jarvis
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -e .
 ln -s "$PWD/scripts/jarvis-record-macos" ~/.local/bin/jarvis-record
 ```

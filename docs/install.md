@@ -15,7 +15,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh          # uv
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"  # brew
 
 # 2. Clone the repo.
-git clone <repo-url> && cd jarvis
+git clone https://github.com/portocent/jarvis-meetings jarvis && cd jarvis
 
 # 3. Automatic bootstrap (creates .venv with Python 3.13, installs ffmpeg; idempotent).
 ./scripts/setup.sh
@@ -44,7 +44,7 @@ Optional GPU on Apple Silicon: `./jarvis-cli --whisper-backend mlx` (see
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. Clone the repo.
-git clone <repo-url> && cd jarvis
+git clone https://github.com/portocent/jarvis-meetings jarvis && cd jarvis
 
 # 3. Automatic bootstrap (detects OS + GPU; idempotent).
 ./scripts/setup.sh

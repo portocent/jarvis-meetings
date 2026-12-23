@@ -2656,8 +2656,16 @@ Decide la mediana de las tres filas, como dice G2.
     de 3b antes de enmendar su mensaje, y pasa a `86e794a`.
 *   **Los commits de `main` posteriores a la reescritura** se copian al clon
     con `git format-patch` y `git am`.
-*   **Faltan los pasos 7 a 9:** las URL, que dependen del nombre del repo,
-    la subida y el paso de cada máquina al repo público.
+*   **El nombre del repo público es `jarvis-meetings`.** El privado sigue
+    llamándose `jarvis`, así que no hace falta renombrarlo ni cambiar el
+    remoto de cada máquina. Las órdenes de clonar del README y de `docs/`
+    clonan en la carpeta `jarvis`, así que `cd jarvis` y el resto siguen
+    valiendo.
+*   **El correo del trabajo no se publica.** 29 commits tenían como autor el
+    correo del trabajo, que lleva el nombre de la empresa (G5). La
+    reescritura lo cambia por la dirección `noreply` de GitHub del autor, con
+    `--mailmap`. El correo personal se queda, como decide G5.
+*   **Falta el paso 9:** el paso de cada máquina al repo público.
 
 ### Verification Plan
 

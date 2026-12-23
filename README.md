@@ -37,7 +37,7 @@ you are.
 
 ```bash
 # 1. Get the code.
-git clone https://github.com/<owner>/jarvis && cd jarvis
+git clone https://github.com/portocent/jarvis-meetings jarvis && cd jarvis
 
 # 2. Create the folders the container mounts (Docker would create them as root).
 mkdir -p ~/Jarvis_Logs ~/Jarvis_Queue ~/Jarvis_Audio ~/obsidian_vault \
@@ -97,7 +97,7 @@ than outside it.
 On each machine you record on:
 
 ```bash
-git clone https://github.com/<owner>/jarvis && cd jarvis
+git clone https://github.com/portocent/jarvis-meetings jarvis && cd jarvis
 uv venv --python 3.13 .venv && uv pip install --python .venv/bin/python -e .
 ```
 

@@ -29,7 +29,7 @@ you are.
 | | Server | Client |
 |---|---|---|
 | OS | Linux with Docker (Compose 2.24 or newer) and the NVIDIA Container Toolkit | Linux (PipeWire or PulseAudio) or macOS |
-| Hardware | An NVIDIA GPU with 12 GB of VRAM (peak use on a 39-minute meeting: 8.2 GB) | Any |
+| Hardware | An NVIDIA GPU with 12 GB of VRAM (peak use on a 39-minute meeting: 8.2 GB), or the CPU, slowly ([below](#without-a-gpu)) | Any |
 | Disk | About 13.5 GB for the image and 6.8 GB for the models | A few MB per meeting until it is sent |
 | Other | A Hugging Face account (free), an LLM API key or a local model, and Tailscale for clients on other machines | `ffmpeg` (and `pactl` on Linux); on macOS, BlackHole (`scripts/setup-macos.sh` installs both) |
 
@@ -78,6 +78,17 @@ Open **http://localhost:8765/**. The first transcription downloads the models
   listens only on `127.0.0.1`.
 - **Updating:** `git pull && docker compose up -d --build`. Jobs that were
   running go back to the queue.
+
+### Without a GPU
+
+Add `docker-compose.cpu.yml` to `COMPOSE_FILE` in `.env` (the line is in
+`.env.example`), and set `asr = "whisper"` under `[diarize.whisperx]` in
+`~/.config/jarvis/config.toml`: Qwen3-ASR on the CPU is not measured. It is
+slow. On a 24-thread Intel i7-13700K, the bench's 108 minutes of audio took
+71 minutes (1.5× real time; two thirds of it is the diarization), so a
+one-hour meeting takes about 40 minutes. Its quality is that of Whisper
+turbo on the GPU: WER 22.7 %, DER 13.5 % on the AMI validation meetings.
+That run was outside Docker, with the same code and models.
 
 ## Install a client
 

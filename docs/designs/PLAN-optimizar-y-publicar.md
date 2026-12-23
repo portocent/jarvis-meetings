@@ -2034,6 +2034,61 @@ Decide la mediana de las tres filas, como dice G2.
 *   **`gpu_min_free_gb`** (`jarvis/remote/settings.py:34`) pasa a ese pico,
     con su comentario. Hoy vale 6,0, y el pico de Qwen3 es de unos 7,6 GB.
 
+#### Notas de la implementación de la Fase 3 (2026-12-22)
+
+*   **3a encontró un fallo.** El runner contaba `pyannote/segmentation-3.0`
+    entre los modelos necesarios, pero community-1 trae su propia
+    segmentación y ese repo nunca se descarga. Cada corrida lo daba por
+    faltante y salía a Hugging Face: la política de 30 días sin red no se
+    cumplía nunca. Ahora solo se pide con los pipelines 3.x (`5a21314`).
+    *   `WHISPER_REPOS` lleva también `medium`, porque el autoajuste puede
+        elegirlo.
+    *   La descarga usa `faster_whisper.utils.download_model`, que baja los
+        mismos archivos que carga faster-whisper, en vez de
+        `snapshot_download` del repo entero.
+*   **3b no se queda.** Tres corridas de control en el mismo código
+    (mediana 263 s) contra:
+
+    | Prueba | Mediana | Calidad |
+    |---|---|---|
+    | Lote de embeddings 64 | 260 s (−1,1 %) | igual |
+    | Lote 128 | 268 s (+1,9 %) | igual |
+    | fp16 en toda la diarización | 220 s (−16 %) | DER 52,2 %, WDER 55,3 % |
+
+    Además se probó fp16 solo en el modelo de embeddings, con la salida en
+    float32: en el audio de ejemplo encuentra 1 hablante en vez de 4. Las
+    dos opciones se borraron (`68a4e95`).
+*   **3c está parado.** El permiso para instalar onnx-asr desde el PR #3 sin
+    mezclar (`b822e4b`) se denegó. Falta la decisión del autor.
+*   **3d.** `docker-compose.cpu.yml` funciona: con `NVIDIA_VISIBLE_DEVICES`
+    vacío, torch no ve la GPU dentro de la imagen.
+    *   **La medida, en el i7-13700K del autor (24 hilos), fuera de Docker:**
+        las 4 reuniones (108 min) tardaron 4.281 s, 1,5 veces el tiempo
+        real: una hora de reunión, unos 40 minutos. Dos tercios son la
+        diarización. WER 22,72 %, DER 13,50 %, WDER 10,13 %, frente a
+        23,18 %, 13,50 % y 10,42 % de turbo en la GPU (`10813fb-dirty`):
+        el int8 en CPU no sale peor. Los `hyp.cpu.json` quedan para la
+        Fase 6, que prueba el modo CPU dentro de Docker.
+*   **3e se queda: −6,1 %.** Mediana 247 s frente a 263 s, por encima de la
+    dispersión (13 s), con la misma calidad. En la reunión propia de 39
+    minutos, 97 s pasa a 91 s, con la misma diarización.
+    *   **El umbral.** El plan sumaba los dos picos: Qwen3 solo (6,1 GiB) y
+        la alineación con la diarización (3,4 GiB). En paralelo solo la
+        diarización (2,35 GiB) coincide con Qwen3, y el runner mide la VRAM
+        libre con su propio contexto de CUDA ya creado (unos 0,5 GiB). El
+        umbral queda en 6,1 + 2,35 − 0,5 + 0,5 = 8,5 GiB. Con la suma del
+        plan (10 GiB) nunca correría en paralelo en un PC de 12 GB con
+        escritorio.
+    *   **`gpu_min_free_gb` sigue en 6, y no pasa al pico.** Qwen3 parte su
+        lote a la mitad cuando le falta memoria, así que un umbral más alto
+        haría esperar trabajos que corren bien. Su comentario da los picos
+        medidos: 7,4 GiB en serie y 8,2 GiB en paralelo.
+    *   **El camino en serie no cambia:** `run_external_asr` sigue con
+        `subprocess.run`. El ASR en segundo plano escribe stderr a un
+        archivo, porque un pipe que nadie lee mientras se diariza se llena y
+        lo bloquea. Si la diarización falla, el ASR se mata.
+*   **Las pruebas del servidor** tardaban 20 s cada una (ver la Fase 2).
+
 ### Fase 4 — Partir los archivos grandes
 
 #### 1. `jarvis/cli_args.py` (Crear)
@@ -2214,6 +2269,23 @@ Decide la mediana de las tres filas, como dice G2.
 *   `~/.agents/skills/organize-vault`: si cita una función de
     `jarvis/export_obsidian.py` que se mudó, su referencia apunta al módulo
     nuevo.
+
+#### Notas de la implementación de la Fase 4 (2026-12-22)
+
+*   **La salida es idéntica.** Las 31 sesiones, exportadas con `main` y con
+    la rama a dos vaults vacíos (118 notas), dan un `diff -r` vacío. La rama
+    usó `config.toml` más el mapa pendiente, porque la Fase 1 sacó esos
+    temas del código. `--help` y `vars(parse_args())` son idénticos.
+*   **Una grabación de prueba,** de 8 s y solo con el audio del sistema, con
+    una configuración desechable, recorrió `prepare_recording`, la espera y
+    `finish_recording` hasta "Jarvis offline". Ninguna prueba automática
+    cubre ese camino.
+*   **Los tamaños.** La fachada `export_obsidian.py` tiene 825 líneas, no
+    770, porque `_export_session_unlocked` tiene 270. `record_session.py`
+    tiene 1.383 líneas y entra en la tabla de archivos grandes de
+    `docs/ARCHITECTURE.md`.
+*   **Los imports entre módulos** salieron de las llamadas, y coinciden con
+    los del plan. `organize-vault` no cita ninguna función que se mudó.
 
 ### Fase 5 — Validar y mezclar
 

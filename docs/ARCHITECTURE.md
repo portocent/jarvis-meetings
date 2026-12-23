@@ -42,7 +42,10 @@ A 39-minute meeting on the author's GPU PC, measured on 2026-12-22
 | Loading Python libraries and the rest | ~4 s |
 | **Total** | **~104 s** |
 
-Almost all of it is GPU work, and the phases run one after another.
+Almost all of it is GPU work. When the GPU has 8.5 GB free, the diarization
+runs while Qwen3-ASR transcribes, in its own process: the meeting then takes
+about 91 s instead of 97 s (bench rows "3e"). Otherwise the phases run one
+after another.
 
 ## The package
 

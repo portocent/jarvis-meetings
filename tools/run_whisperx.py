@@ -348,6 +348,11 @@ def parse_args() -> argparse.Namespace:
                    help="Python of the parakeet/qwen3 venv; empty = this one if it has the model.")
     p.add_argument("--aligner", choices=["wav2vec2", "qwen3"], default="wav2vec2",
                    help="Word timings: wav2vec2 (a model per language) or Qwen3-ForcedAligner-0.6B.")
+    # 8.5 = the two peaks measured alone on a 33-min AMI meeting (Qwen3-ASR 6.1 GiB,
+    # diarization 2.35 GiB), minus this process's own CUDA context (~0.5 GiB, already
+    # in use when the free VRAM is read), plus 0.5 GiB of margin. Bench 3e: -6 %.
+    p.add_argument("--parallel-min-free-gb", type=float, default=8.5,
+                   help="Diarize while the external ASR runs if this much VRAM is free (0 = never).")
     p.add_argument(
         "--hotwords", default="",
         help="Comma-separated proper nouns / domain terms to bias decoding "
@@ -387,12 +392,12 @@ EXTERNAL_ASR = {
 }
 
 
-def run_external_asr(args, out_json: Path) -> Path | None:
-    """Text segments from Parakeet or Qwen3-ASR, or None so the caller uses Whisper."""
+def _external_asr_cmd(args, out_json: Path) -> tuple[list[str], dict] | None:
+    """The command and environment for Parakeet or Qwen3-ASR, or None so the
+    caller uses Whisper."""
     import glob
     import importlib.util
     import site
-    import subprocess
 
     script, _, langs, module = EXTERNAL_ASR[args.asr]
     if args.lang not in langs:
@@ -421,15 +426,181 @@ def run_external_asr(args, out_json: Path) -> Path | None:
             ctx.write_text("Names and terms that may come up: " + ", ".join(hotwords) + ".",
                            encoding="utf-8")
             cmd += ["--context-file", str(ctx)]
-    r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return cmd, env
+
+
+def _external_asr_outcome(args, out_json: Path, returncode: int, stderr: str) -> Path | None:
+    """Log the ASR's lines as always; the segments file, or None on failure."""
     out_json.with_suffix(".context.txt").unlink(missing_ok=True)
-    for line in r.stderr.splitlines():
-        if line.startswith(f"{args.asr}:") or r.returncode:
+    for line in stderr.splitlines():
+        if line.startswith(f"{args.asr}:") or returncode:
             log(line)
-    if r.returncode or not out_json.exists():
-        log(f"⚠️  {args.asr} failed (exit {r.returncode}): using Whisper")
+    if returncode or not out_json.exists():
+        log(f"⚠️  {args.asr} failed (exit {returncode}): using Whisper")
         return None
     return out_json
+
+
+def run_external_asr(args, out_json: Path) -> Path | None:
+    """Text segments from Parakeet or Qwen3-ASR, or None so the caller uses Whisper."""
+    import subprocess
+
+    built = _external_asr_cmd(args, out_json)
+    if built is None:
+        return None
+    cmd, env = built
+    r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return _external_asr_outcome(args, out_json, r.returncode, r.stderr)
+
+
+def start_external_asr(args, out_json: Path):
+    """Start the ASR in the background (a Popen), or None so the caller uses Whisper.
+    stderr goes to a file: a pipe nobody reads while diarizing would fill and block it."""
+    import subprocess
+
+    built = _external_asr_cmd(args, out_json)
+    if built is None:
+        return None
+    cmd, env = built
+    with out_json.with_suffix(".asr.log").open("w") as err:
+        return subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=err)
+
+
+def finish_external_asr(proc, args, out_json: Path) -> Path | None:
+    """Wait for `start_external_asr`'s process; same result as `run_external_asr`."""
+    returncode = proc.wait()
+    err = out_json.with_suffix(".asr.log")
+    stderr = err.read_text(errors="replace") if err.exists() else ""
+    err.unlink(missing_ok=True)
+    return _external_asr_outcome(args, out_json, returncode, stderr)
+
+
+def _asr_and_diarize(parallel: bool, start_asr, finish_asr, run_asr_serial, diarize):
+    """(segments file or None, diarization result or None).
+
+    Serial: only the ASR, as before; the caller diarizes after aligning.
+    Parallel: start the ASR, diarize while it runs, then wait for it. If
+    the ASR failed there (out of memory, say), it runs again in series
+    before the caller falls back to Whisper.
+    """
+    if not parallel:
+        return run_asr_serial(), None
+    proc = start_asr()
+    try:
+        diarized = diarize()
+    except BaseException:  # die() included: do not leave the ASR running
+        if proc is not None:
+            proc.kill()
+        raise
+    if proc is None:  # unsupported language or no venv: Whisper, as in series
+        return None, diarized
+    segs = finish_asr(proc)
+    if segs is None:
+        log("ASR failed alongside the diarization: running it again alone")
+        segs = run_asr_serial()
+    return segs, diarized
+
+
+def _parallel_ok(args) -> bool:
+    """Run the external ASR and the diarization at once only on CUDA, with an
+    external ASR, and with at least --parallel-min-free-gb of free VRAM."""
+    if args.parallel_min_free_gb <= 0 or not str(args.device).startswith("cuda"):
+        return False
+    if args.asr not in EXTERNAL_ASR or args.asr_segments:
+        return False
+    try:
+        import torch
+
+        free_gb = torch.cuda.mem_get_info()[0] / 1024**3
+    except Exception:
+        return False
+    ok = free_gb >= args.parallel_min_free_gb
+    log(f"parallel ASR + diarization: {'yes' if ok else 'no'} "
+        f"({free_gb:.1f} GB free, needs {args.parallel_min_free_gb:g})")
+    return ok
+
+
+def _diarize(args, audio, hf_token: str | None, repos_needed: list[str]):
+    """Load the pyannote pipeline (offline fallback included), diarize, and
+    free the model. Returns (segments, seconds)."""
+    from whisperx.diarize import DiarizationPipeline
+
+    t_d = time.monotonic()
+    # API compat: WhisperX < 3.x used `use_auth_token`, 3.x+ uses `token`.
+    # Also: tolerate network/auth/gated failures when the model is already in
+    # the local HF cache — fall back to HF_HUB_OFFLINE=1 and retry instead of
+    # aborting the session (the user can still diarize with whatever they
+    # downloaded last; we surface a clear warning so they know to set the
+    # token next time they want updates).
+    kwargs_extra: dict = {"device": args.device}
+    if args.diar_model:
+        kwargs_extra["model_name"] = args.diar_model
+
+    def _build_pipeline(token_value: str | None) -> tuple[object | None, Exception | None]:
+        """Try `token=…` first (WhisperX 3.x+), then `use_auth_token=…` (<3.x).
+        Returns `(pipeline, None)` on success or `(None, last_exception)`."""
+        last: Exception | None = None
+        for kw in ("token", "use_auth_token"):
+            try:
+                return DiarizationPipeline(**{kw: token_value}, **kwargs_extra), None
+            except TypeError as e:
+                last = e  # signature mismatch → try the next kwarg name
+            except Exception as e:
+                # A real load error (network, auth, file not found in cache):
+                # bubble up so the caller decides whether to retry offline.
+                return None, e
+        return None, last
+
+    went_online = os.environ.get("HF_HUB_OFFLINE") != "1"
+    diar, load_err = _build_pipeline(hf_token)
+    if diar is None and load_err is not None and _looks_like_network_or_auth_error(load_err):
+        if _has_pyannote_cache() and os.environ.get("HF_HUB_OFFLINE") != "1":
+            warn(
+                f"Could not reach Hugging Face ({type(load_err).__name__}: "
+                f"{load_err}). Falling back to the cached pyannote models "
+                f"(HF_HUB_OFFLINE=1); diarization will use whatever you have "
+                f"locally. No session data lost."
+            )
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            went_online = False
+            # Pass `token=None` on the offline retry so huggingface_hub doesn't
+            # try to validate it; the cache lookup doesn't need it.
+            diar, load_err = _build_pipeline(None)
+    if diar is None:
+        die(
+            f"DiarizationPipeline could not be loaded: "
+            f"{type(load_err).__name__ if load_err else 'unknown'}: {load_err}"
+        )
+
+    # We successfully loaded the pipeline AND we did so online → bump the
+    # per-repo timestamps so the next runs can stay offline. We don't write
+    # on the offline fallback path, because there we never actually verified
+    # against HF.
+    if went_online:
+        _prefetch_whisper(args.model)
+        _record_successful_check(repos_needed)
+
+    diar_call_kwargs: dict = {}
+    if args.num_speakers:
+        diar_call_kwargs["num_speakers"] = args.num_speakers
+    if args.min_speakers:
+        diar_call_kwargs["min_speakers"] = args.min_speakers
+    if args.max_speakers:
+        diar_call_kwargs["max_speakers"] = args.max_speakers
+
+    diar_segments = diar(audio, **diar_call_kwargs)
+    t_diar = time.monotonic() - t_d
+    log(f"diarized in {t_diar:.1f}s")
+    del diar
+    gc.collect()
+    try:
+        import torch
+
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
+    return diar_segments, t_diar
 
 
 def main() -> None:
@@ -493,7 +664,7 @@ def main() -> None:
 
     # Heavy imports after validating argv and setting env.
     import whisperx
-    from whisperx.diarize import DiarizationPipeline, assign_word_speakers
+    from whisperx.diarize import assign_word_speakers
 
     if args.device == "cpu":
         # torch (wav2vec2 alignment + pyannote diarization) uses its own pools.
@@ -517,10 +688,19 @@ def main() -> None:
     t_w = time.monotonic()
     asr_used = f"whisper-{args.model}"
     tmp_asr = None
+    diarized = None  # (segments, seconds) when the diarization ran alongside the ASR
+    parallel = _parallel_ok(args)
     if args.asr in EXTERNAL_ASR and not args.asr_segments:
         # Not "<out>.<asr>.json": the bench keeps its saved copies under that name.
-        tmp_asr = args.asr_segments = run_external_asr(
-            args, args.output_json.with_suffix(f".{args.asr}-segments.tmp.json"))
+        asr_out = args.output_json.with_suffix(f".{args.asr}-segments.tmp.json")
+        tmp_asr, diarized = _asr_and_diarize(
+            parallel,
+            start_asr=lambda: start_external_asr(args, asr_out),
+            finish_asr=lambda proc: finish_external_asr(proc, args, asr_out),
+            run_asr_serial=lambda: run_external_asr(args, asr_out),
+            diarize=lambda: _diarize(args, audio, hf_token, repos_needed),
+        )
+        args.asr_segments = tmp_asr
     if args.asr_segments:
         asr_used = EXTERNAL_ASR[args.asr][1] if tmp_asr else args.asr_segments.name
         # Phase 2: another ASR (tools/asr_parakeet.py) wrote the text; keep
@@ -616,73 +796,8 @@ def main() -> None:
     n_words = sum(len(s.get("words", [])) for s in aligned["segments"])
     log(f"aligned in {t_align:.1f}s  ({n_words} words, {args.aligner})")
 
-    # --- Diarization ---
-    t_d = time.monotonic()
-    # API compat: WhisperX < 3.x used `use_auth_token`, 3.x+ uses `token`.
-    # Also: tolerate network/auth/gated failures when the model is already in
-    # the local HF cache — fall back to HF_HUB_OFFLINE=1 and retry instead of
-    # aborting the session (the user can still diarize with whatever they
-    # downloaded last; we surface a clear warning so they know to set the
-    # token next time they want updates).
-    kwargs_extra: dict = {"device": args.device}
-    if args.diar_model:
-        kwargs_extra["model_name"] = args.diar_model
-
-    def _build_pipeline(token_value: str | None) -> tuple[object | None, Exception | None]:
-        """Try `token=…` first (WhisperX 3.x+), then `use_auth_token=…` (<3.x).
-        Returns `(pipeline, None)` on success or `(None, last_exception)`."""
-        last: Exception | None = None
-        for kw in ("token", "use_auth_token"):
-            try:
-                return DiarizationPipeline(**{kw: token_value}, **kwargs_extra), None
-            except TypeError as e:
-                last = e  # signature mismatch → try the next kwarg name
-            except Exception as e:
-                # A real load error (network, auth, file not found in cache):
-                # bubble up so the caller decides whether to retry offline.
-                return None, e
-        return None, last
-
-    went_online = os.environ.get("HF_HUB_OFFLINE") != "1"
-    diar, load_err = _build_pipeline(hf_token)
-    if diar is None and load_err is not None and _looks_like_network_or_auth_error(load_err):
-        if _has_pyannote_cache() and os.environ.get("HF_HUB_OFFLINE") != "1":
-            warn(
-                f"Could not reach Hugging Face ({type(load_err).__name__}: "
-                f"{load_err}). Falling back to the cached pyannote models "
-                f"(HF_HUB_OFFLINE=1); diarization will use whatever you have "
-                f"locally. No session data lost."
-            )
-            os.environ["HF_HUB_OFFLINE"] = "1"
-            went_online = False
-            # Pass `token=None` on the offline retry so huggingface_hub doesn't
-            # try to validate it; the cache lookup doesn't need it.
-            diar, load_err = _build_pipeline(None)
-    if diar is None:
-        die(
-            f"DiarizationPipeline could not be loaded: "
-            f"{type(load_err).__name__ if load_err else 'unknown'}: {load_err}"
-        )
-
-    # We successfully loaded the pipeline AND we did so online → bump the
-    # per-repo timestamps so the next runs can stay offline. We don't write
-    # on the offline fallback path, because there we never actually verified
-    # against HF.
-    if went_online:
-        _prefetch_whisper(args.model)
-        _record_successful_check(repos_needed)
-
-    diar_call_kwargs: dict = {}
-    if args.num_speakers:
-        diar_call_kwargs["num_speakers"] = args.num_speakers
-    if args.min_speakers:
-        diar_call_kwargs["min_speakers"] = args.min_speakers
-    if args.max_speakers:
-        diar_call_kwargs["max_speakers"] = args.max_speakers
-
-    diar_segments = diar(audio, **diar_call_kwargs)
-    t_diar = time.monotonic() - t_d
-    log(f"diarized in {t_diar:.1f}s")
+    # --- Diarization (already done if it ran alongside the ASR) ---
+    diar_segments, t_diar = diarized or _diarize(args, audio, hf_token, repos_needed)
 
     # --- Word → speaker assignment ---
     final = assign_word_speakers(diar_segments, aligned)
@@ -722,6 +837,7 @@ def main() -> None:
             "align": round(t_align, 2),
             "diarize": round(t_diar, 2),
             "total": round(time.monotonic() - t0, 2),
+            "parallel": parallel,
         },
         "language": args.lang,
         "asr": asr_used,  # what wrote the text: whisper-<model>, parakeet-..., qwen3-...

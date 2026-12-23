@@ -29,8 +29,10 @@ class ServerSettings:
     allowed_logins: list[str] = field(default_factory=list)
     min_free_gb: float = 5.0
     # Transcriptions wait while the GPU has less free VRAM than this (another
-    # program is using it). Qwen3-ASR peaks at ~7.6 GB and halves its batch
-    # when short, so 6 is enough. 0 = never wait.
+    # program is using it). A 39-min meeting peaks at 7.4 GiB in series and
+    # 8.2 GiB with the diarization alongside the ASR (which the runner only
+    # does with 8.5 GiB free). Qwen3-ASR halves its batch when short, so 6 is
+    # enough. 0 = never wait.
     gpu_min_free_gb: float = 6.0
     auto_retries: int = 1
     tailscale_socket: Path = Path("/var/run/tailscale/tailscaled.sock")

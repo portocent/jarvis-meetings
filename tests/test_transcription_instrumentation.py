@@ -703,3 +703,87 @@ class TestModelCacheAndWhisperFallback:
         run_whisperx._prefetch_whisper("large-v3-turbo")
         run_whisperx._prefetch_whisper("some-local-model")  # unknown: never downloaded
         assert calls == ["large-v3-turbo"]
+
+
+class TestParallelAsrAndDiarization:
+    """3e: diarize while the external ASR runs, when the GPU has room."""
+
+    def test_serial_only_runs_the_asr(self):
+        import run_whisperx
+
+        calls: list[str] = []
+        segs, diar = run_whisperx._asr_and_diarize(
+            False, start_asr=lambda: calls.append("start"), finish_asr=lambda p: calls.append("finish"),
+            run_asr_serial=lambda: calls.append("serial") or "segs.json",
+            diarize=lambda: calls.append("diarize"))
+        assert (segs, diar, calls) == ("segs.json", None, ["serial"])
+
+    def test_parallel_starts_the_asr_before_diarizing_and_waits_after(self):
+        import run_whisperx
+
+        calls: list[str] = []
+        segs, diar = run_whisperx._asr_and_diarize(
+            True, start_asr=lambda: calls.append("start") or "proc",
+            finish_asr=lambda p: calls.append(f"finish {p}") or "segs.json",
+            run_asr_serial=lambda: calls.append("serial"),
+            diarize=lambda: calls.append("diarize") or ("turns", 1.0))
+        assert (segs, diar) == ("segs.json", ("turns", 1.0))
+        assert calls == ["start", "diarize", "finish proc"]
+
+    def test_a_failed_parallel_asr_runs_again_in_series(self):
+        import run_whisperx
+
+        calls: list[str] = []
+        segs, _ = run_whisperx._asr_and_diarize(
+            True, start_asr=lambda: "proc", finish_asr=lambda p: None,
+            run_asr_serial=lambda: calls.append("serial") or "segs.json",
+            diarize=lambda: ("turns", 1.0))
+        assert (segs, calls) == ("segs.json", ["serial"])
+
+    def test_a_failed_diarization_kills_the_asr(self):
+        import run_whisperx
+
+        killed: list[bool] = []
+
+        class Proc:
+            def kill(self):
+                killed.append(True)
+
+        def boom():
+            raise SystemExit(1)
+
+        with pytest.raises(SystemExit):
+            run_whisperx._asr_and_diarize(True, start_asr=Proc, finish_asr=lambda p: None,
+                                          run_asr_serial=lambda: None, diarize=boom)
+        assert killed == [True]
+
+    def test_start_and_finish_run_the_asr_in_the_background(self, tmp_path, monkeypatch):
+        import argparse
+
+        import run_whisperx
+
+        out = tmp_path / "s.qwen3.json"
+        script = ("import sys, pathlib; pathlib.Path(sys.argv[1]).write_text('[]'); "
+                  "print('qwen3: 0 segments', file=sys.stderr); print('noise', file=sys.stderr)")
+        monkeypatch.setattr(run_whisperx, "_external_asr_cmd",
+                            lambda a, o: ([sys.executable, "-c", script, str(o)], {}))
+        logged: list[str] = []
+        monkeypatch.setattr(run_whisperx, "log", logged.append)
+        args = argparse.Namespace(asr="qwen3")
+        proc = run_whisperx.start_external_asr(args, out)
+        assert run_whisperx.finish_external_asr(proc, args, out) == out
+        assert logged == ["qwen3: 0 segments"]  # same filter as run_external_asr
+        assert not out.with_suffix(".asr.log").exists()
+
+    def test_parallel_needs_cuda_an_external_asr_and_a_threshold(self):
+        import argparse
+
+        import run_whisperx
+
+        def ok(**kw):
+            base = dict(parallel_min_free_gb=8.0, device="cuda", asr="qwen3", asr_segments=None)
+            return run_whisperx._parallel_ok(argparse.Namespace(**{**base, **kw}))
+
+        assert not ok(parallel_min_free_gb=0.0)
+        assert not ok(device="cpu")
+        assert not ok(asr="whisper")

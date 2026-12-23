@@ -29,7 +29,7 @@ you are.
 | | Server | Client |
 |---|---|---|
 | OS | Linux with Docker (Compose 2.24 or newer) and the NVIDIA Container Toolkit | Linux (PipeWire or PulseAudio) or macOS |
-| Hardware | An NVIDIA GPU with 12 GB of VRAM (peak use: about 8.7 GB) | Any |
+| Hardware | An NVIDIA GPU with 12 GB of VRAM (peak use on a 39-minute meeting: 8.2 GB) | Any |
 | Disk | About 13.5 GB for the image and 6.8 GB for the models | A few MB per meeting until it is sent |
 | Other | A Hugging Face account (free), an LLM API key or a local model, and Tailscale for clients on other machines | `ffmpeg` (and `pactl` on Linux); on macOS, BlackHole (`scripts/setup-macos.sh` installs both) |
 

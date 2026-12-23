@@ -2607,6 +2607,58 @@ Decide la mediana de las tres filas, como dice G2.
         `~/python/assistant-private`, y en el portátil y el Mac es
         `assistant-cs`.
 
+#### Notas de la implementación de la Fase 6 (2026-12-23)
+
+*   **La clave de mayo** sigue rechazada (`401`).
+*   **El modo CPU en Docker cumple:** 1.298 s frente a 1.271 s en 3d (+2 %).
+    El trabajo terminó sin errores, en CPU (`device=cpu`, int8, 24 hilos).
+    *   La transcripción tarda más en la imagen (385 s frente a 306 s),
+        probablemente porque la imagen lleva CTranslate2 4.7.1 (`base.lock`)
+        y el venv del host 4.9.2. La diarización tarda menos (806 s frente a
+        862 s).
+    *   La primera corrida dio +32 %, porque la reescritura del historial y
+        las pruebas corrían a la vez. Con 24 hilos, un núcleo ocupado frena
+        todo. Se repitió con la máquina parada.
+*   **La instalación limpia** se hizo con un HOME vacío
+    (`~/jarvis-clean`), no con un usuario nuevo, porque crear usuarios pide
+    `sudo`. El clon salió de `~/python/jarvis-public`, en lugar de la URL.
+    Encontró dos fallos:
+    *   **El clip de ejemplo no estaba en git.** La regla `*.flac` de
+        `.gitignore` lo dejaba fuera, y el paso "Your first meeting" del
+        README fallaba. Ahora hay una excepción para `examples/sample/`.
+    *   **La primera importación daba un 500.** El README crea
+        `~/Jarvis_Logs`, pero no `sessions`, y la importación medía el disco
+        libre de esa carpeta antes de crearla. Ahora la crea, y la prueba de
+        importación empieza sin ella.
+    *   **Las cifras (G3):** la imagen se construye en 420 s y ocupa 13,5 GB.
+        La primera transcripción del clip tarda 167 s con las descargas, y
+        baja 6,74 GB de modelos (Hugging Face 6,0 GB, torch 0,36 GB). Van en
+        el README y en `docs/install.md`.
+    *   **Queda un aviso** en cada trabajo: matplotlib no puede crear
+        `~/.config/matplotlib`, porque Docker crea `~/.config` como root
+        para montar `~/.config/jarvis`. Usa una carpeta temporal y sigue.
+        Pasa también en producción.
+*   **El mapa.** La búsqueda de variantes, repetida sobre todo el
+    historial, dio 3 candidatas nuevas, todas palabras normales, marcadas
+    `n`. Las 88 palabras del catálogo tienen regla en el mapa.
+*   **La reescritura** se hizo en `~/python/jarvis-public`, no en `/tmp`,
+    porque tiene que durar hasta que el autor apruebe la subida. Tardó
+    383 s y dejó 170 commits de 172: `filter-repo` quita los que quedan
+    vacíos.
+    *   Ningún nombre de archivo del historial coincide con la lista privada
+        ni con el catálogo.
+    *   `gitleaks` no encuentra nada, tampoco sin `.gitleaksignore`.
+    *   El escaneo privado con historial pasa, el árbol es idéntico al de
+        `main` y pasan las 502 pruebas.
+*   **El commit después de la reescritura** cambia 24 identificadores de
+    commit (144 usos) en 11 archivos. Los de otros repos (anarlog,
+    onnx-asr) se quedan. `68a4e95` no era de este historial: era el revert
+    de 3b antes de enmendar su mensaje, y pasa a `86e794a`.
+*   **Los commits de `main` posteriores a la reescritura** se copian al clon
+    con `git format-patch` y `git am`.
+*   **Faltan los pasos 7 a 9:** las URL, que dependen del nombre del repo,
+    la subida y el paso de cada máquina al repo público.
+
 ### Verification Plan
 
 *   **Build:**

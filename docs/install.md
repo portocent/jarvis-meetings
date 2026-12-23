@@ -98,8 +98,8 @@ The 10 you actually need. The full cheat sheet lives at the bottom in
 
 | OS | Arch | GPU | Status | Notes |
 |---|---|---|---|---|
-| Linux | x86_64 | NVIDIA, 12 GB | ✅ Tested | The measured setup. RTX 4070 (12 GB): a 39-minute meeting in about 91 s, peak VRAM 8.2 GB (7.4 GB when less than 8.5 GB is free and the steps run one after another). |
-| Linux | x86_64 | No GPU | ✅ Supported | Server: `docker-compose.cpu.yml` with `asr = "whisper"`; on an i7-13700K (24 threads), 1.5× real time, WER 22.7 % on AMI validation (README, "Without a GPU"). Live mode: `medium` at ~3× realtime. `setup.sh` skips CUDA libs. |
+| Linux | x86_64 | NVIDIA, 12 GB | ✅ Tested | The measured setup. RTX 4070 (12 GB): a 39-minute meeting in about 91 s, peak VRAM 8.2 GB (7.4 GB when less than 8.5 GB is free and the steps run one after another). A fresh Docker install: 7 min to build the image, 6.7 GB of models on the first transcription. |
+| Linux | x86_64 | No GPU | ✅ Supported | Server: `docker-compose.cpu.yml` with `asr = "whisper"`; on an i7-13700K (24 threads), 1.5× real time, in Docker too, WER 22.7 % on AMI validation (README, "Without a GPU"). Live mode: `medium` at ~3× realtime. `setup.sh` skips CUDA libs. |
 | macOS | Apple Silicon (M1-M4) | Integrated (MPS) | ✅ GPU via MLX (opt-in) | `--whisper-backend mlx` + `--diarize-device mps` runs both transcription and diarization on the M-series GPU (unified memory). Default backend stays on CPU/NEON via `faster-whisper`. System audio via BlackHole — **installed and routed automatically** by `--setup-macos-audio`. |
 | macOS | Intel | — | ⚠️ Untested | Should work with BlackHole + `--setup-macos-audio`; no end-to-end validation. |
 | Linux | ARM | — | ⚠️ Untested | Compatible in theory; no validation. |

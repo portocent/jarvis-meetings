@@ -30,7 +30,7 @@ you are.
 |---|---|---|
 | OS | Linux with Docker (Compose 2.24 or newer) and the NVIDIA Container Toolkit | Linux (PipeWire or PulseAudio) or macOS |
 | Hardware | An NVIDIA GPU with 12 GB of VRAM (peak use on a 39-minute meeting: 8.2 GB), or the CPU, slowly ([below](#without-a-gpu)) | Any |
-| Disk | About 13.5 GB for the image and 6.8 GB for the models | A few MB per meeting until it is sent |
+| Disk | 13.5 GB for the image and 6.7 GB for the models | A few MB per meeting until it is sent |
 | Other | A Hugging Face account (free), an LLM API key or a local model, and Tailscale for clients on other machines | `ffmpeg` (and `pactl` on Linux); on macOS, BlackHole (`scripts/setup-macos.sh` installs both) |
 
 ## Install the server
@@ -66,7 +66,8 @@ docker compose logs -f         # "listening on http://...:8765/"
 ```
 
 Open **http://localhost:8765/**. The first transcription downloads the models
-(about 6.8 GB).
+(6.7 GB). On a fresh install here, the build took 7 minutes, and the first
+transcription of the 2-minute sample took 3, downloads included.
 
 - **Another LLM** (OpenAI, a local Ollama, any OpenAI-compatible server):
   set `base_url`, `api_key_env` and `model` under `[llm.openai_compat]` in
@@ -88,7 +89,8 @@ slow. On a 24-thread Intel i7-13700K, the bench's 108 minutes of audio took
 71 minutes (1.5× real time; two thirds of it is the diarization), so a
 one-hour meeting takes about 40 minutes. Its quality is that of Whisper
 turbo on the GPU: WER 22.7 %, DER 13.5 % on the AMI validation meetings.
-That run was outside Docker, with the same code and models.
+In Docker with this overlay, one 33-minute meeting took 22 minutes, 2 % more
+than outside it.
 
 ## Install a client
 

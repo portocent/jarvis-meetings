@@ -158,6 +158,13 @@ _SUMMARIZE_ARCHITECTURE_KEYS: dict[str, Any] = {
     "system_prompt": str,
 }
 
+_SUMMARIZE_TOPIC_SYNTHESIS_KEYS: dict[str, Any] = {
+    "enabled": bool,
+    "max_output_tokens": int,
+    "system_prompt": str,
+    "default_project": str,
+}
+
 _UI_KEYS: dict[str, Any] = {
     "prompt_title_at_close": bool,
 }
@@ -179,6 +186,7 @@ _EXPORT_OBSIDIAN_KEYS: dict[str, Any] = {
     "auto_on_summarize": bool,
     "task_format": str,
     "initiatives_subdir": str,
+    "project_map": "dict[str,str]",
 }
 
 # Required fields for `[llm.presets.<name>]`; `description` and
@@ -381,7 +389,7 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
         else:
             scalar_only = {
                 k: v for k, v in summarize_section.items()
-                if k != "architecture"
+                if k not in {"architecture", "topic_synthesis"}
             }
             _apply_section(
                 cfg.summarize,
@@ -398,6 +406,16 @@ def apply_config_data(cfg: Config, data: dict[str, Any]) -> list[str]:
                     architecture_section,
                     _SUMMARIZE_ARCHITECTURE_KEYS,
                     "summarize.architecture",
+                    warnings,
+                    overrides=ov,
+                )
+            topic_synthesis_section = summarize_section.get("topic_synthesis")
+            if topic_synthesis_section is not None:
+                _apply_section(
+                    cfg.summarize.topic_synthesis,
+                    topic_synthesis_section,
+                    _SUMMARIZE_TOPIC_SYNTHESIS_KEYS,
+                    "summarize.topic_synthesis",
                     warnings,
                     overrides=ov,
                 )
@@ -560,7 +578,7 @@ _TEMPLATE = """# ~/.config/jarvis/config.toml
 # jargon). Keep the list short and specific so the output isn't polluted
 # with false positives.
 proper_nouns = [
-  # "Jacobo",
+  # "Mateo",
   # "María",
   # "BIZSYS",
   # "Salesforce",
@@ -664,6 +682,7 @@ proper_nouns = [
 # Enable with --diarize whisperx or backend = "whisperx" above.
 
 # asr = "qwen3"                # text model: "qwen3" (default, fewer errors), "whisper" (faster) or "parakeet"
+# CPU mode (docker-compose.cpu.yml): use "whisper"; Qwen3 on CPU is not measured. device = "auto" already picks the CPU.
 # asr_python = ""              # empty = $JARVIS_ASR_PYTHON, /opt/<asr>-venv, ~/.local/share/jarvis/<asr>-venv, then the WhisperX venv
 # python_bin = ""               # empty = sys.executable (same venv)
 # model = "auto"               # "auto" inherits whisper.model_size (used when asr = "whisper")

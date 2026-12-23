@@ -105,7 +105,7 @@ brew_ensure_cask blackhole-2ch
 if [[ "$CLIENT_ONLY" == "1" ]]; then
     say "Creating the light client environment (.venv, no torch)"
     [[ -x "$REPO_ROOT/.venv/bin/python" ]] || uv venv --python 3.13 "$REPO_ROOT/.venv"
-    uv pip install --python "$REPO_ROOT/.venv/bin/python" -r "$REPO_ROOT/requirements/client.in"
+    uv pip install --python "$REPO_ROOT/.venv/bin/python" -e "$REPO_ROOT"
     ok "Client environment ready (jarvis-cli --record-only, jarvis-client)"
 else
     say "Creating/syncing the Python environment (.venv)"
@@ -271,9 +271,8 @@ echo
 echo "Next steps:"
 echo "  1. Fill in secrets:            \$EDITOR $SECRETS_ENV"
 echo "  2. Accept the pyannote terms (1 click each, free):"
-echo "       https://hf.co/pyannote/segmentation-3.0"
-echo "       https://hf.co/pyannote/speaker-diarization-3.1"
 echo "       https://hf.co/pyannote/speaker-diarization-community-1"
+echo "       https://hf.co/pyannote/embedding"
 echo "  3. Validate the install:       $REPO_ROOT/.venv/bin/python tools/doctor.py"
 echo "  4. Test a recording by hand:   $LAUNCHER_LINK"
 echo "     (the first run will ask macOS for Microphone permission)"

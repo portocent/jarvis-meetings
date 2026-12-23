@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # ADR-001: Jarvis cliente-servidor (grabar en el portátil, procesar en el PC)
 
 **Estado:** Propuesto (iteración 7) — sin preguntas bloqueantes

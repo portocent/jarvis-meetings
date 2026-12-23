@@ -1,9 +1,0 @@
-# ⚠️ DEPRECATED — usar nuevo layout.
-#
-# Movido a `requirements/cuda.in` + `requirements/cuda.lock` (2026-05).
-# Para instalar Jarvis con CUDA, ejecutá:
-#
-#     ./scripts/setup.sh
-#
-# El script detecta automáticamente si tenés GPU NVIDIA e instala las libs
-# CUDA correspondientes. Para más info: ver `requirements/README.md`.

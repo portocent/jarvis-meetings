@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Zoom-Out Review: PLAN-cliente-servidor.md (v3)
 
 Reviewer: Skeptical Architect (Zoom Out Goldfish). Mode: REVIEW.

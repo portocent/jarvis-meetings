@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Etapa 7 — Revisión crítica (diseño, estructura y estilo), ronda 1
 
 *   **Documento:** `docs/designs/PLAN-optimizar-y-publicar.md`.

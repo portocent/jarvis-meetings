@@ -142,13 +142,8 @@ else
 fi
 
 # NOTE (Linux + NVIDIA): torch >=2.7,<2.9 ships nvidia-cublas-cu12 and
-# nvidia-cudnn-cu12 as transitive deps. faster-whisper / ctranslate2 find them
-# automatically. cuda.lock is NOT applied by default because:
-#   1. Overwriting to newer versions (12.9.x) broke convergence with the old
-#      whisperx.lock (12.8.x) → blocked uv hardlinks → more disk.
-#   2. The bundled versions (12.8.4.1) are ABI-compatible and sufficient.
-# If you want newer versions (edge case), install them manually:
-#   uv pip install --python "$VENV_MAIN/bin/python" -r "${REQ_DIR}/cuda.lock"
+# nvidia-cudnn-cu12 as transitive deps; faster-whisper / ctranslate2 find them
+# automatically, so no separate CUDA install is needed.
 
 # ---------- Closing ----------
 echo
@@ -159,9 +154,8 @@ echo "  1. Export HF_TOKEN if you're going to use diarization:"
 echo "       export HF_TOKEN=hf_xxx   # https://hf.co/settings/tokens"
 echo
 echo "  2. Accept the pyannote model terms (free, 1 click each):"
-echo "       https://hf.co/pyannote/segmentation-3.0"
-echo "       https://hf.co/pyannote/speaker-diarization-3.1"
 echo "       https://hf.co/pyannote/speaker-diarization-community-1"
+echo "       https://hf.co/pyannote/embedding"
 echo
 echo "  3. Validate the install:"
 echo "       .venv/bin/python tools/doctor.py"

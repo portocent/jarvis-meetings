@@ -9,10 +9,10 @@ scheme to guarantee cross-OS reproducibility.
 |---|---|---|
 | `base.in` | input | High-level deps for the single Jarvis venv (includes WhisperX). Editable. |
 | `base.lock` | generated | EXACT resolved versions (including transitive). Committed. |
-| `cuda.in` | input | **OPTIONAL / deprecated in the default flow.** Override of cublas/cudnn >12.9. `setup.sh` no longer installs it (torch <2.9 ships CU12 bundled). |
-| `cuda.lock` | generated | — (only if used manually). |
-| `whisperx.in` | **DEPRECATED** | Stub. WhisperX was merged into `base.in` (2026-05-17). |
-| `whisperx.lock` | — | Removed (2026-05-17). |
+| `overrides.txt` | input | Overrides passed to `uv pip compile` (keeps qwen-asr's web demo deps out). |
+
+The recording client (no torch, no models) installs from `pyproject.toml`
+instead: `uv pip install -e .` from the repo root.
 
 ## Normal flow (install)
 
@@ -39,7 +39,7 @@ have no macOS builds. `setup.sh` therefore installs from `base.in` on Darwin
 
 When you want to bump a dep or add a new one:
 
-1. Edit `requirements/base.in` (the only active source; `cuda.in` only for edge cases).
+1. Edit `requirements/base.in` (the only active source).
 2. Regenerate the lockfile:
 
    ```bash
@@ -57,7 +57,7 @@ Lockfiles capture EXACT versions of every transitive dep (not just the
 ones you put in the `.in`). That guarantees your machine, a colleague's
 machine, and CI all get **exactly** the same version resolution.
 
-Without lockfiles, `uv pip install -r requirements.txt` resolves "latest
+Without lockfiles, `uv pip install -r requirements/base.in` resolves "latest
 compatible version" each time, which can introduce silent breaking
 changes (the torch 2.12 + CUDA 13 bug we hit in 2026-05 is exactly that
 kind of case).

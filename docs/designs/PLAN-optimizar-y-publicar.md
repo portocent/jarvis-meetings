@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Jarvis: optimizar sin perder calidad y preparar el código para publicarlo
 
 *   **Autor:** Jacobo Porto
@@ -1525,6 +1527,68 @@ digan otra cosa:
 *   **Comprobación:** en el primer push, el job pasa. La action es gratuita
     para repos de una cuenta personal.
 
+#### Notas de la implementación (2026-12-22)
+
+*   **Variantes.** La búsqueda dio 86 candidatas; 16 son variantes reales y
+    entran en el mapa. La lista, marcada, está en
+    `~/.config/jarvis/name-variants-review.txt`. El autor la revisa antes de
+    la Fase 6.
+*   **El mapa** tiene 427 reglas. Cambios frente al plan:
+    *   El límite de palabra también acepta un escape `\n`, `\t` o `\r`
+        justo antes del nombre. Sin eso, un nombre al principio de una cadena
+        con `"\n..."` no se cambiaba.
+    *   Los hubs y los proyectos se cambian en cualquier combinación de
+        mayúsculas, no solo como se escriben en el vault.
+    *   Cubre además los nombres de los proyectos del vault, dos siglas
+        internas y dos nombres internos de producto.
+    *   Un nombre de pila se cambió por otro que sigue a 2 ediciones de
+        «this», para que `test_common_word_can_sit_inside_the_cap` pruebe lo
+        mismo.
+    *   El mapa no cambia su propia salida: la segunda pasada solo tocó las
+        dos líneas que tenía que tocar.
+    *   Aplicado en memoria a todo `git log --all -p --format=%B`, la prueba
+        del guardián no encuentra nada. La Fase 6 debería pasar a la primera.
+*   **La lista privada** tiene un tercer tipo de línea, `-palabra`: quita esa
+    palabra de la búsqueda por palabras sueltas. Es para una parte de un
+    nombre que es una palabra corriente incluso con mayúscula. Las otras
+    palabras del nombre y el slug siguen vigilando a esa persona.
+*   **Una entrada que el plan no tenía: `jarvis/config.py`.** Sus valores por
+    defecto de `project_map` (75 temas del autor) y `default_project` eran
+    datos de esta instalación. Ahora son `{}` y `""`. El cargador no leía
+    `[summarize.topic_synthesis]` ni `project_map`, aunque
+    `config.example.toml` decía que se podían cambiar; ahora los lee, con una
+    prueba. El mapa del autor espera en
+    `~/.config/jarvis/project-map.pending.toml`, porque `main` avisa de las
+    claves nuevas.
+*   **gitleaks** encuentra una sola huella, no dos: el segundo commit de mayo
+    solo borró la clave, y gitleaks no informa de las líneas borradas.
+*   **Las licencias de los modelos:**
+
+    | Modelo | Licencia | Condición |
+    |---|---|---|
+    | `pyannote/speaker-diarization-community-1` | CC BY 4.0 | aceptar los términos en HF y usar un token |
+    | `pyannote/segmentation-3.0` | MIT | ídem |
+    | `pyannote/embedding` (voice ID) | MIT | ídem |
+    | `Qwen/Qwen3-ASR-1.7B` | Apache 2.0 | |
+    | `Qwen/Qwen3-ForcedAligner-0.6B` (opción del runner) | Apache 2.0 | |
+    | `faster-whisper-large-v3-turbo` (el repo pasó a `dropbox-dash/`; HF redirige) | MIT | |
+    | wav2vec2 de torchaudio, inglés (`WAV2VEC2_ASR_BASE_960H`) | MIT | |
+    | wav2vec2 de torchaudio, español, francés, alemán, italiano (VoxPopuli) | CC BY-NC 4.0 | solo uso no comercial |
+
+    Los VoxPopuli solo se usan al alinear una reunión en esos idiomas.
+    Pregunta para el autor: ¿se quitan de la configuración por defecto, como
+    dice *Risks & Limits*, o basta con avisarlo en el README?
+*   **Pendiente para cuando este código sustituya a producción:**
+    *   añadir `~/.config/jarvis/project-map.pending.toml` al final de
+        `config.toml`;
+    *   añadir
+        `COMPOSE_FILE=docker-compose.yml:docker-compose.tailscale.yml` al
+        `.env` (con el compose de `main` rompería `docker compose`).
+        `JARVIS_AUDIO_ARCHIVE` ya está en el `.env`, con el mismo valor que
+        el de `main` por defecto;
+    *   `JARVIS_PREFERRED_MIC` y `JARVIS_PREFERRED_MONITOR` ya están en
+        `~/.config/environment.d/jarvis.conf` y en el entorno de systemd.
+
 ### Fase 2 — Ordenado
 
 #### 1. `pyproject.toml` (Modificar)
@@ -1699,6 +1763,29 @@ digan otra cosa:
 
 *   **Qué cambia y por qué:** sus comentarios pasan a inglés (D3). Las
     versiones no cambian, así que `base.lock` tampoco.
+
+#### Notas de la implementación de la Fase 2 (2026-12-22)
+
+*   **El README** tiene 177 líneas. Las cifras de calidad son las de la
+    prueba final en AMI test (13 reuniones, 6,9 horas), no las de la
+    validación de G1: son las que no se usaron para afinar. Dice además que
+    los clientes de otras máquinas necesitan Tailscale, porque sin él el
+    servidor solo escucha en `127.0.0.1` (`bind` por defecto).
+*   **Lo que se corrigió al mover los docs**, porque el código ya no lo
+    hace así: la búsqueda LEANN borrada, `cuda.lock`, `--migrate` (es
+    `--migrate-sessions`) y la lista de modelos cuyos términos hay que
+    aceptar. Esa lista pedía `speaker-diarization-3.1` y no pedía
+    `pyannote/embedding`, que carga el voice ID.
+*   **Las pruebas tardaban 264 s, y ahora 25 s.** Cada prueba del servidor
+    esperaba 20 s a Tailscale, aunque el servidor de prueba no escucha en
+    Tailscale. Ahora solo espera si `bind` incluye `tailscale`
+    (`13fdfa9`). La Fase 2 y las siguientes corren la suite entera tras
+    cada cambio.
+*   **Pregunta para el autor:** su nombre de pila sale como ejemplo de
+    `speakers.me` en unos 50 sitios (pruebas, docs y la ayuda de
+    `--names`), y su nombre completo en la cabecera de este diseño. Los
+    commits también llevan su nombre. ¿Se queda, o el mapa de la Fase 6 lo
+    cambia por uno inventado?
 
 ### Fase 3 — Optimizado
 
@@ -1947,6 +2034,82 @@ Decide la mediana de las tres filas, como dice G2.
 *   **`gpu_min_free_gb`** (`jarvis/remote/settings.py:34`) pasa a ese pico,
     con su comentario. Hoy vale 6,0, y el pico de Qwen3 es de unos 7,6 GB.
 
+#### Notas de la implementación de la Fase 3 (2026-12-22)
+
+*   **3a encontró un fallo.** El runner contaba `pyannote/segmentation-3.0`
+    entre los modelos necesarios, pero community-1 trae su propia
+    segmentación y ese repo nunca se descarga. Cada corrida lo daba por
+    faltante y salía a Hugging Face: la política de 30 días sin red no se
+    cumplía nunca. Ahora solo se pide con los pipelines 3.x (`5a21314`).
+    *   `WHISPER_REPOS` lleva también `medium`, porque el autoajuste puede
+        elegirlo.
+    *   La descarga usa `faster_whisper.utils.download_model`, que baja los
+        mismos archivos que carga faster-whisper, en vez de
+        `snapshot_download` del repo entero.
+*   **3b no se queda.** Tres corridas de control en el mismo código
+    (mediana 263 s) contra:
+
+    | Prueba | Mediana | Calidad |
+    |---|---|---|
+    | Lote de embeddings 64 | 260 s (−1,1 %) | igual |
+    | Lote 128 | 268 s (+1,9 %) | igual |
+    | fp16 en toda la diarización | 220 s (−16 %) | DER 52,2 %, WDER 55,3 % |
+
+    Además se probó fp16 solo en el modelo de embeddings, con la salida en
+    float32: en el audio de ejemplo encuentra 1 hablante en vez de 4. Las
+    dos opciones se borraron (`68a4e95`).
+*   **3c no cumple G1.** El autor aprobó la instalación el 2026-12-23. La
+    rama de onnx-asr (`b822e4b`) instala y corre. Qwen3 en ONNX fp32, sin
+    contexto como la línea base en AMI:
+
+    | | WER | cWER | DER | WDER | Tiempo del ASR |
+    |---|---|---|---|---|---|
+    | Qwen3 en PyTorch (línea base) | 18,25 % | 19,23 % | 13,50 % | 10,10 % | 113 s |
+    | Qwen3 en ONNX fp32 | 19,54 % | 21,50 % | 13,50 % | 10,09 % | 740 s |
+
+    *   **No cabe en la GPU.** Los pesos fp32 ocupan 9,4 GB, y con el
+        escritorio quedan 9,25 GB libres. Solo el decoder (6,9 GB) va a la
+        GPU; el encoder y la tabla de embeddings van a la CPU. El pico es de
+        10 GB, y el decoder necesita `kSameAsRequested` y los pesos fuera del
+        pool de memoria para cargar.
+    *   **Es 6,5 veces más lento,** en parte por esa división y porque el
+        bucle de decodificación pasa la caché por la CPU en cada token.
+    *   **La pregunta "Sin PyTorch" queda cerrada por ahora:** Qwen3 en ONNX
+        pierde 1,3 puntos de WER, y no hay otro diseño. El script
+        (`tools/asr_qwen3_onnx.py`) se borró después de la fila, como dice el
+        plan; está en el historial de la rama. El entorno
+        (`~/.local/share/jarvis/qwen3-onnx-venv`, 0,6 GB) y el modelo
+        (`~/.cache/jarvis/models/qwen3-asr-1.7b-onnx`, 9,4 GB) quedan hasta
+        que el autor decida borrarlos.
+*   **3d.** `docker-compose.cpu.yml` funciona: con `NVIDIA_VISIBLE_DEVICES`
+    vacío, torch no ve la GPU dentro de la imagen.
+    *   **La medida, en el i7-13700K del autor (24 hilos), fuera de Docker:**
+        las 4 reuniones (108 min) tardaron 4.281 s, 1,5 veces el tiempo
+        real: una hora de reunión, unos 40 minutos. Dos tercios son la
+        diarización. WER 22,72 %, DER 13,50 %, WDER 10,13 %, frente a
+        23,18 %, 13,50 % y 10,42 % de turbo en la GPU (`10813fb-dirty`):
+        el int8 en CPU no sale peor. Los `hyp.cpu.json` quedan para la
+        Fase 6, que prueba el modo CPU dentro de Docker.
+*   **3e se queda: −6,1 %.** Mediana 247 s frente a 263 s, por encima de la
+    dispersión (13 s), con la misma calidad. En la reunión propia de 39
+    minutos, 97 s pasa a 91 s, con la misma diarización.
+    *   **El umbral.** El plan sumaba los dos picos: Qwen3 solo (6,1 GiB) y
+        la alineación con la diarización (3,4 GiB). En paralelo solo la
+        diarización (2,35 GiB) coincide con Qwen3, y el runner mide la VRAM
+        libre con su propio contexto de CUDA ya creado (unos 0,5 GiB). El
+        umbral queda en 6,1 + 2,35 − 0,5 + 0,5 = 8,5 GiB. Con la suma del
+        plan (10 GiB) nunca correría en paralelo en un PC de 12 GB con
+        escritorio.
+    *   **`gpu_min_free_gb` sigue en 6, y no pasa al pico.** Qwen3 parte su
+        lote a la mitad cuando le falta memoria, así que un umbral más alto
+        haría esperar trabajos que corren bien. Su comentario da los picos
+        medidos: 7,4 GiB en serie y 8,2 GiB en paralelo.
+    *   **El camino en serie no cambia:** `run_external_asr` sigue con
+        `subprocess.run`. El ASR en segundo plano escribe stderr a un
+        archivo, porque un pipe que nadie lee mientras se diariza se llena y
+        lo bloquea. Si la diarización falla, el ASR se mata.
+*   **Las pruebas del servidor** tardaban 20 s cada una (ver la Fase 2).
+
 ### Fase 4 — Partir los archivos grandes
 
 #### 1. `jarvis/cli_args.py` (Crear)
@@ -2128,6 +2291,23 @@ Decide la mediana de las tres filas, como dice G2.
     `jarvis/export_obsidian.py` que se mudó, su referencia apunta al módulo
     nuevo.
 
+#### Notas de la implementación de la Fase 4 (2026-12-22)
+
+*   **La salida es idéntica.** Las 31 sesiones, exportadas con `main` y con
+    la rama a dos vaults vacíos (118 notas), dan un `diff -r` vacío. La rama
+    usó `config.toml` más el mapa pendiente, porque la Fase 1 sacó esos
+    temas del código. `--help` y `vars(parse_args())` son idénticos.
+*   **Una grabación de prueba,** de 8 s y solo con el audio del sistema, con
+    una configuración desechable, recorrió `prepare_recording`, la espera y
+    `finish_recording` hasta "Jarvis offline". Ninguna prueba automática
+    cubre ese camino.
+*   **Los tamaños.** La fachada `export_obsidian.py` tiene 825 líneas, no
+    770, porque `_export_session_unlocked` tiene 270. `record_session.py`
+    tiene 1.383 líneas y entra en la tabla de archivos grandes de
+    `docs/ARCHITECTURE.md`.
+*   **Los imports entre módulos** salieron de las llamadas, y coinciden con
+    los del plan. `organize-vault` no cita ninguna función que se mudó.
+
 ### Fase 5 — Validar y mezclar
 
 #### Fuera del repo
@@ -2230,6 +2410,50 @@ Decide la mediana de las tres filas, como dice G2.
     7.  `docker compose build && docker compose up -d`.
     8.  Desde el portátil, `jarvis-client status` llega al servidor por
         Tailscale. La siguiente reunión real aparece en Obsidian (CUJ 1).
+
+#### Notas de la implementación de la Fase 5 (2026-12-23)
+
+*   **`main` no tenía commits nuevos,** así que no hubo merge.
+*   **El bench final** (3 corridas, `8ad2abf`, sin opciones) da la misma
+    calidad que la línea base: WER 18,25 %, DER 13,50 %, WDER 10,10 %,
+    cWER 19,23 %. La mediana baja de 265 s a 231 s (−12,8 %, dispersión 1 s).
+*   **Los nombres:** `tuning` escribe 56 nombres del catálogo, como
+    `qwen3ctx`. El 40 del plan era de antes de que creciera el catálogo.
+*   **Las voces:** 107 de 111 aciertos, y 89 de 89 etiquetas automáticas
+    correctas. `main` da lo mismo con los mismos datos: el 97 del plan era
+    de antes de las últimas sesiones etiquetadas.
+*   **El servidor de prueba** (`jarvis-server:tuning`, puerto 8767,
+    `~/jarvis-test/`) procesó 3 sesiones sin errores y sin pasar a Whisper:
+    *   Dos reuniones reales reenviadas. Una llegó hasta Obsidian; la otra
+        espera etiquetas, como en producción. Los hablantes coinciden en el
+        100 % de las palabras iguales. Las palabras difieren en un 0,33 % y
+        un 0,50 %, en los dos sentidos. Las marcas de voz aplicadas y
+        sugeridas son las mismas. Los dos resúmenes cubren los mismos puntos.
+    *   **Una grabación con el cliente del worktree,** sin sonido en la
+        sala: dos sinks nulos temporales, un audio de AMI en cada uno, y una
+        fuente remapeada para el micrófono, porque el grabador no acepta un
+        monitor como micrófono. Se grabaron las dos pistas.
+*   **El segundo Ctrl+C,** un segundo después del primero, cayó durante la
+    compresión y salió por "Forced exit", con código 1. `main` hace lo
+    mismo, porque el manejador es el mismo. La sesión no se pierde: los WAV
+    quedan en la carpeta de salida, y `pack()` los comprime y los envía
+    (el agente o `push`; se comprobó con `push`). El `finally` solo cubre un
+    Ctrl+C que llega antes de que empiece el cierre. El docstring de
+    `finish_recording` decía otra cosa y se corrigió.
+*   **En reuniones reales, el modo en paralelo deja a Qwen3 sin memoria.**
+    Pasó en las 4 corridas del servidor y se repite en el host: con el
+    catálogo de personas como contexto (626 caracteres), Qwen3 parte su lote
+    a 8. En AMI no pasaba, porque allí no hay contexto.
+    *   **Cambia palabras:** el 0,45 % frente a la corrida en serie, que es
+        determinista (dos corridas en serie dan lo mismo).
+    *   **No empeora la calidad:** en AMI, con el lote fijo en 8, WER
+        18,24 %, DER 13,50 %, WDER 10,14 %, cWER 19,21 % (fila "Phase 5").
+    *   **Sigue siendo más rápido:** el runner tarda un 21 % y un 14 % menos
+        que producción en las dos reuniones reenviadas.
+    *   Por eso el modo en paralelo se queda. El comentario del umbral lo
+        dice.
+*   **Falta el paso 6:** mezclar en `main`, el `.env` de producción y
+    reconstruir producción.
 
 ### Fase 6 — Publicar
 

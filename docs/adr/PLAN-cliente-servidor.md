@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Plan de construcción: Jarvis cliente-servidor
 
 **Versión 3 — para validar antes de empezar.** Diagrama: [arquitectura-cliente-servidor.html](arquitectura-cliente-servidor.html). Decisiones y alternativas: [ADR-001](ADR-001-cliente-servidor.md).

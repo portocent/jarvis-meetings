@@ -213,7 +213,7 @@ duration_s: float,
 ) -> Path:
     """Write `session_*.metrics.json` with the session's consolidated stats.
 
-    Schema (see JARVIS_ROADMAP.md §4.14):
+    Schema (see docs/ROADMAP.md §4.14):
       - whisper: quality histograms + temperature fallback
       - vad: silence_ratio and per-stream chunker health
       - audio: per-stream RMS stats

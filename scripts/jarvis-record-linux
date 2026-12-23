@@ -2,9 +2,10 @@
 # jarvis-record — keybinding launcher for a Jarvis recording session.
 #
 # Two roles selected by $JARVIS_RECORD_INNER:
-#   outer  (default): opened by the Hyprland binding. Spawns a Ghostty window
-#                     and re-execs itself inside as the "inner" role.
-#   inner  (=1):      runs inside Ghostty, executes ./jarvis-cli with the
+#   outer  (default): opened by a desktop keybinding (a Hyprland bind, for
+#                     example). Spawns a terminal window and re-execs itself
+#                     inside it as the "inner" role.
+#   inner  (=1):      runs inside the terminal, executes ./jarvis-cli with the
 #                     pre-set flags. On a clean finish it then opens the
 #                     interactive speaker labeler, runs the summary pipeline
 #                     (which also exports to Obsidian), then waits for a
@@ -33,12 +34,13 @@ while [ -h "$_src" ]; do
 done
 REPO_ROOT="$(cd -P "$(dirname "$_src")/.." && pwd)"
 JARVIS_CLI="$REPO_ROOT/jarvis-cli"
-PYBIN="$REPO_ROOT/.venv/bin/python"
+PYBIN="${JARVIS_PYTHON:-$REPO_ROOT/.venv/bin/python}"
 
 # Resolve where sessions are stored. Honors an uncommented `sessions_dir` or
-# `log_dir` in ~/.config/jarvis/config.toml; otherwise the Jarvis default.
+# `log_dir` in config.toml (under $XDG_CONFIG_HOME, as jarvis/configfile.py
+# reads it); otherwise the Jarvis default.
 _resolve_sessions_dir() {
-    local cfg="$HOME/.config/jarvis/config.toml"
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/jarvis/config.toml"
     local sd="" ld=""
     if [[ -f "$cfg" ]]; then
         sd="$(grep -E '^[[:space:]]*sessions_dir[[:space:]]*=' "$cfg" 2>/dev/null \
@@ -108,13 +110,15 @@ JARVIS_CMD=(
     --diarize whisperx
 )
 
-# Preferred headset. Used only when it is plugged in; otherwise Jarvis takes
-# [audio] mic_device_name / monitor_device_name from config.toml, or the
-# PipeWire defaults (so the same launcher works on any Linux laptop).
-JABRA_MIC="alsa_input.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.mono-fallback"
-JABRA_OUT="alsa_output.usb-GN_Audio_A_S_Jabra_EVOLVE_30_II_SERIAL-00.analog-stereo"
-if pactl list short sources 2>/dev/null | cut -f2 | grep -qxF "$JABRA_MIC"; then
-    JARVIS_CMD+=(--mic-source "$JABRA_MIC" --monitor-source "$JABRA_OUT")
+# Preferred headset: the PipeWire names of its mic and its output, e.g. in
+# ~/.config/environment.d/jarvis.conf (`pactl list short sources`). Used only
+# when that mic is plugged in; otherwise Jarvis takes [audio] mic_device_name
+# / monitor_device_name from config.toml, or the PipeWire defaults.
+PREFERRED_MIC="${JARVIS_PREFERRED_MIC:-}"
+PREFERRED_OUT="${JARVIS_PREFERRED_MONITOR:-}"
+if [[ -n "$PREFERRED_MIC" && -n "$PREFERRED_OUT" ]] \
+    && pactl list short sources 2>/dev/null | cut -f2 | grep -qxF "$PREFERRED_MIC"; then
+    JARVIS_CMD+=(--mic-source "$PREFERRED_MIC" --monitor-source "$PREFERRED_OUT")
 fi
 
 # $JARVIS_TITLE pre-fills the meeting title, which also suppresses the
@@ -145,7 +149,7 @@ sys.exit(0 if _section('client', None).get('server_url') else 1)
 fi
 
 if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
-    # ---- inner role: running inside the Ghostty window ----
+    # ---- inner role: running inside the terminal window ----
     notify-send -a Jarvis "Recording started. Ctrl+C in the terminal to stop." 2>/dev/null || true
 
     # Deterministic session handoff: jarvis-cli writes the session id it just
@@ -223,7 +227,7 @@ if [[ "${JARVIS_RECORD_INNER:-0}" == "1" ]]; then
     exit "$ec"
 fi
 
-# ---- outer role: spawn the Ghostty window and re-exec inside as inner ----
+# ---- outer role: spawn the terminal window and re-exec inside as inner ----
 #
 # Snapshot the title before importing the systemd environment below, so a
 # stale JARVIS_TITLE exported into the user manager can never shadow the one
@@ -244,7 +248,17 @@ if command -v systemctl >/dev/null 2>&1; then
     set +a
 fi
 
-exec uwsm-app -- ghostty \
-    --title="Jarvis — recording" \
-    --class=jarvis-record \
-    -e env JARVIS_RECORD_INNER=1 JARVIS_TITLE="$_title" "$0"
+# The terminal: $JARVIS_TERMINAL (words, no quotes; it must end with the
+# flag that runs a command, e.g. "kitty -e"), else Ghostty through uwsm as on
+# Omarchy, else $TERMINAL -e, else xterm -e.
+if [[ -n "${JARVIS_TERMINAL:-}" ]]; then
+    read -ra TERM_CMD <<< "$JARVIS_TERMINAL"
+elif command -v uwsm-app >/dev/null 2>&1 && command -v ghostty >/dev/null 2>&1; then
+    TERM_CMD=(uwsm-app -- ghostty "--title=Jarvis — recording" --class=jarvis-record -e)
+elif [[ -n "${TERMINAL:-}" ]]; then
+    TERM_CMD=("$TERMINAL" -e)
+else
+    TERM_CMD=(xterm -e)
+fi
+
+exec "${TERM_CMD[@]}" env JARVIS_RECORD_INNER=1 JARVIS_TITLE="$_title" "$0"

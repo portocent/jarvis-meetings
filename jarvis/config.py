@@ -429,7 +429,8 @@ class TopicSynthesisConfig:
 
     # Project a topic is assigned to when the LLM's own classification
     # is missing or not in the project list. Must be a Projects/ hub name.
-    default_project: str = "Operaciones & Gestión"
+    # Empty = such a topic gets no project.
+    default_project: str = ""
 
 
 @dataclass
@@ -602,91 +603,10 @@ class ObsidianExportConfig:
     # session with the same title). Set to "" to disable workstream notes.
     workstreams_subdir: str = "Workstreams"
 
-    # Topic → project mapping that drives the `Projects/` hub notes.
-    # Topics not listed simply don't appear in any project. Personal
-    # default for this installation; override per topic in config.toml
-    # (`[export.obsidian].project_map = { "Topic" = "Project" }`).
-    project_map: dict[str, str] = field(default_factory=lambda: {
-        # Customer Portal
-        "Customer Portal Development": "Customer Portal",
-        "Authentication Model": "Customer Portal",
-        "Authorization Model": "Customer Portal",
-        "IDP Transition": "Customer Portal",
-        "Microfrontend Implementation": "Customer Portal",
-        "QuoteDesk Integration": "Customer Portal",
-        "Tyk API Gateway": "Customer Portal",
-        "User Management": "Customer Portal",
-        "Permission Management": "Customer Portal",
-        "Intake Process": "Customer Portal",
-        "Requirements Alignment": "Customer Portal",
-        "API Integration Updates": "Customer Portal",
-        "Salesforce Integration": "Customer Portal",
-        "Customer Asset Management": "Customer Portal",
-        "Case History Management": "Customer Portal",
-        "Data Security": "Customer Portal",
-        "Shared Front-end Libraries": "Customer Portal",
-        "Automated UI Testing": "Customer Portal",
-        "Developer Page": "Customer Portal",
-        "API Rate Limiting": "Customer Portal",
-        "White Labeling": "Customer Portal",
-        "PT&I Security": "Customer Portal",
-        "Kickoff Deck Refinement": "Customer Portal",
-        "Premier Partner Program": "Customer Portal",
-        "UI-UX Alignment": "Customer Portal",
-        # ERP / ESB
-        "ERP Release Management": "EDI-Bus",
-        "NetSuite Integration": "EDI-Bus",
-        "NetSuite Upgrade Roadmap": "EDI-Bus",
-        "Sales Order Modifications": "EDI-Bus",
-        "Order Line Item Management": "EDI-Bus",
-        "Billing Process Improvements": "EDI-Bus",
-        "Itemized Discounts": "EDI-Bus",
-        "SureTax Plugin Upgrade": "EDI-Bus",
-        "SureTax Integration": "EDI-Bus",
-        "Revenue Recognition": "EDI-Bus",
-        "Deferred Revenue Corrections": "EDI-Bus",
-        "Salesforce Winter Upgrade": "EDI-Bus",
-        "Timestamp Handling": "EDI-Bus",
-        "Real-time Processing": "EDI-Bus",
-        "Testing Strategy": "EDI-Bus",
-        "Staging Environment": "EDI-Bus",
-        "Database Access": "EDI-Bus",
-        "Tableau Reporting": "EDI-Bus",
-        # Automation & Tools
-        "AI Strategy": "Automation & Tools",
-        "AI Architecture": "Automation & Tools",
-        "AI Agent Integration": "Automation & Tools",
-        "AI-Assisted Development": "Automation & Tools",
-        "Tooling Evaluation": "Automation & Tools",
-        "Developer Tooling": "Automation & Tools",
-        "Speech Processing Models": "Automation & Tools",
-        "MCP and Access": "Automation & Tools",
-        # Operaciones & Gestión
-        "Architecture Management": "Operaciones & Gestión",
-        "Risk Management": "Operaciones & Gestión",
-        "Project Governance": "Operaciones & Gestión",
-        "KPIs and Metrics": "Operaciones & Gestión",
-        "Objectives Review": "Operaciones & Gestión",
-        "Professional Growth": "Operaciones & Gestión",
-        "Sprint Planning": "Operaciones & Gestión",
-        "Sprint Retrospective": "Operaciones & Gestión",
-        "Jira Workflow Adoption": "Operaciones & Gestión",
-        "Documentation Review": "Operaciones & Gestión",
-        "Resource Utilization": "Operaciones & Gestión",
-        "On-call Management": "Operaciones & Gestión",
-        "Infrastructure Planning": "Operaciones & Gestión",
-        "Application Deployment Strategy": "Operaciones & Gestión",
-        "Application Performance": "Operaciones & Gestión",
-        "Data Warehouse": "Operaciones & Gestión",
-        "Data Center Migration": "Operaciones & Gestión",
-        "VoIP Device Procurement": "Operaciones & Gestión",
-        "E911 Migration": "Operaciones & Gestión",
-        "MSP and Access": "Operaciones & Gestión",
-        "NetTeam Program": "Operaciones & Gestión",
-        "Vendor Communications": "Operaciones & Gestión",
-        "Ticket Automation": "Operaciones & Gestión",
-        "Automation Program Coordination": "Operaciones & Gestión",
-    })
+    # Topic → project mapping that drives the `Projects/` hub notes; it
+    # wins over the project the LLM gave the topic. Set it in config.toml
+    # (`[export.obsidian.project_map]`, "Topic" = "Project").
+    project_map: dict[str, str] = field(default_factory=dict)
 
     # How to embed the transcript in each meeting note:
     #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout

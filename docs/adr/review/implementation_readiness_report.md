@@ -1,3 +1,5 @@
+> Historical design record (designs, plans and their reviews), written in Spanish. Paths and commands may be out of date.
+
 # Implementation Readiness Review: PLAN-cliente-servidor.md (v3)
 
 - **Reviewer:** Implementation Readiness Goldfish (Mode: REVIEW)

@@ -13,7 +13,7 @@
 #         jarvis-test:cpu
 #
 # What it validates:
-#   1. setup.sh correctly detects "linux without GPU" and skips cuda.lock.
+#   1. setup.sh correctly detects "linux without GPU".
 #   2. uv pip sync works from the committed base.lock.
 #   3. .venv ends up functional (WhisperX unified inside since 2026-05-17).
 #   4. tools/doctor.py passes every applicable check (GPU ones return "skip").

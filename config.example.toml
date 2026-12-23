@@ -373,6 +373,7 @@ proper_nouns = [
 # installed, they fail, or the language is not one of theirs (es and en are).
 # Default: "qwen3"
 # asr = "qwen3"
+# CPU mode (docker-compose.cpu.yml): use "whisper"; Qwen3 on CPU is not measured. device = "auto" already picks the CPU.
 
 # Python of a separate qwen3/parakeet venv. Empty = $JARVIS_ASR_PYTHON, then
 # /opt/<asr>-venv, then ~/.local/share/jarvis/<asr>-venv, then the WhisperX
@@ -755,9 +756,9 @@ proper_nouns = [
 # system_prompt = ""
 
 # Project a topic lands in when the LLM has no fitting project. Must be
-# a Projects/ hub note name.
-# Default: "Operaciones & Gestión"
-# default_project = "Operaciones & Gestión"
+# a Projects/ hub note name. Empty = the topic gets no project.
+# Default: "" (none)
+# default_project = ""
 
 
 # ----------------------------------------------------------------------------
@@ -837,7 +838,7 @@ proper_nouns = [
 #
 # After changing it, run `--re-finalize <id>` to re-render old sessions
 # (and `--re-summarize <id>` to refresh summaries). Default: "" (raw "you")
-# me = "Jacobo"
+# me = "Mateo"
 
 
 # ----------------------------------------------------------------------------
@@ -932,14 +933,13 @@ proper_nouns = [
 # Default: "Initiatives"
 # initiatives_subdir = "Initiatives"
 
-# Topic → project mapping that drives the Projects/ hub notes. The
-# code default maps this installation's topics to: Customer Portal,
-# EDI-Bus, Automation & Tools, Operaciones & Gestión. Override individual
-# topics here (topics not listed appear in no project):
+# Topic → project mapping that drives the Projects/ hub notes. Topics
+# not listed appear in no project, unless the LLM gave them one.
+# Default: {} (empty)
+# project_map = {}
 # [export.obsidian.project_map]
-# "Customer Portal Development" = "Customer Portal"
-# "NetSuite Integration" = "EDI-Bus"
-# "AI Strategy" = "Automation & Tools"
+# "Billing Integration" = "Billing"
+# "AI Strategy" = "Internal Tools"
 #
 # Topics created AFTER this mapping can still land in a project: the
 # summarize pipeline's topic-synthesis pass classifies every topic into
@@ -948,10 +948,6 @@ proper_nouns = [
 # note's `project:` frontmatter. Precedence: project_map (manual) >
 # `project:` frontmatter (LLM at birth). New topics with no assignment
 # land in `[summarize.topic_synthesis].default_project`.
-
-# Where unclassifiable topics land when the LLM has no fitting project.
-# Default: "Operaciones & Gestión"
-# default_project = "Operaciones & Gestión"
 
 # How to embed the transcript in each meeting note.
 #   "collapsed"     → wrapped in a `> [!example]- Transcript` callout

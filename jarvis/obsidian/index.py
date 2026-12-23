@@ -10,7 +10,8 @@ from typing import Any
 
 from ..people import Person, resolve_canonical
 from ..storage import resolve_session_dir
-from .paths import _safe_filename
+from .managed import _managed_markers, _replace_managed_section
+from .paths import ExportPaths, ObsidianExportError, _safe_filename
 
 
 @dataclass
@@ -447,3 +448,125 @@ def _collect_daily_stats(
     ]
 
     return stats
+
+def _update_index(paths: ExportPaths) -> Path:
+    """Maintain the managed `toc` block of `Jarvis/Index.md`.
+
+    The Index note is the vault's map of content: a compact, always-fresh
+    table of Topics (with meeting counts and last-meeting date), People,
+    and Meeting subfolder sizes. Only the managed `toc` block is
+    rewritten — hand-written prose around it is preserved, same
+    idempotence contract as every other upsert. Regenerated on each
+    export; a Topics+Meetings walk is sub-second for a few hundred notes.
+    """
+    lines: list[str] = []
+
+    topics_dir = paths.topics_dir
+    if str(topics_dir) not in {"", "."} and topics_dir.exists():
+        rows = []
+        for p in sorted(topics_dir.glob("*.md")):
+            try:
+                t = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            start, end = _managed_markers("meetings")
+            s = t.find(start)
+            block = t[s : t.find(end, s)] if s != -1 else ""
+            dates = re.findall(r"\b(20\d{2}-\d{2}-\d{2})\b", block)
+            n = len(re.findall(r"(?m)^- \[\[", block))
+            unit = "meeting" if n == 1 else "meetings"
+            rows.append(
+                f"- [[{p.stem}]] — {n} {unit} — last: {max(dates) if dates else '-'}"
+            )
+        lines.append("## Topics")
+        lines.append("")
+        lines.extend(rows)
+
+    projects_dir = paths.projects_dir
+    if str(projects_dir) not in {"", "."} and projects_dir.exists():
+        lines.append("")
+        lines.append("## Projects")
+        lines.append("")
+        lines.extend(
+            f"- [[{p.stem}]]" for p in sorted(projects_dir.glob("*.md"))
+        )
+
+    people_dir = paths.people_dir
+    if people_dir.exists():
+        lines.append("")
+        lines.append("## People")
+        lines.append("")
+        lines.extend(
+            f"- [[{p.stem}]]" for p in sorted(people_dir.glob("*.md"))
+        )
+
+    meetings_dir = paths.meetings_dir
+    if meetings_dir.exists():
+        lines.append("")
+        lines.append("## Meetings")
+        lines.append("")
+        for d in sorted(meetings_dir.iterdir()):
+            if d.is_dir():
+                lines.append(
+                    f"- {d.name}/ — {len(list(d.glob('*.md')))} notes"
+                )
+        root_n = len(list(meetings_dir.glob("*.md")))
+        if root_n:
+            lines.append(f"- (root, unfiled) — {root_n} notes")
+
+    for sub in ("Architecture", "Briefings", "Daily"):
+        d = paths.jarvis_root / sub
+        if not d.exists():
+            continue
+        lines.append("")
+        lines.append(f"## {sub}")
+        lines.append("")
+        if list(d.glob("*/")):
+            # `<year>/<month>/` subfolders (Briefings, Daily); list each
+            # month's note count plus the most recent note by basename.
+            unit_name = "brief" if sub == "Briefings" else "note"
+            for y in sorted(d.glob("*/")):
+                months = sorted(y.glob("*/"))
+                for mo in months:
+                    n = len(list(mo.glob("*.md")))
+                    unit = unit_name if n == 1 else f"{unit_name}s"
+                    lines.append(f"- {y.name}/{mo.name}/ — {n} {unit}")
+            latest = max(
+                d.rglob("*.md"), key=lambda p: p.stem, default=None
+            )
+            if latest:
+                lines.append(f"- latest: [[{latest.stem}]]")
+        else:
+            lines.append(f"- {len(list(d.glob('*.md')))} notes")
+    if (paths.jarvis_root / "Decisions.md").exists():
+        lines.append("")
+        lines.append("## Other")
+        lines.append("")
+        lines.append("- [[Decisions]] — libro de decisiones (grep-able)")
+        lines.append("- [[Tasks]] — action items (Dataview)")
+        lines.append("- [[Dashboard]] — vista diaria")
+
+    index_path = paths.jarvis_root / "Index.md"
+    if index_path.exists():
+        try:
+            text = index_path.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ObsidianExportError(
+                f"Could not read existing index note {index_path}: {e}"
+            ) from e
+    else:
+        text = (
+            "---\ntags: [index]\ntype: index\n---\n\n"
+            "# Jarvis — Map of Content\n\n"
+            "> Navega por índice: esta nota primero, luego grep, luego lee "
+            "solo lo relevante.\n"
+        )
+
+    text = _replace_managed_section(text, "toc", "\n".join(lines))
+    try:
+        index_path.write_text(text, encoding="utf-8")
+    except OSError as e:
+        raise ObsidianExportError(
+            f"Could not write index note {index_path}: {e}"
+        ) from e
+    return index_path

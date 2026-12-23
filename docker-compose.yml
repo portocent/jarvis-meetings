@@ -1,4 +1,4 @@
-# jarvis-server on the GPU PC.
+# jarvis-server, the GPU transcription server. Setup: README.md, "Server".
 #
 #   cp .env.example .env      # set JARVIS_TOKEN (jarvis-server --init), port, paths
 #   docker compose build
@@ -13,7 +13,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.server
-    image: jarvis-server:latest
+    image: jarvis-server:${JARVIS_IMAGE_TAG:-latest}
     restart: unless-stopped
     # Host networking: the server binds to the Tailscale IP + 127.0.0.1 itself
     # and sees the real client IP (needed for the Tailscale whois check).
@@ -22,7 +22,7 @@ services:
     command: ["jarvis-server"]
     environment:
       HOME: ${JARVIS_HOME}
-      TZ: ${TZ:-America/Bogota}
+      TZ: ${TZ:-UTC}
       JARVIS_PORT: ${JARVIS_PORT:-8765}
       JARVIS_TOKEN: ${JARVIS_TOKEN:?set JARVIS_TOKEN in .env}
       JARVIS_QUEUE_DIR: ${JARVIS_HOME}/Jarvis_Queue
@@ -33,9 +33,11 @@ services:
       # writable folder; on the host, /run/user/<uid>/obsidian-vault.lock is a
       # link to the same file (~/.config/user-tmpfiles.d/jarvis-vault-lock.conf).
       XDG_RUNTIME_DIR: ${JARVIS_HOME}/.cache/jarvis
-    # HF_TOKEN, GEMINI_API_KEY… (same file the desktop session uses).
+    # HF_TOKEN, GEMINI_API_KEY… (same file the desktop session uses). Optional;
+    # this form needs Docker Compose 2.24 or newer.
     env_file:
-      - ${JARVIS_SECRETS_FILE:-${JARVIS_HOME}/.config/environment.d/jarvis.conf}
+      - path: ${JARVIS_SECRETS_FILE:-${JARVIS_HOME}/.config/environment.d/jarvis.conf}
+        required: false
     volumes:
       - ${JARVIS_HOME}/Jarvis_Logs:${JARVIS_HOME}/Jarvis_Logs
       - ${JARVIS_HOME}/Jarvis_Queue:${JARVIS_HOME}/Jarvis_Queue
@@ -44,8 +46,7 @@ services:
       - ${JARVIS_HOME}/.cache/huggingface:${JARVIS_HOME}/.cache/huggingface
       - ${JARVIS_HOME}/.cache/torch:${JARVIS_HOME}/.cache/torch
       - ${JARVIS_HOME}/.cache/jarvis:${JARVIS_HOME}/.cache/jarvis
-      - ${JARVIS_AUDIO_ARCHIVE:-/mnt/media/Jarvis_Audio}:${JARVIS_AUDIO_ARCHIVE:-/mnt/media/Jarvis_Audio}
-      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+      - ${JARVIS_AUDIO_ARCHIVE:-${JARVIS_HOME}/Jarvis_Audio}:${JARVIS_AUDIO_ARCHIVE:-${JARVIS_HOME}/Jarvis_Audio}
     deploy:
       resources:
         reservations:

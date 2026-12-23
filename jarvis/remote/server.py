@@ -66,7 +66,9 @@ class App:
     def resolve_network(self) -> None:
         ts_ips: list[str] = []
         last_err: Exception | None = None
-        for _ in range(20):
+        # Wait up to 20 s for tailscaled at boot, but only if we bind to Tailscale.
+        tries = 20 if "tailscale" in self.settings.bind else 1
+        for attempt in range(tries):
             if self.ts.available():
                 try:
                     st = self.ts.status()
@@ -83,7 +85,8 @@ class App:
                         break
                 except Exception as e:
                     last_err = e
-            time.sleep(1)
+            if attempt + 1 < tries:
+                time.sleep(1)
         if last_err is not None:
             print(f"⚠️  Tailscale LocalAPI unavailable: {last_err}")
 

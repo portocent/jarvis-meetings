@@ -86,7 +86,7 @@ def main() -> None:
             batch //= 2
             print(f"qwen3: CUDA out of memory, batch -> {batch}", file=sys.stderr)
     segs = [{"start": round(s / SR, 3), "end": round(e / SR, 3), "text": r.text.strip()}
-            for (s, e), r in zip(cuts, results) if r.text.strip()]
+            for (s, e), r in zip(cuts, results, strict=True) if r.text.strip()]
     Path(a.out).write_text(json.dumps(segs, ensure_ascii=False), encoding="utf-8")
     print(f"qwen3: {len(segs)} segments in {time.monotonic() - t0:.1f}s ({a.model}, {a.device})",
           file=sys.stderr)

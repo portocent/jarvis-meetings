@@ -429,13 +429,9 @@ def speaker_intervals_from_segments(
 
 def _hf_cache_dir_for(repo_id: str) -> Path:
     """Local cache directory `huggingface_hub` uses for a given repo."""
-    return (
-        Path.home()
-        / ".cache"
-        / "huggingface"
-        / "hub"
-        / f"models--{repo_id.replace('/', '--')}"
-    )
+    from .runtime_env import hf_hub_cache_dir
+
+    return hf_hub_cache_dir() / f"models--{repo_id.replace('/', '--')}"
 
 
 def _is_repo_cached(repo_id: str) -> bool:

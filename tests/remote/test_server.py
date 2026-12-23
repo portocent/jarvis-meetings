@@ -545,3 +545,33 @@ def test_session_page_offers_a_share_text(srv):
     assert "We agreed on the plan." in html and "- Ship in March (Ana)" in html
     assert "- Luis: Book the room (para el 2027-01-10)" in html
     assert "[00:00:04] SPEAKER_02: &lt;b&gt;yo&lt;/b&gt;" in html            # transcript, escaped
+
+
+def test_correct_lines_in_the_panel(srv):
+    app, base, cfg, tmp = srv
+    sdir = cfg.paths.sessions_dir / SID
+    sdir.mkdir()
+    seg = {"lang": "en", "timestamp": "", "speaker": "others"}
+    (sdir / f"{SID}.json").write_text(json.dumps({"metadata": {"meeting_title": "T"}, "segments": [
+        {**seg, "speaker_id": "SPEAKER_00", "start": 1.0, "end": 2.0, "text": "Hello."},
+        {**seg, "speaker_id": "SPEAKER_01", "start": 3.0, "end": 4.0, "text": "Wrong <b>person</b>."},
+    ]}))
+    (sdir / f"{SID}.speakers.toml").write_text('[speakers]\nSPEAKER_00 = "Ana"\nSPEAKER_01 = "Luis"\n')
+    (sdir / f"{SID}.md").write_text("## Transcript\n")
+    page = httpx.get(f"{base}/session/{SID}/transcript").text
+    assert 'id="l1"' in page and "Wrong &lt;b&gt;person&lt;/b&gt;." in page and "Aplicar" not in page
+    hdr = {"Origin": base}
+    line = {"i": "1", "start": "3.0", "speaker": "Ana", "text": "Wrong  <b>person</b>.", "do": "save"}
+    r = httpx.post(f"{base}/session/{SID}/line", headers=hdr, data=line)
+    assert r.status_code == 303 and r.headers["location"].endswith("/transcript#l1")
+    edits = json.loads((sdir / f"{SID}.edits.json").read_text())["lines"]
+    assert edits == {"1": {"start": 3.0, "speaker": "Ana"}}             # same text after spacing: no text edit
+    page = httpx.get(f"{base}/session/{SID}/transcript").text
+    assert "(corregida)" in page and "Aplicar: rehacer el resumen y la nota" in page
+    assert httpx.post(f"{base}/session/{SID}/line", headers=hdr,
+                      data={**line, "start": "3.5"}).status_code == 409     # the transcript moved
+    assert httpx.post(f"{base}/session/{SID}/line", headers=hdr, data={**line, "i": "7"}).status_code == 409
+    httpx.post(f"{base}/session/{SID}/line", headers=hdr, data={**line, "do": "undo"})
+    assert json.loads((sdir / f"{SID}.edits.json").read_text())["lines"] == {}
+    from jarvis.remote.tasks import set_aside_labels
+    assert ".edits.json" in " ".join(set_aside_labels(sdir, SID))           # re-transcribing sets them aside

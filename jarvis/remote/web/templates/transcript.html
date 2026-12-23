@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Transcripción · {{ s.title or s.id }}{% endblock %}
+{% block main %}
+<h1>Corregir la transcripción: {{ s.title or "Sin título" }}</h1>
+<p class="muted"><a href="/session/{{ s.id }}">← Volver a la sesión</a> · Pulsa ✎ en una línea para cambiar quién habla, corregir el texto u ocultarla. Las correcciones se guardan aparte: la transcripción original no cambia, y «Deshacer» la recupera.</p>
+{% if stale %}<p class="warn">{{ stale }} {{ 'corrección ya no encaja' if stale == 1 else 'correcciones ya no encajan' }} con la transcripción (se volvió a procesar) y no se {{ 'aplica' if stale == 1 else 'aplican' }}.</p>{% endif %}
+{% if pending %}
+<form method="post" action="/session/{{ s.id }}/action" class="pending">
+  <input type="hidden" name="action" value="summarize">
+  <span class="warn">La nota y el resumen aún no tienen estas correcciones.</span>
+  <button>Aplicar: rehacer el resumen y la nota</button>
+</form>
+{% endif %}
+{% if audio %}<div class="player">{% for label, url in audio %}<label>{{ label }} <audio controls preload="none" data-sync src="{{ url }}"></audio></label>{% endfor %}<span class="muted">Pulsa una hora para escuchar desde ahí.</span></div>{% endif %}
+
+<datalist id="people">{% for n in names %}<option value="{{ n }}">{% endfor %}</datalist>
+<ol class="lines">
+{% for l in lines %}
+  <li id="l{{ l.i }}" class="{{ 'hidden-line' if l.hidden }}{{ ' edited' if l.edited }}">
+    {% if audio %}<a href="#" class="ts" data-t="{{ l.t }}"><code>[{{ l.hms }}]</code></a>{% else %}<code>[{{ l.hms }}]</code>{% endif %}
+    <strong>{{ l.who }}</strong>: {{ l.text }}{% if l.hidden %} <span class="muted">(oculta)</span>{% elif l.edited %} <span class="muted">(corregida)</span>{% endif %}
+    <details><summary title="Corregir esta línea">✎</summary>
+      <form method="post" action="/session/{{ s.id }}/line" class="lineform">
+        <input type="hidden" name="i" value="{{ l.i }}"><input type="hidden" name="start" value="{{ l.start }}">
+        <label>Quién <input name="speaker" value="{{ l.who }}" list="people" maxlength="120" autocomplete="off"></label>
+        <textarea name="text" maxlength="5000" rows="2">{{ l.text }}</textarea>
+        <label class="hint"><input type="checkbox" name="hidden" value="1"{% if l.hidden %} checked{% endif %}> Ocultar esta línea</label>
+        <div><button name="do" value="save">Guardar</button>{% if l.edited %} <button name="do" value="undo" class="quiet">Deshacer</button>{% endif %}</div>
+      </form>
+    </details>
+  </li>
+{% else %}
+  <li class="muted">Esta sesión no tiene transcripción.</li>
+{% endfor %}
+</ol>
+{% endblock %}

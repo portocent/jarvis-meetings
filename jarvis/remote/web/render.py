@@ -119,6 +119,18 @@ class Renderer:
         return self._page("panel.html", rows=rows[:60], flt=flt, counts=counts, nav="panel",
                           lang=(self.app.cfg_loader().whisper.language or "").lower())
 
+    def transcript(self, sid: str) -> str:
+        from ...commands.sessions import find_session_audio
+        from ..pipeline import _sdir
+        from .lines import transcript_context
+
+        cfg = self.app.cfg_loader()
+        ctx = transcript_context(cfg, sid)
+        sdir = _sdir(cfg, sid)
+        audio = [(label, f"/session/{sid}/audio/{s}") for s, label in (("mic", "Tú (mic)"), ("others", "Otros"))
+                 if sdir and find_session_audio(cfg, sdir, sid, s)]
+        return self._page("transcript.html", s=session_status(cfg, self.app.store, sid), audio=audio, **ctx)
+
     def session(self, sid: str) -> str:
         cfg = self.app.cfg_loader()
         st = session_status(cfg, self.app.store, sid)

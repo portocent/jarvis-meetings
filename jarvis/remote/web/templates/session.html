@@ -30,6 +30,7 @@
     {% if st == 'transcribe' %}
       <form method="post" action="/session/{{ s.id }}/action" data-confirm="{{ 'Retranscribir borra los nombres asignados (quedan en una copia .bak) y deja etiquetado y resumen desactualizados. ¿Continuar?' if s.steps.label in ('done','waiting') else '' }}">
         <input type="hidden" name="action" value="transcribe"><button>{{ 'Retranscribir' if v == 'done' else 'Transcribir' }}</button></form>
+      {% if v == 'done' and exists %}<a class="button" href="/session/{{ s.id }}/transcript">Corregir líneas</a>{% endif %}
     {% elif st == 'label' %}
       {% if s.steps.transcribe == 'done' and s.n_speakers %}<a class="button" href="/label/{{ s.id }}">{{ 'Etiquetar' if v == 'waiting' else 'Cambiar nombres' }}</a>{% endif %}
       {% if s.unresolved %}<span class="muted">faltan: {{ s.unresolved|join(', ') }}</span>{% endif %}

@@ -95,7 +95,7 @@ def set_aside_labels(sdir: Path, sid: str) -> list[str]:
     would put old names on new clusters. voiceid refills the known voices.
     """
     moved = []
-    for suffix in (".speakers.toml", ".voiceid.json"):
+    for suffix in (".speakers.toml", ".voiceid.json", ".edits.json"):  # line edits fit the old lines only
         p = sdir / f"{sid}{suffix}"
         if p.exists():
             p.rename(p.with_name(f"{p.name}.bak-{_ts()}"))

@@ -624,6 +624,103 @@ class SessionWriter:
                 )
 
 
+EDITS_SUFFIX = ".edits.json"
+
+
+def load_line_edits(session_dir: Path, session_id: str) -> dict[int, dict[str, Any]]:
+    """The user's corrections to transcript lines (`<id>.edits.json`), by segment index.
+
+    Each one is `{"start": s, "speaker"?: name, "text"?: str, "hidden"?: true}`.
+    """
+    try:
+        raw = json.loads((session_dir / f"{session_id}{EDITS_SUFFIX}").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    lines = raw.get("lines") if isinstance(raw, dict) else None
+    return {int(k): v for k, v in (lines or {}).items()
+            if str(k).isdigit() and isinstance(v, dict) and isinstance(v.get("start"), (int, float))}
+
+
+def save_line_edits(session_dir: Path, session_id: str, edits: dict[int, dict[str, Any]]) -> None:
+    """Write `<id>.edits.json` atomically. With no edits left it stays, empty: its date
+    tells the panel that the transcript still has to be regenerated without them."""
+    p = session_dir / f"{session_id}{EDITS_SUFFIX}"
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps({"lines": {str(k): edits[k] for k in sorted(edits)}},
+                              ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(p)
+
+
+def edit_fits(segment: dict[str, Any], edit: dict[str, Any]) -> bool:
+    """An edit belongs to the line it was made on; after a re-transcription the times move."""
+    return abs(float(segment.get("start", 0.0)) - float(edit["start"])) < 0.01
+
+
+def display_segments(
+    data: dict[str, Any],
+    mapping: dict[str, str],
+    people: dict[str, Any],
+    edits: dict[int, dict[str, Any]] | None = None,
+) -> list[tuple[int, TranscribedSegment, dict[str, Any] | None]]:
+    """Each segment of a session's JSON as the transcript shows it: `(index, segment, edit)`.
+
+    The user's line edits apply first (speaker, text; a hidden line keeps its
+    edit with `hidden` set, for the caller to drop or show), then the session's
+    speaker names, then the people catalog's canonical spellings. `edit` is
+    None for an untouched line, and for an edit that no longer fits its line.
+    """
+    from .people import UNKNOWN_LABEL, is_unknown_label, resolve_canonical
+
+    out: list[tuple[int, TranscribedSegment, dict[str, Any] | None]] = []
+    for i, s in enumerate(data.get("segments", []) or []):
+        seg = TranscribedSegment(
+            speaker=s.get("speaker", "others"),
+            start=float(s.get("start", 0.0)),
+            end=float(s.get("end", 0.0)),
+            text=s.get("text", ""),
+            lang=s.get("lang", ""),
+            timestamp=s.get("timestamp", ""),
+            no_speech_prob=as_float_or_none(s.get("no_speech_prob")),
+            avg_logprob=as_float_or_none(s.get("avg_logprob")),
+            speaker_id=s.get("speaker_id"),
+            words=s.get("words"),
+        )
+        edit = (edits or {}).get(i)
+        if edit is not None and not edit_fits(s, edit):
+            edit = None
+        if edit:
+            if edit.get("speaker"):
+                seg.speaker_id = str(edit["speaker"])
+            if edit.get("text") is not None:
+                seg.text, seg.words = str(edit["text"]), None  # word times no longer match
+        out.append((i, seg, edit))
+
+    # The diarizer's `SPEAKER_UNKNOWN` (words pyannote could not attribute)
+    # is semantically equivalent to a user-marked Unknown — both mean
+    # "we don't know who this is". Promote it to the human-readable
+    # ``Unknown`` label whenever the user did NOT override it via the
+    # speakers.toml so the MD shows a clean ``**Unknown**`` instead of the
+    # raw internal id. A real name in the mapping always wins.
+    for _, seg, _ in out:
+        if seg.speaker_id and seg.speaker_id in mapping:
+            seg.speaker_id = mapping[seg.speaker_id]
+        elif is_diarizer_unknown_id(seg.speaker_id):
+            seg.speaker_id = UNKNOWN_LABEL
+
+    # Apply the cross-session people catalog AFTER the per-session mapping.
+    # This canonicalizes aliases (e.g. "Robert" → "Bob" if your catalog
+    # marks Robert as an alias of Bob). The Unknown sentinel is excluded
+    # on purpose: a catalog entry named "Unknown" must not absorb it.
+    canonical_cache: dict[str, str] = {}
+    for _, seg, _ in out:
+        if not people or not seg.speaker_id or is_unknown_label(seg.speaker_id):
+            continue
+        if seg.speaker_id not in canonical_cache:
+            canonical_cache[seg.speaker_id], _ = resolve_canonical(seg.speaker_id, people)
+        seg.speaker_id = canonical_cache[seg.speaker_id]
+    return out
+
+
 def re_finalize_session(
     sessions_root: Path,
     session_id: str,
@@ -662,63 +759,11 @@ def re_finalize_session(
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
 
-    raw_segments = data.get("segments", []) or []
-    segments: list[TranscribedSegment] = [
-        TranscribedSegment(
-            speaker=s.get("speaker", "others"),
-            start=float(s.get("start", 0.0)),
-            end=float(s.get("end", 0.0)),
-            text=s.get("text", ""),
-            lang=s.get("lang", ""),
-            timestamp=s.get("timestamp", ""),
-            no_speech_prob=as_float_or_none(s.get("no_speech_prob")),
-            avg_logprob=as_float_or_none(s.get("avg_logprob")),
-            speaker_id=s.get("speaker_id"),
-            words=s.get("words"),
-        )
-        for s in raw_segments
-    ]
-
     mapping = _load_speakers_mapping(session_dir / f"{session_id}{SPEAKERS_TOML_SUFFIX}")
-    # The diarizer's `SPEAKER_UNKNOWN` (words pyannote could not attribute)
-    # is semantically equivalent to a user-marked Unknown — both mean
-    # "we don't know who this is". Promote it to the human-readable
-    # ``Unknown`` label whenever the user did NOT override it via the
-    # speakers.toml so the MD shows a clean ``**Unknown**`` instead of the
-    # raw internal id. A real name in the mapping always wins.
-    from .people import UNKNOWN_LABEL
-
-    if mapping:
-        for seg in segments:
-            if seg.speaker_id and seg.speaker_id in mapping:
-                seg.speaker_id = mapping[seg.speaker_id]
-            elif is_diarizer_unknown_id(seg.speaker_id):
-                seg.speaker_id = UNKNOWN_LABEL
-    else:
-        for seg in segments:
-            if is_diarizer_unknown_id(seg.speaker_id):
-                seg.speaker_id = UNKNOWN_LABEL
-
-    # Apply the cross-session people catalog AFTER the per-session mapping.
-    # This canonicalizes aliases (e.g. "Robert" → "Bob" if your catalog
-    # marks Robert as an alias of Bob). Safe to call when the catalog is
-    # missing — `load_people` returns an empty dict and we no-op.
-    # The Unknown sentinel is excluded from canonicalization on purpose
-    # — even if a user happens to have a catalog entry named "Unknown",
-    # we don't want to fold the misclustered-speaker marker into it.
-    from .people import is_unknown_label, load_people, resolve_canonical
+    from .people import UNKNOWN_LABEL, is_unknown_label, load_people, resolve_canonical
     people = load_people(people_path)
-    if people:
-        canonical_cache: dict[str, str] = {}
-        for seg in segments:
-            if not seg.speaker_id or is_unknown_label(seg.speaker_id):
-                continue
-            cached = canonical_cache.get(seg.speaker_id)
-            if cached is None:
-                cached, _ = resolve_canonical(seg.speaker_id, people)
-                canonical_cache[seg.speaker_id] = cached
-            if cached != seg.speaker_id:
-                seg.speaker_id = cached
+    lines = display_segments(data, mapping, people, load_line_edits(session_dir, session_id))
+    segments = [seg for _, seg, edit in lines if not (edit and edit.get("hidden"))]
 
     speakers_raw = data.get("speakers", []) or []
     speakers: list[SpeakerProfile] = []

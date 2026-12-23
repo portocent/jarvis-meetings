@@ -430,6 +430,17 @@ class Handler(BaseHTTPRequestHandler):
     def web_session(self, sid: str) -> None:
         self.send_html(self.app.render.session(sid))
 
+    def web_transcript(self, sid: str) -> None:
+        self.send_html(self.app.render.transcript(sid))
+
+    def post_line(self, sid: str) -> None:
+        """Save or undo the correction of one transcript line."""
+        check_session_id(sid)
+        from .web.lines import save_line
+
+        i = save_line(self.app.cfg_loader(), sid, self.form())
+        self.redirect(f"/session/{sid}/transcript#l{i}")
+
     def web_queue(self) -> None:
         self.send_html(self.app.render.queue())
 
@@ -728,6 +739,8 @@ ROUTES = [
     ("POST", rf"/session/{SID}/action", Handler.post_session_action, "post"),
     ("POST", rf"/session/{SID}/delete", Handler.post_session_delete, "post"),
     ("POST", rf"/session/{SID}/notes", Handler.post_session_notes, "post"),
+    ("GET", rf"/session/{SID}/transcript", Handler.web_transcript, "web"),
+    ("POST", rf"/session/{SID}/line", Handler.post_line, "post"),
     ("POST", r"/import", Handler.post_import, "post"),
     ("GET", r"/queue", Handler.web_queue, "web"),
     ("POST", r"/queue/(pause|resume)", Handler.post_queue, "post"),

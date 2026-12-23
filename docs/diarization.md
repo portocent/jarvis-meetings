@@ -225,6 +225,21 @@ many times as you want: every `--re-finalize` applies it.
 > re-labeling every session) is planned for a later phase. For now, with
 > each new face you edit the toml once (or use the TUI) and you're done.
 
+### Correct single lines (`<session>.edits.json`)
+
+A name fixes a whole speaker. For one line said by someone else, with a
+wrong word, or that is noise (a TV, a side talk), use the panel: the
+session's page, **Corregir líneas**. Each line can get another speaker,
+a corrected text, or be hidden; **Deshacer** brings the original back.
+
+The corrections go to `<id>.edits.json`, keyed by the line's index and
+start time; the JSON stays as transcribed. They apply when the transcript
+is regenerated with the names (the summary job, `--re-finalize`), so the
+MD/TXT/SRT, the summary and the Obsidian note follow after **Aplicar**.
+Re-transcribing sets the file aside (`.bak-<time>`) with the names,
+because the lines change. Voice prints still learn from the speaker
+groups, not from corrected lines.
+
 ### Meeting titles (`--set-title`, optional end-of-session prompt)
 
 Sessions are stored under their technical ID (`session_YYYYMMDD_HHMMSS`),

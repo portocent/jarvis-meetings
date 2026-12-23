@@ -131,6 +131,24 @@ def test_vault_viewer_escapes_and_confines(srv):
     assert "Enlaces entrantes" in note and 'href="/vault/Index.md">Index<' in note
 
 
+def test_vault_note_times_play_the_meeting(srv):
+    app, base, cfg, tmp = srv
+    sid = "session_20260101_100000"
+    note = tmp / "vault" / "Jarvis" / "Meeting.md"
+    note.write_text(f'---\nsession_id: "{sid}"\n---\n## Transcript\n\n'
+                    "> [!example]- Transcript\n> `[00:01:05]` **Ana**: hola\n")
+    r = httpx.get(f"{base}/vault/Jarvis/Meeting.md").text
+    assert 'class="ts"' not in r and "data-sync" not in r        # no audio on the server: plain text
+    cfg.paths.audio_archive_dir = None                            # never the user's real archive
+    sdir = cfg.paths.sessions_dir / sid
+    sdir.mkdir()
+    (sdir / f"{sid}.json").write_text("{}")
+    (sdir / f"{sid}.others.flac").write_bytes(b"fLaC" + bytes(64))
+    r = httpx.get(f"{base}/vault/Jarvis/Meeting.md").text
+    assert f'src="/session/{sid}/audio/others"' in r and "/audio/mic" not in r
+    assert 'class="ts" data-t="65"' in r
+
+
 # ---------- deleting a session ----------
 
 from jarvis.remote import client  # noqa: E402

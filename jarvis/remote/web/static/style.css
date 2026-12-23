@@ -117,3 +117,7 @@ form.wsform label.check { display: flex; gap: .5rem; align-items: baseline; font
 .people .chips li .tag { font-size: .75rem; color: var(--muted); }
 .people .chips li button { border: 0; background: none; cursor: pointer; padding: 0 .3rem; font-size: 1rem; line-height: 1; color: var(--muted); }
 .people input.adder { flex: 1 1 12rem; min-width: 12rem; border: 0 !important; background: transparent; outline: none; }
+.player { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px 16px;
+  align-items: center; padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+.player label { display: flex; align-items: center; gap: 6px; }
+a.ts { text-decoration: none; }

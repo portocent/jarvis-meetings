@@ -188,6 +188,29 @@ def _tree(idx: VaultIndex, current: Path | None) -> str:
     return f"<ul>{walk(tree, '')}</ul>"
 
 
+_TS_CODE = re.compile(r"<code>\[(\d+):([0-5]\d):([0-5]\d)\]</code>")
+
+
+def note_audio(cfg, fm: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`(label, url)` of each audio track of the meeting a note belongs to (its `session_id`)."""
+    from ...commands.sessions import find_session_audio
+    from ..pipeline import _sdir
+    from ..protocol import SESSION_ID_RE
+
+    sid = dict(fm).get("session_id", "").strip("\"'")
+    sdir = _sdir(cfg, sid) if SESSION_ID_RE.match(sid) else None
+    return [(label, f"/session/{sid}/audio/{s}") for s, label in (("mic", "Tú (mic)"), ("others", "Otros"))
+            if sdir and find_session_audio(cfg, sdir, sid, s)]
+
+
+def link_times(body_html: str) -> str:
+    """Make each transcript time `[HH:MM:SS]` a link that plays the meeting from there."""
+    def link(m: re.Match) -> str:
+        t = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+        return f'<a href="#" class="ts" data-t="{t}" title="Escuchar desde aquí">{m.group(0)}</a>'
+    return _TS_CODE.sub(link, body_html)
+
+
 def serve_vault(h: Handler, rel: str) -> None:
     from ..errors import HttpError
 
@@ -238,10 +261,13 @@ def serve_vault(h: Handler, rel: str) -> None:
         h.send_ranged(target, RAW_TYPES.get(target.suffix.lower(), "application/octet-stream"))
         return
     fm, body_html = render_note(idx, target)
+    audio = note_audio(cfg, fm)
+    if audio:
+        body_html = link_times(body_html)
     back = sorted(idx.backlinks.get(target, set()), key=lambda p: p.stem.lower())
     h.send_html(render._page(
         "vault.html", nav="vault", tree=_tree(idx, target), mode="note", q="",
         name=target.stem, folder=str(target.parent.relative_to(idx.root)),
-        frontmatter=fm, body=body_html,
+        frontmatter=fm, body=body_html, audio=audio,
         backlinks=[{"url": idx.url(p), "name": p.stem} for p in back],
     ))

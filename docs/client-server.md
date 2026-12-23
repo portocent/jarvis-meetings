@@ -195,6 +195,7 @@ The panel is in Spanish; the button names are quoted as they appear.
 | See what is running and its live log | **Cola** |
 | Raise or lower a priority, remove a job, pause the queue | **Cola** |
 | Read the vault from a phone, a tablet or a machine without the vault | **Vault** (read-only, with wikilinks and backlinks) |
+| Listen to a moment of a meeting | **Vault**, the meeting's note: a click on a transcript time plays both tracks from there, while the server still has the audio |
 | See my meetings' status from a terminal | `jarvis-client status` |
 | Open the panel | `jarvis-client open [session_id]` |
 | Send what is pending now | `jarvis-client push` |

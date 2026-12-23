@@ -3,6 +3,37 @@
   "use strict";
   var body = document.body;
 
+  // Meeting notes: a transcript time plays both tracks from there, and the
+  // two tracks play, pause and seek together.
+  var tracks = Array.prototype.slice.call(document.querySelectorAll("audio[data-sync]"));
+  function playFrom(a, t) {
+    function go() { a.currentTime = t; a.play().catch(function () {}); }
+    if (a.readyState >= 1) { go(); return; }
+    a.addEventListener("loadedmetadata", go, { once: true });
+    a.preload = "metadata";
+    a.load();
+  }
+  document.querySelectorAll("a.ts[data-t]").forEach(function (link) {
+    link.addEventListener("click", function (e) {
+      e.preventDefault();
+      var t = parseFloat(link.getAttribute("data-t"));
+      tracks.forEach(function (a) { playFrom(a, t); });
+    });
+  });
+  tracks.forEach(function (a) {
+    ["play", "pause", "seeked"].forEach(function (ev) {
+      a.addEventListener(ev, function () {
+        tracks.forEach(function (b) {
+          if (b === a) return;
+          if (ev === "pause") { b.pause(); return; }
+          // 0.3 s of slack, so the other track's own event does not bounce back.
+          if (Math.abs(b.currentTime - a.currentTime) > 0.3) b.currentTime = a.currentTime;
+          if (ev === "play" && b.paused) b.play().catch(function () {});
+        });
+      });
+    });
+  });
+
   // Ask before destructive actions.
   document.querySelectorAll("form[data-confirm]").forEach(function (f) {
     f.addEventListener("submit", function (e) {

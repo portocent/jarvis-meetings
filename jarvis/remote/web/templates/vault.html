@@ -11,6 +11,7 @@
   <section>
   {% if mode == 'note' %}
     <p class="muted">{{ folder }}</p>
+    {% if audio %}<div class="player">{% for label, url in audio %}<label>{{ label }} <audio controls preload="none" data-sync src="{{ url }}"></audio></label>{% endfor %}<span class="muted">Pulsa una hora de la transcripción para escuchar desde ahí.</span></div>{% endif %}
     <article class="note">
       {% if frontmatter %}<table class="frontmatter">{% for k, v in frontmatter %}<tr><th>{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}</table>{% endif %}
       {{ body|safe }}

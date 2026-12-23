@@ -106,4 +106,5 @@ Coste: S = horas, M = un día, L = varios días.
 
 | # | Estado |
 |---|---|
+| V4 | Hecho. En la nota de una reunión, en **Vault**, cada hora de la transcripción es un enlace. Al pulsarlo, las dos pistas suenan desde ahí y se pausan y se mueven juntas. Solo sale si el servidor aún tiene el audio. Probado en Chromium sin ventana |
 | V1 | Hecho en Linux (Hyprland). El agente ya no pregunta por voxtype, grabadores, ni un navegador sin ventana de reunión, y lo deja en su registro («🔇 … not asking»). Con ventana de reunión, su título pasa a `JARVIS_TITLE`. `[client] meeting_windows` añade plataformas. En el Mac no hay títulos de ventana: pregunta como antes. Pendiente: saber el programa en el Mac (CoreAudio, macOS 14.4) |
